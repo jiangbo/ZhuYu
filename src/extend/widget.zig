@@ -138,8 +138,8 @@ fn capturePress(area: anytype) ?window.touch.Capture {
     for (window.touch.points, 0..) |slot, index| {
         const point = slot orelse continue;
         if (!point.canCapture()) continue;
-        const start = point.start.sub(window.viewRect.min).div(window.scale);
-        if (area.contains(start)) return window.touch.capture(index);
+        const contains = area.contains(point.startPos());
+        if (contains) return window.touch.capture(index);
     }
     return null;
 }
@@ -147,7 +147,7 @@ fn capturePress(area: anytype) ?window.touch.Capture {
 const PressState = enum { held, released };
 
 fn pressState(press: *window.touch.Capture, area: anytype) ?PressState {
-    const point = press.get() orelse return null;
+    const point = press.update() orelse return null;
     // 滑出就取消点击，触点仍保持捕获直到松手。
     if (!area.contains(point.pos)) return null;
     return switch (point.state) {
@@ -204,6 +204,58 @@ pub fn ClickT(comptime T: type) type {
         }
     };
 }
+
+/// 跟踪一次鼠标左键或触摸拖拽，移出起始区域后仍可继续。
+pub const Drag = struct {
+    pub const Event = enum { held, move, release, drop, cancelled };
+
+    press: ?window.touch.Capture = null,
+    threshold2: f32 = 0,
+    started: bool = false,
+    // 最近一次有效采样的逻辑坐标和相对按下点的累计位移，结束后保留。
+    pos: Vector2 = .zero,
+    offset: Vector2 = .zero,
+
+    /// 按下位置位于区域内才认领，区域使用游戏逻辑坐标。
+    /// 阈值使用游戏逻辑坐标；0 表示按下即进入拖动。
+    pub fn begin(self: *Drag, area: anytype, threshold: f32) bool {
+        std.debug.assert(self.press == null);
+        std.debug.assert(threshold >= 0);
+        var press = capturePress(area) orelse return false;
+        const point = press.update().?;
+        self.pos = point.pos;
+        self.offset = self.pos.sub(point.startPos());
+        self.press, self.started = .{ press, threshold == 0 };
+        self.threshold2 = threshold * threshold;
+        return true;
+    }
+
+    /// 活跃时每帧调用一次，包括 begin 成功当帧。
+    /// 仍按着时，未达到阈值返回 held，已达到阈值返回 move。
+    pub fn update(self: *Drag) Event {
+        if (self.press.?.update()) |point| if (point.state != .cancelled) {
+            self.pos = point.pos;
+            self.offset = self.pos.sub(point.startPos());
+            // 超过阈值后不再退回点击，即使指针回到起点。
+            if (self.offset.length2() >= self.threshold2) self.started = true;
+            if (point.state == .held) return if (self.started) .move else .held;
+            defer self.reset();
+            return if (self.started) .drop else .release;
+        };
+        self.reset();
+        return .cancelled;
+    }
+
+    /// 包含尚未达到阈值的按压阶段。
+    pub fn active(self: Drag) bool {
+        return self.press != null;
+    }
+
+    /// 停止跟踪并保留最后一次采样，触点保持捕获直到松开。
+    pub fn reset(self: *Drag) void {
+        self.* = .{ .pos = self.pos, .offset = self.offset };
+    }
+};
 
 pub const Popup = struct {
     anchor: Vector2,

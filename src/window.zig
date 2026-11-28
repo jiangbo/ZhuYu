@@ -534,6 +534,11 @@ pub const touch = struct {
         /// 捕获保留到触点移除，避免松手那一帧被下层控件读到。
         captured: bool = false,
 
+        /// 按下位置，使用与 pos 相同的游戏逻辑坐标。
+        pub fn startPos(self: Point) Vector {
+            return self.start.sub(viewRect.min).div(scale);
+        }
+
         // 同帧按下并松开仍可认领，取消的触点直接跳过。
         pub fn canCapture(self: Point) bool {
             return self.began and !self.captured and self.state != .cancelled;
@@ -545,7 +550,7 @@ pub const touch = struct {
         frame: u64, // 上次认领或成功读取的帧。
 
         /// 每帧读取同一次按压，松开和取消的触点仍可读取到帧末。
-        pub fn get(self: *Capture) ?*const Point {
+        pub fn update(self: *Capture) ?*const Point {
             const frame = frameCount();
             const point = &(points[self.index] orelse return null);
             // 跳过更新可能漏掉新触点的 began，旧跟踪无法确认槽位归属。

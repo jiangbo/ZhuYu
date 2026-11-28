@@ -229,10 +229,10 @@ fn updateButtons() void {
     // 只认领从按钮区域按下的触点，按住期间允许在按钮之间滑动。
     var held: std.EnumArray(Button, bool) = .initFill(false);
     for (&buttonTouches, 0..) |*slot, index| {
-        var point = if (slot.*) |*press| press.get() else null;
+        var point = if (slot.*) |*press| press.update() else null;
         if (point == null) {
             slot.* = captureButton(index);
-            if (slot.*) |*press| point = press.get();
+            if (slot.*) |*press| point = press.update();
         }
         const finger = point orelse continue;
         if (finger.state != .held) {
@@ -405,7 +405,7 @@ pub const stick = struct {
     // 空闲时捕获区域内新按下的触点，之后持续跟踪同一槽位。
     fn updateStick() ?math.Vector2 {
         if (touchPress) |*press| {
-            if (press.get()) |point| if (point.state == .held) {
+            if (press.update()) |point| if (point.state == .held) {
                 return buttonCamera.toWorld(point.raw).sub(center);
             };
             touchPress = null;
