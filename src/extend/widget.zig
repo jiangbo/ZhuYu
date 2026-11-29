@@ -157,53 +157,28 @@ fn pressState(press: *window.touch.Capture, area: anytype) ?PressState {
     };
 }
 
-// 单个区域的点击状态，供游戏中的独立按钮使用。
+/// 跟踪一个区域内的鼠标或触摸点击。
 pub const Click = struct {
-    pressed: bool = false, // 是否已在区域内按下，且尚未取消或释放。
-    touchPress: ?window.touch.Capture = null,
+    press: ?window.touch.Capture = null,
 
-    // 每帧调用一次，区域内按下并释放才算点击。
-    // 移出或取消即失效，再移回也不恢复。
-    pub fn update(self: *Click, rect: Rect) bool {
-        var state = if (self.touchPress) |*press| pressState(press, rect) else null;
+    /// 每帧调用一次，区域内按下并释放才算点击。
+    /// 移出或取消即失效，再移回也不恢复。
+    pub fn update(self: *Click, area: anytype) bool {
+        var state = if (self.press) |*press| pressState(press, area) else null;
         if (state == null) {
-            self.touchPress = capturePress(rect);
-            if (self.touchPress) |*press| state = pressState(press, rect);
+            self.press = capturePress(area);
+            if (self.press) |*press| state = pressState(press, area);
         }
 
-        self.pressed = state == .held;
-        if (!self.pressed) self.touchPress = null;
+        if (state != .held) self.press = null;
         return state == .released;
     }
+
+    /// 触点仍按着，且该次点击尚未失效。
+    pub fn pressed(self: Click) bool {
+        return if (self.press) |press| press.held() else false;
+    }
 };
-
-// 根据调用方提供的命中项跟踪鼠标点击。
-pub fn ClickT(comptime T: type) type {
-    return struct {
-        hover: ?T = null,
-        pressed: ?T = null,
-        captured: bool = false,
-        frame: u64 = 0,
-
-        pub const empty: @This() = .{};
-
-        pub fn update(self: *@This(), hover: ?T) ?T {
-            const frame = window.frameCount();
-            if (self.frame + 1 < frame) self.* = .empty;
-            self.frame = frame;
-            self.hover = hover;
-            self.captured = hover != null or self.pressed != null;
-
-            if (hover) |value| {
-                if (window.key.pressed(.MOUSE_LEFT)) self.pressed = value;
-            }
-            if (!window.key.released(.MOUSE_LEFT)) return null;
-            defer self.pressed = null;
-            if (!std.meta.eql(self.pressed, hover)) return null;
-            return hover;
-        }
-    };
-}
 
 /// 跟踪一次鼠标左键或触摸拖拽，移出起始区域后仍可继续。
 pub const Drag = struct {
@@ -219,8 +194,9 @@ pub const Drag = struct {
     /// 按下位置位于区域内才认领，区域使用游戏逻辑坐标。
     /// 阈值使用游戏逻辑坐标；0 表示按下即进入拖动。
     pub fn begin(self: *Drag, area: anytype, threshold: f32) bool {
-        std.debug.assert(self.press == null);
+        std.debug.assert(!self.active());
         std.debug.assert(threshold >= 0);
+        self.reset();
         var press = capturePress(area) orelse return false;
         const point = press.update().?;
         self.pos = point.pos;
@@ -248,7 +224,7 @@ pub const Drag = struct {
 
     /// 包含尚未达到阈值的按压阶段。
     pub fn active(self: Drag) bool {
-        return self.press != null;
+        return if (self.press) |press| press.alive() else false;
     }
 
     /// 停止跟踪并保留最后一次采样，触点保持捕获直到松开。

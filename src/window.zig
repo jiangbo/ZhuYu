@@ -550,14 +550,28 @@ pub const touch = struct {
         index: usize,
         frame: u64, // 上次认领或成功读取的帧。
 
-        /// 每帧读取同一次按压，松开和取消的触点仍可读取到帧末。
-        pub fn update(self: *Capture) ?*const Point {
-            const frame = frameCount;
+        fn get(self: Capture) ?*const Point {
             const point = &(points[self.index] orelse return null);
             // 跳过更新可能漏掉新触点的 began，旧跟踪无法确认槽位归属。
-            if (!point.captured or frame -% self.frame > 1) return null;
-            if (point.began and frame != self.frame) return null;
-            self.frame = frame;
+            if (!point.captured or frameCount -% self.frame > 1) return null;
+            if (point.began and frameCount != self.frame) return null;
+            return point;
+        }
+
+        /// 查询触点是否仍可读取，保留上次读取的帧号。
+        pub fn alive(self: Capture) bool {
+            return self.get() != null;
+        }
+
+        /// 查询有效触点是否仍按着，保留上次读取的帧号。
+        pub fn held(self: Capture) bool {
+            return if (self.get()) |point| point.state == .held else false;
+        }
+
+        /// 每帧读取同一次按压，松开和取消的触点仍可读取到帧末。
+        pub fn update(self: *Capture) ?*const Point {
+            const point = self.get() orelse return null;
+            self.frame = frameCount;
             return point;
         }
     };
