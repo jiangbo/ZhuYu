@@ -111,6 +111,7 @@ fn windowInit(pack: ?assets.Pack) void {
 }
 
 fn beginFrame() f32 {
+    frameCount +%= 1;
     assets.update();
     if (resized) computeViewRect();
     if (anyMoved()) {
@@ -129,7 +130,7 @@ fn beginFrame() f32 {
 fn endFrame(start: u64) void {
     endInput();
     resized = false;
-    frameTicks = sk.time.since(start);
+    frameCost = sk.time.since(start);
 }
 
 fn windowDeinit() void {
@@ -260,7 +261,8 @@ pub fn computeViewRect() void {
     scale = viewRect.size.div(logicSize);
 }
 
-pub var frameTicks: u64 = 0;
+pub var frameCount: u64 = 0; // 当前帧号，从 1 开始。
+pub var frameCost: u64 = 0; // 上一帧回调耗时，单位为计时器 tick。
 
 // 返回界面单位到渲染像素的倍率，安卓额外应用系统界面密度。
 pub fn dpi() f32 {
@@ -271,7 +273,6 @@ pub fn dpi() f32 {
 
 pub const showCursor = sk.app.showMouse;
 pub const toggleFullScreen = sk.app.toggleFullscreen;
-pub const frameCount = sk.app.frameCount;
 
 pub fn exit() void {
     sk.app.requestQuit();
@@ -551,7 +552,7 @@ pub const touch = struct {
 
         /// 每帧读取同一次按压，松开和取消的触点仍可读取到帧末。
         pub fn update(self: *Capture) ?*const Point {
-            const frame = frameCount();
+            const frame = frameCount;
             const point = &(points[self.index] orelse return null);
             // 跳过更新可能漏掉新触点的 began，旧跟踪无法确认槽位归属。
             if (!point.captured or frame -% self.frame > 1) return null;
@@ -580,7 +581,7 @@ pub const touch = struct {
         if (!point.canCapture()) return null;
 
         point.captured = true;
-        return .{ .index = index, .frame = frameCount() };
+        return .{ .index = index, .frame = frameCount };
     }
 
     // 根据系统触点 ID 查找真实触点，不搜索鼠标槽位。
