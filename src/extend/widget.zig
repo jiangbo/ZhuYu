@@ -72,7 +72,7 @@ pub const Fade = struct {
     }
 };
 
-// 按钮配置与绘制，事件以 u16 编号。
+/// 独立按钮和菜单共用的按钮数据与绘制。
 pub const Button = struct {
     pub const State = enum { normal, hover, pressed, disabled };
     pub const Style = struct {
@@ -84,6 +84,8 @@ pub const Button = struct {
 
     shape: math.Shape, // 命中和绘制共用的矩形或圆形区域。
     event: u16,
+    // 缺省时沿用菜单设置，独立按钮缺省在松开时触发。
+    trigger: ?Click.Trigger = null,
     label: []const u8 = "",
     patch: ?graphics.NineImage.Patch = null,
     normal: Style = .{},
@@ -104,7 +106,7 @@ pub const Button = struct {
     // 根据形状绘制背景，并在区域内绘制图片。
     pub fn drawImage(self: Button, state: State, offset: Vector2) void {
         const visual = self.style(state);
-        const shape = self.shape.move(offset);
+        const shape = self.shape.offset(offset);
         const rect = shape.toRect();
         if (visual.color) |color| switch (shape) {
             .rect => batch.drawRect(rect, .{ .color = color }),
@@ -130,6 +132,25 @@ pub const Button = struct {
         const position = self.shape.center().add(offset);
         if (option.anchor == null) option.anchor = .center;
         text.draw(self.label, position, option);
+    }
+};
+
+/// 独立的可点击按钮。
+pub const ClickButton = struct {
+    button: Button,
+    click: Click = .{},
+
+    pub fn update(self: *ClickButton) bool {
+        const trigger = self.button.trigger orelse .release;
+        return self.click.update(self.button.shape, trigger);
+    }
+
+    pub fn draw(self: ClickButton) void {
+        const hover = window.mouse.hover(self.button.shape);
+        const idle = if (hover) Button.State.hover else .normal;
+        const state = if (self.click.pressed()) .pressed else idle;
+        self.button.drawImage(state, .zero);
+        self.button.drawText(state, .zero);
     }
 };
 
@@ -159,19 +180,23 @@ fn pressState(press: *window.touch.Capture, area: anytype) ?PressState {
 
 /// 跟踪一个区域内的鼠标或触摸点击。
 pub const Click = struct {
+    pub const Trigger = enum { press, release };
+
     press: ?window.touch.Capture = null,
 
-    /// 每帧调用一次，区域内按下并释放才算点击。
-    /// 移出或取消即失效，再移回也不恢复。
-    pub fn update(self: *Click, area: anytype) bool {
-        var state = if (self.press) |*press| pressState(press, area) else null;
-        if (state == null) {
-            self.press = capturePress(area);
-            if (self.press) |*press| state = pressState(press, area);
+    /// 按触发时机返回一次点击。移出区域后取消跟踪。
+    pub fn update(self: *Click, area: anytype, trigger: Trigger) bool {
+        if (self.press) |*press| {
+            const state = pressState(press, area);
+            if (state == .held) return false;
+            self.press = null;
+            if (state == .released) return trigger == .release;
         }
 
-        if (state != .held) self.press = null;
-        return state == .released;
+        var press = capturePress(area) orelse return false;
+        const state = pressState(&press, area);
+        if (state == .held) self.press = press;
+        return trigger == .press or state == .released;
     }
 
     /// 触点仍按着，且该次点击尚未失效。
@@ -253,8 +278,6 @@ pub fn popupPosition(popup: Popup) Vector2 {
 
 // 选中项和导航使用按钮下标，菜单返回配置的事件编号。
 pub const Menu = struct {
-    pub const Trigger = enum { press, release };
-
     pub const Nav = struct {
         pub const none: Nav = .{};
 
@@ -291,7 +314,7 @@ pub const Menu = struct {
     } = .{},
     buttons: []const Button = &.{},
     // 键盘导航、鼠标和触摸点击共用的触发时机。
-    trigger: Trigger = .release,
+    trigger: Click.Trigger = .release,
     navKeys: NavKeys = .{},
     cancelEvent: ?u16 = null,
     hoverSound: ?[]const u8 = null,
@@ -353,20 +376,21 @@ pub const Menu = struct {
         if (self.pressed) |index| active: {
             if (index >= self.buttons.len or self.isDisabled(index)) break :active;
             const press = &(self.touchPress orelse break :active);
-            const shape = self.buttons[index].shape.move(self.position);
+            const shape = self.buttons[index].shape.offset(self.position);
             const state = pressState(press, shape) orelse break :active;
             if (window.touch.moved or mouseMoved) self.selected = index;
             if (state == .held) return null;
 
             self.pressed, self.touchPress = .{ null, null };
-            return if (self.trigger == .release) index else null;
+            const trigger = self.buttons[index].trigger orelse self.trigger;
+            return if (trigger == .release) index else null;
         }
         self.pressed, self.touchPress = .{ null, null };
 
         var hover: ?usize = null;
         for (self.buttons, 0..) |button, index| {
             if (self.isDisabled(index)) continue;
-            const shape = button.shape.move(self.position);
+            const shape = button.shape.offset(self.position);
             if (hover == null and mouseMoved and window.mouse.hover(shape)) {
                 hover = index;
             }
@@ -377,7 +401,8 @@ pub const Menu = struct {
             if (state == .held) {
                 self.pressed, self.touchPress = .{ index, press };
             }
-            const clicked = self.trigger == .press or state == .released;
+            const trigger = button.trigger orelse self.trigger;
+            const clicked = trigger == .press or state == .released;
             return if (clicked) index else null;
         }
         if (hover) |index| self.selected = index;

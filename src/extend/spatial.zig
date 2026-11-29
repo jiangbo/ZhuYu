@@ -109,7 +109,7 @@ pub const Grid = struct {
     /// 宽高必须非负；包含仅接触边界的格子，并按地图边界裁剪。
     pub fn indicesInSweep(self: Grid, rect: Rect, move: Vector2) IndexIter {
         std.debug.assert(rect.size.x >= 0 and rect.size.y >= 0);
-        const end = rect.move(move);
+        const end = rect.offset(move);
         const min = rect.min.min(end.min);
         const max = rect.max().max(end.max());
         const first = min.div(self.cellSize()).ceil().sub(.one);
@@ -241,7 +241,7 @@ pub const Slide = struct {
     /// 返回当前待扫掠的形状和剩余位移；剩余位移不超过 math.epsilon 时返回 null。
     pub fn next(self: Slide) ?Step {
         if (self.rem.length2() <= math.epsilon * math.epsilon) return null;
-        return .{ .body = self.body.move(self.moved), .move = self.rem };
+        return .{ .body = self.body.offset(self.moved), .move = self.rem };
     }
 
     /// 根据本轮扫掠的最近接触推进位移，并计算下一轮滑动方向。

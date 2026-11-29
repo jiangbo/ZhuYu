@@ -328,8 +328,12 @@ pub const Rect = extern struct {
         return self.min.add(self.size);
     }
 
-    pub fn move(self: Rect, offset: Vector2) Rect {
-        return .{ .min = self.min.add(offset), .size = self.size };
+    pub fn move(self: *Rect, delta: Vector2) void {
+        self.* = self.offset(delta);
+    }
+
+    pub fn offset(self: Rect, delta: Vector2) Rect {
+        return .{ .min = self.min.add(delta), .size = self.size };
     }
 
     pub fn center(self: Rect) Vector2 {
@@ -429,27 +433,28 @@ pub const Rect = extern struct {
         return .xy(0, if (up <= down) -up else down);
     }
 
-    /// 查询从 start 到 start + offset 的线段，起点在形状内或边界上时返回 0。
-    pub fn rayCast(self: Rect, start: Vector2, offset: Vector2) ?f32 {
+    /// 查询从 start 到 start + delta 的线段，起点在形状内或边界上时返回 0。
+    pub fn rayCast(self: Rect, start: Vector2, delta: Vector2) ?f32 {
         const end = self.max();
-        const hit = castRect(start, offset, self.min, end, true) orelse return null;
+        const hit = castRect(start, delta, self.min, end, true) orelse return null;
         return hit.fraction;
     }
 
-    /// self 沿 offset 平移，other 固定。
+    /// self 沿 delta 平移，other 固定。
     /// 允许沿边滑动和相切。重叠时允许朝最近的边界退开。
-    pub fn sweep(self: Rect, other: anytype, offset: Vector2) ?Shape.Hit {
+    pub fn sweep(self: Rect, other: anytype, delta: Vector2) ?Shape.Hit {
         const T = @TypeOf(other);
         if (T == Rect) {
             // 目标向左上扩张后，只需扫移动矩形的左上角。
             const min = other.min.sub(self.size);
-            var hit = castRect(self.min, offset, min, other.max(), false) orelse return null;
+            const end = other.max();
+            var hit = castRect(self.min, delta, min, end, false) orelse return null;
             hit.rectPair = true;
             return hit;
         }
         if (T == Circle) {
             // 交换移动方和目标后，位移和返回的法线都反向。
-            const hit = other.sweep(self, offset.neg()) orelse return null;
+            const hit = other.sweep(self, delta.neg()) orelse return null;
             return .{ .fraction = hit.fraction, .normal = hit.normal.neg() };
         }
         @compileError("unsupported Rect.sweep type");
@@ -464,8 +469,12 @@ pub const Circle = struct {
         return .{ .center = center, .radius = radius };
     }
 
-    pub fn move(self: Circle, offset: Vector2) Circle {
-        return .init(self.center.add(offset), self.radius);
+    pub fn move(self: *Circle, delta: Vector2) void {
+        self.* = self.offset(delta);
+    }
+
+    pub fn offset(self: Circle, delta: Vector2) Circle {
+        return .init(self.center.add(delta), self.radius);
     }
 
     pub fn toRect(self: Circle) Rect {
@@ -532,20 +541,20 @@ pub const Circle = struct {
         return .xy(0, if (up <= down) -(up + radius) else down + radius);
     }
 
-    /// 查询从 start 到 start + offset 的线段，起点在形状内或边界上时返回 0。
-    pub fn rayCast(self: Circle, start: Vector2, offset: Vector2) ?f32 {
-        const hit = castCircle(start, offset, self, true) orelse return null;
+    /// 查询从 start 到 start + delta 的线段，起点在形状内或边界上时返回 0。
+    pub fn rayCast(self: Circle, start: Vector2, delta: Vector2) ?f32 {
+        const hit = castCircle(start, delta, self, true) orelse return null;
         return hit.fraction;
     }
 
-    /// self 沿 offset 平移，other 固定。
+    /// self 沿 delta 平移，other 固定。
     /// 允许沿边滑动和相切。重叠时允许朝最近的边界退开。
-    pub fn sweep(self: Circle, other: anytype, offset: Vector2) ?Shape.Hit {
+    pub fn sweep(self: Circle, other: anytype, delta: Vector2) ?Shape.Hit {
         const T = @TypeOf(other);
-        if (T == Rect) return castRoundRect(self, offset, other);
+        if (T == Rect) return castRoundRect(self, delta, other);
         if (T == Circle) {
             const target = Circle.init(other.center, self.radius + other.radius);
-            return castCircle(self.center, offset, target, false);
+            return castCircle(self.center, delta, target, false);
         }
         @compileError("unsupported Circle.sweep type");
     }
@@ -559,8 +568,12 @@ pub const AxisCapsule = struct {
         return .{ .rect = rect };
     }
 
-    pub fn move(self: AxisCapsule, offset: Vector2) AxisCapsule {
-        return .init(self.rect.move(offset));
+    pub fn move(self: *AxisCapsule, delta: Vector2) void {
+        self.* = self.offset(delta);
+    }
+
+    pub fn offset(self: AxisCapsule, delta: Vector2) AxisCapsule {
+        return .init(self.rect.offset(delta));
     }
 
     pub fn toRect(self: AxisCapsule) Rect {
@@ -640,10 +653,14 @@ pub const Shape = union(enum) {
         };
     }
 
-    pub fn move(self: Shape, offset: Vector2) Shape {
+    pub fn move(self: *Shape, delta: Vector2) void {
+        self.* = self.offset(delta);
+    }
+
+    pub fn offset(self: Shape, delta: Vector2) Shape {
         return switch (self) {
             inline else => |s, tag| @unionInit(Shape, //
-                @tagName(tag), s.move(offset)),
+                @tagName(tag), s.offset(delta)),
         };
     }
 
@@ -677,20 +694,20 @@ pub const Shape = union(enum) {
         };
     }
 
-    /// 查询从 start 到 start + offset 的线段。
+    /// 查询从 start 到 start + delta 的线段。
     /// 起点在形状内或边界上时返回 0。
-    pub fn rayCast(self: Shape, start: Vector2, offset: Vector2) ?f32 {
+    pub fn rayCast(self: Shape, start: Vector2, delta: Vector2) ?f32 {
         return switch (self) {
-            inline else => |shape| shape.rayCast(start, offset),
+            inline else => |shape| shape.rayCast(start, delta),
         };
     }
 
-    /// self 沿 offset 平移，other 固定。
+    /// self 沿 delta 平移，other 固定。
     /// 允许沿边滑动和相切。重叠时允许朝最近的边界退开。
-    pub fn sweep(self: Shape, other: Shape, offset: Vector2) ?Hit {
+    pub fn sweep(self: Shape, other: Shape, delta: Vector2) ?Hit {
         return switch (self) {
             inline else => |a| switch (other) {
-                inline else => |b| a.sweep(b, offset),
+                inline else => |b| a.sweep(b, delta),
             },
         };
     }
