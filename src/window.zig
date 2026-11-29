@@ -358,7 +358,7 @@ pub fn inputChanged() bool {
     return press.changed() or anyMoved();
 }
 
-// 帧末清除本帧变化，并回放虚拟按键供下一帧读取。
+// 帧末清除本帧变化，并更新下一帧的虚拟按键。
 pub fn endInput() void {
     key.pressedState = .empty;
     key.releasedState = .empty;
@@ -375,11 +375,15 @@ pub fn endInput() void {
         }
     }
 
-    // 清除本帧变化后，按顺序回放虚拟按键，供下一帧读取变化。
-    for (key.events[0..key.eventCount]) |event| {
-        key.set(event.code, event.down);
+    // 根据本帧提交的虚拟键，生成下一帧的按下和释放边沿。
+    const changes = key.virtualState.xorWith(key.virtualNext);
+    var changed = changes.iterator(.{});
+    while (changed.next()) |code| {
+        const keyCode: key.Code = @fromBackingInt(@intCast(code));
+        key.set(keyCode, key.virtualNext.isSet(code));
     }
-    key.eventCount = 0;
+    key.virtualState = key.virtualNext;
+    key.virtualNext = .empty;
 }
 
 pub fn resetInput() void {
@@ -388,7 +392,8 @@ pub fn resetInput() void {
     key.state = .empty;
     key.pressedState = .empty;
     key.releasedState = .empty;
-    key.eventCount = 0;
+    key.virtualState = .empty;
+    key.virtualNext = .empty;
     mouse.scrollY = 0;
     press = .{};
     mouse.moved = false;
@@ -420,15 +425,14 @@ pub const key = struct {
     // setup 时根据平台和主要指针类型推测可能没有实体键盘。
     pub var mayNotHave: bool = false;
 
-    // 键盘键和鼠标按钮共用按住状态，按下和释放分别保留到帧末。
-    var state: std.StaticBitSet(512) = .empty;
-    var pressedState: std.StaticBitSet(512) = .empty;
-    var releasedState: std.StaticBitSet(512) = .empty;
+    pub const KeyBits = std.StaticBitSet(512);
 
-    // 按产生顺序暂存虚拟按键，避免分开保存按下和释放导致顺序变化。
-    const KeyEvent = struct { code: Code, down: bool };
-    var events: [16]KeyEvent = undefined;
-    var eventCount: u8 = 0;
+    // 各输入共用按键状态，按下和释放保留到帧末。
+    var state: KeyBits = .empty;
+    var pressedState: KeyBits = .empty;
+    var releasedState: KeyBits = .empty;
+    var virtualState: KeyBits = .empty;
+    var virtualNext: KeyBits = .empty;
 
     // 直接写入统一按键状态，并记录本帧输入变化。
     pub fn set(keyCode: Code, down: bool) void {
@@ -441,11 +445,9 @@ pub const key = struct {
         if (down) pressedState.set(code) else releasedState.set(code);
     }
 
-    // 暂存按键变化，帧末回放后在下一帧生效。
-    // 每帧最多 16 个事件，超限由安全构建的数组边界检查报错。
-    pub fn queue(keyCode: Code, down: bool) void {
-        events[eventCount] = .{ .code = keyCode, .down = down };
-        eventCount += 1;
+    // 提交完整的虚拟键集合，空集合撤回本帧提交。
+    pub fn submitVirtual(keys: KeyBits) void {
+        virtualNext = keys;
     }
 
     pub fn held(keyCode: Code) bool {

@@ -33,6 +33,7 @@ pub const Option = struct {
 pub const Mode = enum { pad, stick };
 var mode: Mode = undefined; // 当前使用的控件，由 init 设置。
 var enabled: bool = false; // 统一控制当前模式的输入和绘制。
+var updatedFrame: ?u64 = null;
 
 // 初始化指定模式，根据输入环境决定是否启用控件。
 pub fn init(value: Mode) void {
@@ -77,15 +78,19 @@ pub fn update() void {
     }
 }
 
+fn visible() bool {
+    return enabled and updatedFrame == window.frameCount;
+}
+
 // 开始手柄绘制，切换到当前模式的窗口视口和相机。
 pub fn begin() void {
-    if (!enabled) return;
+    if (!visible()) return;
     beginControls();
 }
 
 // 结束手柄绘制，恢复进入前的视口和相机。
 pub fn end() void {
-    if (!enabled) return;
+    if (!visible()) return;
     endControls();
 }
 
@@ -99,7 +104,7 @@ pub fn draw() void {
 
 // 在手柄绘制范围内绘制当前模式的图形。
 pub fn drawImage() void {
-    if (!enabled) return;
+    if (!visible()) return;
     switch (mode) {
         .pad => pad.drawImage(),
         .stick => stick.drawImage(),
@@ -108,7 +113,7 @@ pub fn drawImage() void {
 
 // 在手柄绘制范围内绘制文字，流水线由调用方设置。
 pub fn drawText() void {
-    if (!enabled) return;
+    if (!visible()) return;
     drawButtonText();
 }
 
@@ -126,13 +131,16 @@ pub const pad = struct {
     pub const Option = touch.Option;
     pub const patch = touch.patch;
     pub const init = initButtons;
-    pub const update = updateButtons;
     pub const reset = resetButtons;
     pub const begin = beginControls;
     pub const end = endControls;
     pub const drawImage = drawButtons;
     pub const drawText = drawButtonText;
     pub const drawShape = touch.drawShape;
+
+    pub fn update() void {
+        window.key.submitVirtual(updateButtons());
+    }
 
     pub fn draw() void {
         drawControls(@This());
@@ -156,8 +164,8 @@ var current: std.EnumArray(Button, Option) = undefined;
 var hasPatch: bool = false; // 本轮更新前是否已经合入补丁。
 // 按槽位记录按钮组认领的触点，手指换到组内另一按钮时继续跟踪。
 var buttonTouches: [window.touch.points.len]?window.touch.Capture = @splat(null);
-// 每个按钮本次按住的键，null 表示未按住。
-var pressedKeys: std.EnumArray(Button, ?window.key.Code) = .initFill(null);
+// 每个按钮本帧的按住状态，供绘制高亮。
+var heldButtons: std.EnumArray(Button, bool) = .initFill(false);
 var buttonCamera: camera.Camera = .window; // 输入和绘制共用 DPI 变换。
 
 // 设置按钮的初始布局和当前配置。
@@ -220,14 +228,15 @@ fn captureButton(index: usize) ?window.touch.Capture {
     return null;
 }
 
-// 未打补丁时自动恢复默认配置，暂存按钮变化供下一帧读取。
-fn updateButtons() void {
+// 未打补丁时恢复默认配置，收集本帧按住的键。
+fn updateButtons() window.key.KeyBits {
+    updatedFrame = window.frameCount;
     if (window.resized) layoutButtons();
     if (!hasPatch) current = pad.defaults;
     hasPatch = false;
 
     // 只认领从按钮区域按下的触点，按住期间允许在按钮之间滑动。
-    var held: std.EnumArray(Button, bool) = .initFill(false);
+    heldButtons = .initFill(false);
     for (&buttonTouches, 0..) |*slot, index| {
         var point = if (slot.*) |*press| press.update() else null;
         if (point == null) {
@@ -241,34 +250,24 @@ fn updateButtons() void {
         }
 
         const pos = buttonCamera.toWorld(finger.raw);
-        for (current.values, &held.values) |option, *down| {
+        for (current.values, &heldButtons.values) |option, *down| {
             if (option.hidden or option.key == null) continue;
             if (option.shape.?.contains(pos)) down.* = true;
         }
     }
 
-    // 首次按下时记录按键，松手、隐藏或取消绑定时释放原按键。
-    const keys = &pressedKeys.values;
-    for (current.values, held.values, keys) |option, down, *code| {
-        if (down) {
-            if (code.* != null) continue;
-
-            const key = option.key.?;
-            window.key.queue(key, true);
-            code.* = key;
-        } else if (code.*) |key| {
-            window.key.queue(key, false);
-            code.* = null;
-        }
+    var keys: window.key.KeyBits = .empty;
+    for (current.values, heldButtons.values) |option, down| {
+        if (down) keys.set(@intCast(@backingInt(option.key.?)));
     }
+    return keys;
 }
 
-// 淡出或停止更新界面前，暂存虚拟按键的释放。
+// 主动关闭控件时，撤回本帧已提交的虚拟键。
 fn resetButtons() void {
-    for (pressedKeys.values) |code| {
-        if (code) |key| window.key.queue(key, false);
-    }
-    pressedKeys = .initFill(null);
+    window.key.submitVirtual(.empty);
+    updatedFrame = null;
+    heldButtons = .initFill(false);
     buttonTouches = @splat(null);
 }
 
@@ -294,9 +293,9 @@ fn drawControls(comptime Control: type) void {
 
 // 遍历可见按钮，绘制边框和填充。
 fn drawButtons() void {
-    for (current.values, pressedKeys.values) |option, code| {
+    for (current.values, heldButtons.values) |option, down| {
         if (option.hidden) continue;
-        drawShape(option.shape.?, code != null);
+        drawShape(option.shape.?, down);
     }
 }
 
@@ -355,8 +354,6 @@ pub const stick = struct {
     var touchPress: ?window.touch.Capture = null;
     var center: math.Vector2 = .zero;
     var offset: ?math.Vector2 = null; // 原始位移，null 表示没有摇杆操作。
-    // 记录摇杆产生的上、下、左、右按键，只在状态变化时发送事件。
-    var held: [4]bool = @splat(false);
 
     // 初始化时隐藏四个方向按钮，功能按钮交给 pad 处理。
     pub fn init() void {
@@ -375,16 +372,22 @@ pub const stick = struct {
 
     // 更新功能按钮并返回摇杆原始位移，每帧与 update 二选一调用。
     pub fn updateOffset() ?math.Vector2 {
-        pad.update();
+        window.key.submitVirtual(updateControls());
+        return offset;
+    }
+
+    fn updateControls() window.key.KeyBits {
+        const keys = updateButtons();
         if (window.resized) layout();
         offset = updateStick();
-        return offset;
+        return keys;
     }
 
     // 更新摇杆和功能按钮，将位移转换为四方向按键，下一帧生效。
     // 每帧与 updateOffset 二选一调用，位移未超过 12 个界面单位时不触发方向键。
     pub fn update() void {
-        const value = updateOffset() orelse math.Vector2.zero;
+        var keys = updateControls();
+        const value = offset orelse math.Vector2.zero;
         const deadZone = 12; // 摇杆中心不触发方向键的范围，使用界面单位。
         // 只取偏移较大的轴，一次仅产生一个方向。
         const horizontal = @abs(value.x) > @abs(value.y);
@@ -394,12 +397,11 @@ pub const stick = struct {
             horizontal and value.x < -deadZone,
             horizontal and value.x > deadZone,
         };
-        const keys = [_]window.key.Code{ .UP, .DOWN, .LEFT, .RIGHT };
-        for (keys, down, &held) |key, pressed, *previous| {
-            if (pressed == previous.*) continue;
-            window.key.queue(key, pressed);
-            previous.* = pressed;
+        const directions = [_]window.key.Code{ .UP, .DOWN, .LEFT, .RIGHT };
+        for (directions, down) |key, pressed| {
+            if (pressed) keys.set(@intCast(@backingInt(key)));
         }
+        window.key.submitVirtual(keys);
     }
 
     // 空闲时捕获区域内新按下的触点，之后持续跟踪同一槽位。
@@ -429,10 +431,6 @@ pub const stick = struct {
     // 场景切换前释放功能按键和摇杆产生的方向键，并结束摇杆操作。
     pub fn reset() void {
         pad.reset();
-        const keys = [_]window.key.Code{ .UP, .DOWN, .LEFT, .RIGHT };
-        for (keys, held) |key, down| if (down) window.key.queue(key, false);
-
-        held = @splat(false);
         touchPress = null;
         offset = null;
     }
