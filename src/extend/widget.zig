@@ -185,41 +185,35 @@ pub const Drag = struct {
     pub const Event = enum { held, move, release, drop, cancelled };
 
     press: ?window.touch.Capture = null,
-    threshold2: f32 = 0,
     started: bool = false,
     // 最近一次有效采样的逻辑坐标和相对按下点的累计位移，结束后保留。
-    pos: Vector2 = .zero,
+    position: Vector2 = .zero,
     offset: Vector2 = .zero,
 
-    /// 按下位置位于区域内才认领，区域使用游戏逻辑坐标。
-    /// 阈值使用游戏逻辑坐标；0 表示按下即进入拖动。
-    pub fn begin(self: *Drag, area: anytype, threshold: f32) bool {
-        std.debug.assert(!self.active());
+    /// 每帧处理一次拖动，无可用触点时返回 null。
+    /// 空闲时按区域认领触点。区域和阈值使用逻辑坐标，阈值为 0 时按下即拖动。
+    pub fn update(self: *Drag, area: anytype, threshold: f32) ?Event {
         std.debug.assert(threshold >= 0);
-        self.reset();
-        var press = capturePress(area) orelse return false;
-        const point = press.update().?;
-        self.pos = point.pos;
-        self.offset = self.pos.sub(point.startPos());
-        self.press, self.started = .{ press, threshold == 0 };
-        self.threshold2 = threshold * threshold;
-        return true;
-    }
+        var current = if (self.press) |*press| press.update() else null;
+        if (current == null) {
+            self.reset();
+            self.press = capturePress(area) orelse return null;
+            current = self.press.?.update();
+        }
 
-    /// 活跃时每帧调用一次，包括 begin 成功当帧。
-    /// 仍按着时，未达到阈值返回 held，已达到阈值返回 move。
-    pub fn update(self: *Drag) Event {
-        if (self.press.?.update()) |point| if (point.state != .cancelled) {
-            self.pos = point.pos;
-            self.offset = self.pos.sub(point.startPos());
-            // 超过阈值后不再退回点击，即使指针回到起点。
-            if (self.offset.length2() >= self.threshold2) self.started = true;
-            if (point.state == .held) return if (self.started) .move else .held;
-            defer self.reset();
-            return if (self.started) .drop else .release;
-        };
-        self.reset();
-        return .cancelled;
+        const point = current.?;
+        if (point.state == .cancelled) {
+            self.reset();
+            return .cancelled;
+        }
+
+        self.position = point.pos;
+        self.offset = self.position.sub(point.startPos());
+        // 超过阈值后不再退回点击，即使指针回到起点。
+        if (self.offset.length2() >= threshold * threshold) self.started = true;
+        if (point.state == .held) return if (self.started) .move else .held;
+        defer self.reset();
+        return if (self.started) .drop else .release;
     }
 
     /// 包含尚未达到阈值的按压阶段。
@@ -229,7 +223,7 @@ pub const Drag = struct {
 
     /// 停止跟踪并保留最后一次采样，触点保持捕获直到松开。
     pub fn reset(self: *Drag) void {
-        self.* = .{ .pos = self.pos, .offset = self.offset };
+        self.* = .{ .position = self.position, .offset = self.offset };
     }
 };
 
@@ -465,12 +459,12 @@ pub const Menu = struct {
 
     pub fn buttonState(self: Menu, index: usize) Button.State {
         if (self.isDisabled(index)) return .disabled;
+        if (self.selected != index) return .normal;
 
-        const hover = self.selected == index;
-        if (self.pressed) |pressed| {
-            if (pressed == index and hover) return .pressed;
+        if (self.touchPress) |press| {
+            if (self.pressed == index and press.held()) return .pressed;
         }
-        return if (hover) .hover else .normal;
+        return .hover;
     }
 
     fn isDisabled(self: Menu, index: usize) bool {
