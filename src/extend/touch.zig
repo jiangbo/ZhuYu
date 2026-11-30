@@ -42,6 +42,7 @@ pub var rightOffset: math.Vector2 = .xy(-56, -40);
 var mode: Mode = undefined; // 当前使用的控件，由 init 设置。
 var enabled: bool = false; // 统一控制当前模式的输入和绘制。
 var updatedFrame: ?u64 = null;
+var previousView: ?camera.State = null;
 
 // 初始化指定模式，根据输入环境决定是否启用控件。
 pub fn init(value: Mode) void {
@@ -77,7 +78,7 @@ fn visible() bool {
     return enabled and updatedFrame == window.frameCount;
 }
 
-// 开始手柄绘制，切换到当前模式的窗口视口和相机。
+// 没有自定义源相机时开始手柄绘制，切换到全窗口视口和 DPI 相机。
 pub fn begin() void {
     if (!visible()) return;
     beginControls();
@@ -287,14 +288,18 @@ fn resetButtons() void {
 
 // 切换到全窗口视口和按钮使用的 DPI 相机。
 fn beginControls() void {
+    std.debug.assert(previousView == null);
+    previousView = camera.state;
     batch.useViewport(.init(.zero, window.size), window.size);
-    camera.push(buttonCamera);
+    batch.useCamera(buttonCamera, false);
 }
 
-// 恢复游戏视口和进入前的相机。
+// 恢复进入前的视口和相机。
 fn endControls() void {
-    camera.pop();
-    batch.useViewport(window.viewRect, camera.size);
+    const view = previousView.?;
+    batch.useViewport(view.viewRect, view.size);
+    batch.useCamera(view.camera, view.snap);
+    previousView = null;
 }
 
 // 两种控件共用视口、相机和文字绘制。

@@ -248,8 +248,9 @@ pub fn draw(option: Option) void {
     const left = leftBuffer[0 .. columns.left.end - 1];
     const right = rightBuffer[0 .. columns.right.end - 1];
 
-    camera.push(.window);
-    defer camera.pop();
+    const previous = camera.custom;
+    if (!camera.isWindow()) _ = camera.useCustom(.window);
+    defer _ = camera.useCustom(previous);
 
     const textOption = text.Option{
         .color = .rgba(219, 227, 230, 245),

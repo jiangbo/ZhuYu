@@ -110,9 +110,9 @@ pub fn usePipeline(pipeline: ?graphics.Pipeline) void {
     currentPipeline = pipeline;
 }
 
-// 相机栈为空时，切换后续批次的基准相机和投影取整设置。
+// 没有自定义源相机时，切换后续批次的基准相机和投影取整设置。
 pub fn useCamera(view: camera.Camera, cameraSnap: bool) void {
-    std.debug.assert(camera.stack.items.len == 0);
+    std.debug.assert(camera.custom == null);
     endDrawCommand();
     camera.state.camera, camera.state.snap = .{ view, cameraSnap };
 }
@@ -205,6 +205,17 @@ fn ensureDraw(image: Image) *DrawCommand {
 pub fn drawVertices(image: Image, items: []const Vertex) void {
     _ = ensureDraw(image);
     assets.gpu.addVertices(items);
+}
+
+// 平移刚记录的顶点，偏移以当前绘制相机的坐标为单位。
+pub fn offsetLastVertices(count: usize, delta: Vector2) void {
+    if (count == 0 or delta.equal(.zero)) return;
+    std.debug.assert(!flushed);
+    var offset = delta;
+    if (camera.custom) |view| {
+        offset = delta.mul(view.scale.div(camera.state.camera.scale));
+    }
+    assets.gpu.offsetLastVertices(count, offset);
 }
 
 pub fn drawDebug(rect: math.Rect) void {
@@ -342,12 +353,12 @@ pub fn drawNine(nine: graphics.NineImage, rect: math.Rect) void {
     }
 }
 
-// 使用相机栈绘制图片，栈为空时不做相机转换。
+// 使用当前源相机绘制图片，未设置时直接使用批次坐标。
 pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
-    drawCamera(image, pos, camera.stack.getLastOrNull(), option);
+    drawCamera(image, pos, camera.custom, option);
 }
 
-// 忽略相机栈，按指定相机转换；null 直接提交，仍应用批次渲染相机。
+// 按指定的源相机转换；null 直接使用批次坐标。
 pub fn drawCamera(
     image: Image,
     pos: Vector2,

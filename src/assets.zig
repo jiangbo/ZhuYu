@@ -187,6 +187,13 @@ pub const gpu = struct {
         frameStats.vertex = vertices.items.len;
     }
 
+    pub fn offsetLastVertices(count: usize, delta: Vector2) void {
+        std.debug.assert(count <= vertices.items.len);
+        for (vertices.items[vertices.items.len - count ..]) |*vertex| {
+            vertex.position = vertex.position.add(delta);
+        }
+    }
+
     // 在渲染通道开始前提交图片更新并上传顶点。
     // 返回当前有效的缓冲句柄，未扩容时返回原句柄。
     pub fn upload(buffer: sk.gfx.Buffer) sk.gfx.Buffer {

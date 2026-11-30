@@ -70,6 +70,8 @@ pub const Layout = struct {
     next: ?usize = null, // 下一页起点，最后一页为 null。
 };
 
+const LayoutResult = struct { page: Layout, vertexCount: usize };
+
 // 绘制文字，宽度超出 option.max 换行，高度不限。
 pub fn draw(text: String, position: Vector2, option: Option) void {
     _ = drawAt(text, position, option);
@@ -82,24 +84,25 @@ pub fn drawIn(text: String, rect: Rect, option: Option) Layout {
 
     // 矩形宽度和 option.max 同时限制本次排版。
     const opt = option.with(.max, @min(rect.size.x, option.max));
-    var position = rect.min;
+    const result = layout(text, rect.min, rect.size.y, opt, true);
     if (opt.anchor) |anchor| {
         // anchor 只对齐矩形内实际排下的当前页。
-        const size = layout(text, position, rect.size.y, opt, false).size;
-        position = position.add(rect.size.sub(size).mul(anchor));
+        const offset = rect.size.sub(result.page.size).mul(anchor);
+        batch.offsetLastVertices(result.vertexCount, offset);
     }
-    return layout(text, position, rect.size.y, opt, true);
+    return result.page;
 }
 
 // 无高度限制的点对齐绘制：文字的 anchor 点压在 position 上。
 fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
     if (text.len == 0) return .zero;
 
-    var pos = position;
+    const result = layout(text, position, null, option, true);
     if (option.anchor) |anchor| {
-        pos = pos.sub(measure(text, option).mul(anchor));
+        const offset = result.page.size.mul(anchor).neg();
+        batch.offsetLastVertices(result.vertexCount, offset);
     }
-    return layout(text, pos, null, option, true).size;
+    return result.page.size;
 }
 
 // 统一计算测量和绘制；heightLimit 是与 position 无关的相对高度。
@@ -109,7 +112,7 @@ fn layout(
     heightLimit: ?f32,
     option: Option,
     comptime render: bool,
-) Layout {
+) LayoutResult {
     const scale = option.scale.scale(fontScale);
     const height = font.lineHeight * scale.y;
     const maxHeight = heightLimit orelse std.math.floatMax(f32);
@@ -120,6 +123,7 @@ fn layout(
 
     var next: ?usize = null;
     var count: usize = 0;
+    var vertexCount: usize = 0;
     var width: f32, var line: f32 = .{ 0, 1 };
     var maxWidth: f32 = 0;
     var iterator = Utf8View.initUnchecked(text).iterator();
@@ -163,11 +167,14 @@ fn layout(
                 .color = option.color,
                 .snap = option.snap orelse snap,
             });
+            vertexCount += 1;
         }
         assets.frameStats.text += 1;
     }
 
-    return .{ .size = .xy(maxWidth, line * height), .count = count, .next = next };
+    const size = Vector2.xy(maxWidth, line * height);
+    const page = Layout{ .size = size, .count = count, .next = next };
+    return .{ .page = page, .vertexCount = vertexCount };
 }
 
 pub fn drawLines(lines: Lines, position: Vector2, spacing: f32) void {
@@ -180,7 +187,7 @@ pub fn drawLines(lines: Lines, position: Vector2, spacing: f32) void {
 
 pub fn measure(text: String, option: Option) Vector2 {
     if (text.len == 0) return .zero;
-    return layout(text, .zero, null, option, false).size;
+    return layout(text, .zero, null, option, false).page.size;
 }
 
 pub fn measureLines(lines: Lines, spacing: f32) Vector2 {

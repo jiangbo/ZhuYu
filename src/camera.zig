@@ -55,14 +55,21 @@ pub const State = struct {
 
 pub var state: State = undefined;
 
-// 当前绘制相机每个坐标单位对应的目标像素数。
-pub fn queryPixelScale() Vector2 {
-    const current = stack.getLastOrNull() orelse state.camera;
-    return current.pixelScale();
+fn current() Camera {
+    return custom orelse state.camera;
 }
 
-var buffer: [8]Camera = undefined;
-pub var stack: std.ArrayList(Camera) = .initBuffer(&buffer);
+// 当前绘制相机使用窗口坐标。
+pub fn isWindow() bool {
+    return std.meta.eql(current(), Camera.window);
+}
+
+// 当前绘制相机每个坐标单位对应的目标像素数。
+pub fn queryPixelScale() Vector2 {
+    return current().pixelScale();
+}
+
+pub var custom: ?Camera = null; // null 表示直接使用批次坐标。
 pub var main: Camera = .window;
 // 主相机的默认投影取整设置，由 beginDraw 保存到当前绘制状态。
 pub var snap: bool = false;
@@ -70,16 +77,15 @@ pub var size: Vector2 = undefined; // 默认游戏逻辑尺寸，不随窗口像
 pub var bound: Vector2 = undefined;
 
 pub fn init(cameraSize: Vector2) void {
-    main, size, bound = .{ .window, cameraSize, cameraSize };
-    stack.clearRetainingCapacity();
+    main, custom = .{ .window, null };
+    size, bound = .{ cameraSize, cameraSize };
 }
 
-pub fn push(camera: Camera) void {
-    stack.appendAssumeCapacity(camera);
-}
-
-pub fn pop() void {
-    _ = stack.pop();
+// 替换绘制的源相机，返回调用前的设置供恢复。
+pub fn useCustom(value: ?Camera) ?Camera {
+    const previous = custom;
+    custom = value;
+    return previous;
 }
 
 pub fn toWindow(point: Vector2) Vector2 {
@@ -90,8 +96,8 @@ pub fn toWorld(point: Vector2) Vector2 {
     return main.toWorld(point);
 }
 
-// 返回主相机在世界坐标中的可见矩形，供地图裁剪使用。
-pub fn mainWorldRect() math.Rect {
+// 返回主相机在世界坐标中的可见矩形。
+pub fn worldRect() math.Rect {
     return .init(main.position, size.div(main.scale));
 }
 

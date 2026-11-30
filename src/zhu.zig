@@ -65,6 +65,7 @@ pub const NineImage = graphics.NineImage;
 pub const Atlas = graphics.Atlas;
 pub const Color = graphics.Color;
 pub const Animation = graphics.Animation;
+pub const Camera = camera.Camera;
 
 pub const Timer = core.Timer;
 pub const DateTime = platform.DateTime;
