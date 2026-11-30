@@ -33,6 +33,12 @@ pub const Option = struct {
 
 // 选择方向按钮或摇杆，两种模式都产生统一按键。
 pub const Mode = enum { pad, stick };
+
+// 默认方向键和摇杆启动区相对窗口左下角的偏移，向右、向下为正。
+pub var leftOffset: math.Vector2 = .xy(6, -10);
+// 默认功能键相对窗口右下角的偏移，向右、向下为正。
+pub var rightOffset: math.Vector2 = .xy(-56, -40);
+
 var mode: Mode = undefined; // 当前使用的控件，由 init 设置。
 var enabled: bool = false; // 统一控制当前模式的输入和绘制。
 var updatedFrame: ?u64 = null;
@@ -175,34 +181,30 @@ fn setModeButtons(value: Mode) void {
     hasPatch = false;
 }
 
-// 按当前窗口重算备选形状和摇杆区域。
+// 按当前窗口重算两侧基础形状和摇杆启动区。
 pub fn layoutDefault() void {
     layoutSize = window.size;
     buttonCamera = .windowDpi();
     const size = buttonCamera.toWorld(layoutSize);
-    const confirm: math.Circle = .init(size.addXY(-100, -84), 44);
-    // 菜单贴齐确定键的底边，功能键贴齐确定键的右边。
-    const bottom = confirm.center.y + confirm.radius;
-    const right = confirm.center.x + confirm.radius;
-    const menuY = bottom - 32;
-    const extraX = right - 32;
+    const left: math.Vector2 = .xy(0, size.y);
+    const right = size;
     const circles: std.EnumArray(Button, math.Circle) = .init(.{
-        .enter = confirm,
-        // 与确定键的圆形边缘间距约 10。
-        .menu = .init(.xy(size.x - 185.2, menuY), 32),
-        .extra = .init(.xy(extraX, size.y - 169.2), 32),
-        .spare = .init(size.addXY(-168, -156), 32),
-        // 相邻方向按钮边缘间距约 20，保留左边距 6 和底边距 10。
-        .up = .init(.xy(97.4, size.y - 160.8), 32),
-        .left = .init(.xy(38, size.y - 101.4), 32),
-        .right = .init(.xy(156.8, size.y - 101.4), 32),
-        .down = .init(.xy(97.4, size.y - 42), 32),
+        // 菜单贴齐确定键的底边，功能键贴齐确定键的右边。
+        .enter = .init(right.addXY(-44, -44), 44),
+        .menu = .init(right.addXY(-129.2, -32), 32),
+        .extra = .init(right.addXY(-32, -129.2), 32),
+        .spare = .init(right.addXY(-112, -116), 32),
+        // 相邻方向按钮边缘间距约 20。
+        .up = .init(left.addXY(91.4, -150.8), 32),
+        .left = .init(left.addXY(32, -91.4), 32),
+        .right = .init(left.addXY(150.8, -91.4), 32),
+        .down = .init(left.addXY(91.4, -32), 32),
     });
     for (&defaultShapes.values, circles.values) |*shape, circle| {
         shape.* = .{ .circle = circle };
     }
     const areaSize = size.mul(.xy(0.25, 2.0 / 3.0));
-    stick.defaultArea = .init(.xy(0, size.y - areaSize.y), areaSize);
+    stick.defaultArea = .init(left.addY(-areaSize.y), areaSize);
 }
 
 // 更新前逐个合入补丁，本轮首次调用时自动恢复默认配置。
@@ -221,7 +223,11 @@ pub fn patch(option: Option) void {
 
 fn buttonShape(option: Option) math.Shape {
     if (option.shape) |shape| return shape;
-    return defaultShapes.get(option.button).offset(option.offset);
+    const groupOffset = switch (option.button) {
+        .up, .left, .right, .down => leftOffset,
+        .enter, .menu, .extra, .spare => rightOffset,
+    };
+    return defaultShapes.get(option.button).offset(groupOffset.add(option.offset));
 }
 
 fn captureButton(index: usize) ?window.touch.Capture {
@@ -356,7 +362,7 @@ pub const stick = struct {
     pub const begin = beginControls;
     pub const end = endControls;
 
-    // 界面坐标下的摇杆启动区，默认左侧四分之一、底部三分之二。
+    // 自定义启动区使用绝对界面坐标。默认区域随 leftOffset 移动。
     pub var area: ?math.Rect = null;
     var defaultArea: math.Rect = undefined;
     // 摇杆中心死区，使用界面坐标单位。
@@ -420,7 +426,7 @@ pub const stick = struct {
             touchPress = null;
         }
 
-        const startArea = area orelse defaultArea;
+        const startArea = area orelse defaultArea.offset(leftOffset);
         for (window.touch.points, 0..) |slot, index| {
             const point = slot orelse continue;
             if (!point.canCapture()) continue;
