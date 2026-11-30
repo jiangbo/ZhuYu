@@ -1,11 +1,11 @@
 const std = @import("std");
 
-const window = @import("../window.zig");
-const camera = @import("../camera.zig");
-const math = @import("../internal/math.zig");
-const batch = @import("../batch.zig");
-const text = @import("../text.zig");
-const Color = @import("../graphics.zig").Color;
+const window = @import("window.zig");
+const camera = @import("camera.zig");
+const math = @import("internal/math.zig");
+const batch = @import("batch.zig");
+const text = @import("text.zig");
+const Color = @import("graphics.zig").Color;
 
 const touch = @This();
 

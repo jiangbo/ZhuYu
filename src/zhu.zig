@@ -4,6 +4,7 @@ pub const sokol = @import("sokol");
 pub const imgui = sokol.imgui;
 
 pub const window = @import("window.zig");
+pub const touch = @import("touch.zig");
 pub const assets = @import("assets.zig");
 pub const audio = @import("audio.zig");
 pub const graphics = @import("graphics.zig");
@@ -51,7 +52,6 @@ pub const extend = struct {
     pub const midi = @import("extend/midi.zig");
     pub const widget = @import("extend/widget.zig");
     pub const bag = @import("extend/bag.zig");
-    pub const touch = @import("extend/touch.zig");
     pub const spatial = @import("extend/spatial.zig");
     pub const tiled = @import("extend/tiled.zig");
 };
@@ -130,6 +130,8 @@ pub fn setup(info: std.process.Init, option: SetupOption) void {
 test "compile zhu modules" {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(window);
+    std.testing.refAllDecls(touch);
+    std.testing.refAllDecls(touch.stick);
     std.testing.refAllDecls(assets);
     std.testing.refAllDecls(audio);
     std.testing.refAllDecls(graphics);
@@ -142,8 +144,6 @@ test "compile zhu modules" {
     std.testing.refAllDecls(extend.widget);
     std.testing.refAllDecls(extend.bag);
     std.testing.refAllDecls(storage);
-    std.testing.refAllDecls(extend.touch);
-    std.testing.refAllDecls(extend.touch.stick);
     std.testing.refAllDecls(extend.spatial);
     std.testing.refAllDecls(extend.tiled);
 }
