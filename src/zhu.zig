@@ -131,7 +131,6 @@ test "compile zhu modules" {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(window);
     std.testing.refAllDecls(touch);
-    std.testing.refAllDecls(touch.stick);
     std.testing.refAllDecls(assets);
     std.testing.refAllDecls(audio);
     std.testing.refAllDecls(graphics);

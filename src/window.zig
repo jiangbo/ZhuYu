@@ -122,6 +122,8 @@ fn beginFrame() f32 {
             }
         }
     }
+    // 已认领的两指使用最新坐标，游戏当帧就能读到倍率。
+    if (touch.hasTouch) touch.pinch.update();
     const delta: f32 = @floatCast(sk.app.frameDuration());
     if (options.font == .system) text.system.update(delta);
     return delta;
@@ -179,6 +181,7 @@ pub fn handleEvent(ev: *const Event) void {
                     .id = 0,
                     .start = mouse.raw,
                     .raw = mouse.raw,
+                    .time = sk.time.now(),
                 };
             } else if (touch.points[touch.mouseIndex]) |*point| {
                 point.raw = mouse.raw;
@@ -189,6 +192,7 @@ pub fn handleEvent(ev: *const Event) void {
         .MOUSE_SCROLL => mouse.scrollY += ev.scroll_y,
         .TOUCHES_BEGAN, .TOUCHES_MOVED, .TOUCHES_ENDED, .TOUCHES_CANCELLED => {
             if (!touch.hasTouch) return;
+            const time = if (ev.type == .TOUCHES_BEGAN) sk.time.now() else 0;
             for (ev.touches[0..@intCast(ev.num_touches)]) |point| {
                 if (!point.changed) continue;
                 touch.moved = true;
@@ -204,6 +208,7 @@ pub fn handleEvent(ev: *const Event) void {
                         .id = point.identifier,
                         .start = raw,
                         .raw = raw,
+                        .time = time,
                     };
                 }
 
@@ -366,6 +371,11 @@ pub fn endInput() void {
     press = .{};
     mouse.moved = false;
     touch.moved = false;
+    if (touch.hasTouch) {
+        // 游戏内的 UI 和手柄先认领，双指手势使用剩余触点。
+        touch.pinch.capturePair();
+        touch.pinch.ratio = 1;
+    }
 
     // 帧末清理结束的触点，其余触点保留位置并清除本帧变化。
     for (&touch.points) |*slot| {
@@ -389,6 +399,12 @@ pub fn endInput() void {
 pub fn resetInput() void {
     touch.points = @splat(null);
     touch.moved = false;
+    if (touch.hasTouch) {
+        touch.pinch.ratio = 1;
+        if (touch.pinch.track != .disabled) {
+            touch.pinch.track = .{ .idle = frameCount };
+        }
+    }
     key.state = .empty;
     key.pressedState = .empty;
     key.releasedState = .empty;
@@ -529,6 +545,7 @@ pub const touch = struct {
     pub const Point = struct {
         id: usize, // 真实触点使用系统标识，鼠标固定为 0。
         start: Vector, // 按下时的原始像素坐标，后续保持不变。
+        time: u64 = 0, // 按下时的 Sokol 计时刻度。
         raw: Vector, // 原始像素坐标。
         // 帧开始时更新的游戏逻辑坐标，新触点在换算前不命中 UI。
         pos: Vector = Vector.inf.neg(),
@@ -542,7 +559,7 @@ pub const touch = struct {
             return self.start.sub(viewRect.min).div(scale);
         }
 
-        // 同帧按下并松开仍可认领，取消的触点直接跳过。
+        // 只认领本帧按下的触点，同帧松手仍可认领。
         pub fn canCapture(self: Point) bool {
             return self.began and !self.captured and self.state != .cancelled;
         }
@@ -589,14 +606,78 @@ pub const touch = struct {
     pub var points: [mouseIndex + 1]?Point = @splat(null);
     // 本帧有触点按下、移动，或逻辑位置因视口变化而改变。
     pub var moved: bool = false;
+    pub const pinch = struct {
+        /// 本帧双指指距除以上一帧指距，1 表示无变化。
+        pub var ratio: f32 = 1;
+        var track: union(enum) {
+            disabled,
+            idle: ?u64, // 重置输入的当帧跳过配对。
+            active: struct { fingers: [2]Capture, distance: f32 },
+        } = .disabled;
 
-    /// 认领刚按下的触点，优先级由调用方的更新顺序决定。
+        /// 开关会保持到下次切换，已认领的触点保留到松手。
+        pub fn setEnabled(enabled: bool) void {
+            if (!hasTouch) return;
+            if (enabled == (track != .disabled)) return;
+            ratio = 1;
+            track = if (enabled) .{ .idle = null } else .disabled;
+        }
+
+        fn capturePair() void {
+            switch (track) {
+                .disabled, .active => return,
+                .idle => |frame| if (frame == frameCount) return,
+            }
+
+            var first: ?usize = null;
+            for (points[0..mouseIndex], 0..) |slot, index| {
+                const point = slot orelse continue;
+                if (point.captured or point.state != .held) continue;
+                if (first) |other| {
+                    const earlier = points[other].?;
+                    // 至少有一根手指在本帧按下才建立新手势。
+                    if (!point.began and !earlier.began) continue;
+                    track = .{ .active = .{
+                        .fingers = .{ claim(other), claim(index) },
+                        .distance = earlier.raw.sub(point.raw).length(),
+                    } };
+                    return;
+                }
+                first = index;
+            }
+        }
+
+        fn update() void {
+            if (track != .active) return;
+            const active = &track.active;
+            var positions: [2]Vector = undefined;
+            for (&active.fingers, &positions) |*finger, *position| {
+                const point = finger.update();
+                if (point == null or point.?.state != .held) {
+                    track = .{ .idle = null };
+                    return;
+                }
+                position.* = point.?.raw;
+            }
+
+            const distance = positions[0].sub(positions[1]).length();
+            const previous = active.distance;
+            active.distance = distance;
+            if (resized or @min(distance, previous) < 1) return;
+            ratio = distance / previous;
+        }
+    };
+
+    /// 认领本帧按下的触点，优先级由调用方的更新顺序决定。
     pub fn capture(index: usize) ?Capture {
         if (index >= points.len) return null;
         const point = &(points[index] orelse return null);
         if (!point.canCapture()) return null;
+        return claim(index);
+    }
 
-        point.captured = true;
+    fn claim(index: usize) Capture {
+        points[index].?.captured = true;
         return .{ .index = index, .frame = frameCount };
     }
 

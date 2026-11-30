@@ -9,6 +9,8 @@ const Color = @import("graphics.zig").Color;
 
 const touch = @This();
 
+pub const pinch = window.touch.pinch;
+
 // 按钮角色，实际绑定按键和显示文字可由游戏修改。
 pub const Button = enum { enter, menu, extra, spare, up, left, right, down };
 
@@ -113,7 +115,7 @@ pub fn drawText() void {
     drawButtonText();
 }
 
-// 场景切换或停止更新前，释放当前控件产生的按键。
+// 场景切换或停止更新前，释放虚拟手柄产生的按键。
 pub fn reset() void {
     switch (mode) {
         .pad => pad.reset(),
