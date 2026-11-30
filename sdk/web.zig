@@ -104,32 +104,8 @@ pub fn main(init: std.process.Init) !void {
         jsHash,
     });
 
-    // 清理旧的哈希产物，避免 web 目录堆积历史文件。
-    const prefix = try std.fmt.allocPrint(gpa, "{s}.", .{name});
-    var iter = dir.iterate();
-    while (try iter.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        if (!std.mem.startsWith(u8, entry.name, prefix)) continue;
-        const isWasm = std.mem.endsWith(u8, entry.name, ".wasm");
-        const isJs = std.mem.endsWith(u8, entry.name, ".js");
-        if (!isWasm and !isJs) continue;
-        if (std.mem.eql(u8, entry.name, wasmName) or
-            std.mem.eql(u8, entry.name, jsName) or
-            std.mem.eql(u8, entry.name, hashedWasm) or
-            std.mem.eql(u8, entry.name, hashedJs)) continue;
-        try dir.deleteFile(io, entry.name);
-    }
-
-    try dir.rename(wasmName, dir, hashedWasm, io);
-    try dir.rename(jsName, dir, hashedJs, io);
-
     const html = try dir.readFileAlloc(io, htmlName, gpa, .unlimited);
-    const srcMarker = try std.fmt.allocPrint(gpa, "src=\"{s}\"", .{jsName});
-    const srcPos = std.mem.indexOf(u8, html, srcMarker) orelse
-        return error.ScriptTagNotFound;
-    const tagPos = std.mem.lastIndexOf(u8, html[0..srcPos], "<script") orelse
-        return error.ScriptTagNotFound;
-
+    const script = findScript(html, jsName) orelse return error.ScriptTagNotFound;
     const hook = try std.fmt.allocPrint(
         gpa,
         "<script>Module=globalThis.Module||{{}};" ++
@@ -137,15 +113,94 @@ pub fn main(init: std.process.Init) !void {
             "(p===\"{s}\"?\"{s}\":p);</script>\n    ",
         .{ wasmName, hashedWasm },
     );
-    const newSrc = try std.fmt.allocPrint(gpa, "src=\"{s}\"", .{hashedJs});
     const nextHtml = try std.mem.concat(gpa, u8, &.{
-        html[0..tagPos],
+        html[0..script.tag],
         hook,
-        html[tagPos..srcPos],
-        newSrc,
-        html[srcPos + srcMarker.len ..],
+        html[script.tag..script.src],
+        hashedJs,
+        html[script.src + jsName.len ..],
     });
-    try dir.writeFile(io, .{ .sub_path = htmlName, .data = nextHtml });
+    const prefix = try std.fmt.allocPrint(gpa, "{s}.", .{name});
+
+    // 新引用生效前保留原文件，避免打包失败时 HTML 指向不存在的文件。
+    try dir.copyFile(wasmName, dir, hashedWasm, io, .{});
+    try dir.copyFile(jsName, dir, hashedJs, io, .{});
+    var entryHtml = try dir.createFileAtomic(io, htmlName, .{ .replace = true });
+    defer entryHtml.deinit(io);
+    try entryHtml.file.writeStreamingAll(io, nextHtml);
+    try entryHtml.replace(io);
+
+    // 新页面生效后清理原文件和旧的哈希产物。
+    var iter = dir.iterate();
+    while (try iter.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.startsWith(u8, entry.name, prefix)) continue;
+        const isWasm = std.mem.endsWith(u8, entry.name, ".wasm");
+        const isJs = std.mem.endsWith(u8, entry.name, ".js");
+        if (!isWasm and !isJs) continue;
+        if (std.mem.eql(u8, entry.name, hashedWasm) or
+            std.mem.eql(u8, entry.name, hashedJs)) continue;
+        try dir.deleteFile(io, entry.name);
+    }
+}
+
+const Script = struct { tag: usize, src: usize };
+
+fn findScript(html: []const u8, jsName: []const u8) ?Script {
+    var pos: usize = 0;
+    while (std.mem.findScalarPos(u8, html, pos, '<')) |tag| {
+        pos = tag + 1;
+        if (std.mem.startsWith(u8, html[pos..], "!--")) {
+            const end = std.mem.findPos(u8, html, pos + 3, "-->") orelse return null;
+            pos = end + 3;
+            continue;
+        }
+
+        const attrs = pos + "script".len;
+        if (attrs >= html.len or !std.ascii.eqlIgnoreCase(html[pos..attrs], "script"))
+            continue;
+        if (html[attrs] != '>' and !std.ascii.isWhitespace(html[attrs])) continue;
+        pos = attrs;
+
+        var src: ?usize = null;
+        while (pos < html.len) {
+            while (pos < html.len and std.ascii.isWhitespace(html[pos])) pos += 1;
+            if (pos == html.len or html[pos] == '>') break;
+
+            const start = pos;
+            while (pos < html.len and html[pos] != '=' and html[pos] != '>' and
+                !std.ascii.isWhitespace(html[pos])) pos += 1;
+            const attr = html[start..pos];
+            while (pos < html.len and std.ascii.isWhitespace(html[pos])) pos += 1;
+            if (pos == html.len or html[pos] != '=') continue;
+            pos += 1;
+            while (pos < html.len and std.ascii.isWhitespace(html[pos])) pos += 1;
+            if (pos == html.len) return null;
+
+            const quote = html[pos];
+            const quoted = quote == '"' or quote == '\'';
+            if (quoted) pos += 1;
+            const value = pos;
+            if (quoted) {
+                pos = std.mem.findScalarPos(u8, html, pos, quote) orelse return null;
+            } else {
+                while (pos < html.len and html[pos] != '>' and
+                    !std.ascii.isWhitespace(html[pos])) pos += 1;
+            }
+            if (std.ascii.eqlIgnoreCase(attr, "src") and
+                std.mem.eql(u8, html[value..pos], jsName)) src = value;
+            if (quoted) pos += 1;
+        }
+        if (pos == html.len) return null;
+        if (src) |value| return .{ .tag = tag, .src = value };
+
+        // 内联脚本中的字符串不参与标签匹配。
+        while (std.ascii.findIgnoreCasePos(html, pos, "</script")) |end| {
+            pos = end + "</script".len;
+            if (pos < html.len and (html[pos] == '>' or std.ascii.isWhitespace(html[pos])))
+                break;
+        } else return null;
+    }
+    return null;
 }
 
 fn hashFile(
@@ -156,4 +211,24 @@ fn hashFile(
 ) !u64 {
     const bytes = try dir.readFileAlloc(io, subPath, gpa, .unlimited);
     return std.hash.Wyhash.hash(0, bytes);
+}
+
+test "find the generated script with quoted or bare src" {
+    const jsName = "demo.js";
+    const prefix = "<!-- <script src=demo.js></script> -->" ++
+        "<script>const tag = '<script src=demo.js>';</script >" ++
+        "<script data-src=demo.js src=demo.js.map></script>";
+    const tags = [_][]const u8{
+        "<script async src=\"demo.js\"></script>",
+        "<script async src = 'demo.js'></script>",
+        "<script async src=demo.js></script>",
+    };
+    try std.testing.expect(findScript(prefix, jsName) == null);
+    for (tags) |tag| {
+        const html = try std.mem.concat(std.testing.allocator, u8, &.{ prefix, tag });
+        defer std.testing.allocator.free(html);
+        const script = findScript(html, jsName).?;
+        try std.testing.expectEqual(prefix.len, script.tag);
+        try std.testing.expectEqualStrings(jsName, html[script.src..][0..jsName.len]);
+    }
 }
