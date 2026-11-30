@@ -70,8 +70,6 @@ pub const Layout = struct {
     next: ?usize = null, // 下一页起点，最后一页为 null。
 };
 
-const LayoutResult = struct { page: Layout, vertexCount: usize };
-
 // 绘制文字，宽度超出 option.max 换行，高度不限。
 pub fn draw(text: String, position: Vector2, option: Option) void {
     _ = drawAt(text, position, option);
@@ -81,49 +79,36 @@ pub fn draw(text: String, position: Vector2, option: Option) void {
 // count 控制本页显示进度，返回的 next 始终指向下一页。
 pub fn drawIn(text: String, rect: Rect, option: Option) Layout {
     if (text.len == 0) return .{};
-
-    // 矩形宽度和 option.max 同时限制本次排版。
-    const opt = option.with(.max, @min(rect.size.x, option.max));
-    const result = layout(text, rect.min, rect.size.y, opt, true);
-    if (opt.anchor) |anchor| {
-        // anchor 只对齐矩形内实际排下的当前页。
-        const offset = rect.size.sub(result.page.size).mul(anchor);
-        batch.offsetLastVertices(result.vertexCount, offset);
-    }
-    return result.page;
+    return layout(text, rect.min, rect.size, option, true);
 }
 
 // 无高度限制的点对齐绘制：文字的 anchor 点压在 position 上。
 fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
     if (text.len == 0) return .zero;
-
-    const result = layout(text, position, null, option, true);
-    if (option.anchor) |anchor| {
-        const offset = result.page.size.mul(anchor).neg();
-        batch.offsetLastVertices(result.vertexCount, offset);
-    }
-    return result.page.size;
+    return layout(text, position, null, option, true).size;
 }
 
-// 统一计算测量和绘制；heightLimit 是与 position 无关的相对高度。
+// bounds 是矩形排版的尺寸，点绘制和测量传 null。
 fn layout(
     text: String,
     position: Vector2,
-    heightLimit: ?f32,
+    bounds: ?Vector2,
     option: Option,
     comptime render: bool,
-) LayoutResult {
+) Layout {
     const scale = option.scale.scale(fontScale);
     const height = font.lineHeight * scale.y;
-    const maxHeight = heightLimit orelse std.math.floatMax(f32);
+    const widthLimit = if (bounds) |size| @min(size.x, option.max) else option.max;
+    const maxHeight = if (bounds) |size| size.y else std.math.floatMax(f32);
     std.debug.assert(height <= maxHeight);
 
     // offset 只移动最终位置，不参与宽高、分页和 anchor 计算。
     const start = position.add(option.offset);
+    const snapGlyphs = option.snap orelse snap;
 
     var next: ?usize = null;
     var count: usize = 0;
-    var vertexCount: usize = 0;
+    var group: batch.Group = if (render) batch.group() else undefined;
     var width: f32, var line: f32 = .{ 0, 1 };
     var maxWidth: f32 = 0;
     var iterator = Utf8View.initUnchecked(text).iterator();
@@ -144,7 +129,7 @@ fn layout(
         // 测量和绘制共用字形度量，字形查询按字体模式分派。
         const glyph = font.findGlyph(code);
         const advance = glyph.advance * scale.x;
-        if (width > 0 and width + option.spacing + advance > option.max) {
+        if (width > 0 and width + option.spacing + advance > widthLimit) {
             // 换行后新行的行底超出高度，当前字符留给下一段
             if ((line + 1) * height > maxHeight) {
                 next = offset;
@@ -153,7 +138,7 @@ fn layout(
             width, line = .{ 0, line + 1 };
         } else if (width > 0) width += option.spacing;
 
-        const drawPos = start.add(.xy(width, (line - 1) * height));
+        const x = width;
         width += advance;
         maxWidth = @max(maxWidth, width);
 
@@ -161,20 +146,25 @@ fn layout(
         if (!render or count > option.count) continue;
 
         if (glyph.rect.size.x > 0 and glyph.rect.size.y > 0) {
+            const drawPos = start.add(.xy(x, (line - 1) * height));
             const charPos = drawPos.add(glyph.rect.min.mul(scale));
-            batch.drawImage(glyph.image, charPos, .{
+            group.draw(glyph.image, charPos, .{
                 .size = glyph.rect.size.mul(scale),
                 .color = option.color,
-                .snap = option.snap orelse snap,
+                .snap = snapGlyphs,
             });
-            vertexCount += 1;
         }
         assets.frameStats.text += 1;
     }
 
     const size = Vector2.xy(maxWidth, line * height);
-    const page = Layout{ .size = size, .count = count, .next = next };
-    return .{ .page = page, .vertexCount = vertexCount };
+    if (render) {
+        if (option.anchor) |anchor| {
+            const area = bounds orelse Vector2.zero;
+            group.offset(area.sub(size).mul(anchor));
+        }
+    }
+    return .{ .size = size, .count = count, .next = next };
 }
 
 pub fn drawLines(lines: Lines, position: Vector2, spacing: f32) void {
@@ -187,7 +177,7 @@ pub fn drawLines(lines: Lines, position: Vector2, spacing: f32) void {
 
 pub fn measure(text: String, option: Option) Vector2 {
     if (text.len == 0) return .zero;
-    return layout(text, .zero, null, option, false).page.size;
+    return layout(text, .zero, null, option, false).size;
 }
 
 pub fn measureLines(lines: Lines, spacing: f32) Vector2 {
@@ -264,7 +254,9 @@ pub const static = if (options.font == .static) struct {
     var invalidGlyph: Entry = undefined;
 
     // 加载图集，并在初始化时缓存默认显示字号的缩放比例。
+    // 预加载时，同一字体的所有页必须共用一个纹理视图。
     pub fn initBitmap(zon: static.Font, option: InitOption) void {
+        std.debug.assert(zon.images.len > 0);
         std.debug.assert(zon.images.len == zon.pages.len);
         std.debug.assert(zon.images.len <= images.len);
         static.size, static.lineHeight = .{ zon.size, zon.lineHeight };
@@ -281,6 +273,7 @@ pub const static = if (options.font == .static) struct {
         for (zon.images, 0..) |path, i| {
             const image = assets.getImage(assets.id(path)).?;
             images[i] = image.withFilter(option.filter);
+            std.debug.assert(images[i].view.id == images[0].view.id);
         }
         invalidGlyph = searchGlyph('?').?;
         fontScale = (option.size orelse zon.size) / zon.size;
@@ -302,9 +295,7 @@ pub const static = if (options.font == .static) struct {
         const desc = shader.msdfShaderDesc(sk.gfx.queryBackend());
         const alphaState = graphics.Blend.alpha.state();
         const pipeline = graphics.createPipeline(desc, alphaState);
-        for (images[0..zon.images.len]) |image| {
-            assets.gpu.putView(image.view, pipeline);
-        }
+        assets.gpu.putView(images[0].view, pipeline);
     }
 
     // 页范围筛选后在字符数组中二分查找，缺字使用预生成的问号。

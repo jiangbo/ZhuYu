@@ -71,6 +71,9 @@ var currentPipeline: ?graphics.Pipeline = null;
 var vertexBuffer: sk.gfx.Buffer = .{}; // 上传后用于绘制的顶点缓冲。
 var defaultPipeline: sk.gfx.Pipeline = undefined; // 默认图片流水线。
 var flushed = false;
+const safety = @import("builtin").mode.runtimeSafety();
+const GroupId = if (safety) usize else void;
+var groupId: GroupId = if (safety) 0 else {};
 
 // 命令缓冲区由调用方持有，使用期间必须保持有效。
 // image 用于圆形等基础图形；不绘制基础图形时可传 null。
@@ -145,6 +148,7 @@ pub fn addCustomCommand(ctx: ?*anyopaque, func: CustomFn) void {
 
 // 存在未结束的绘制命令时结束它，下一次绘制会创建新命令。
 pub fn endDrawCommand() void {
+    if (safety) groupId +%= 1;
     if (currentDraw()) |draw| draw.end = @intCast(assets.frameStats.vertex);
 }
 
@@ -171,8 +175,11 @@ fn appendCommand(cmd: Command) void {
     };
 }
 
-fn addCommand(image: Image) *DrawCommand {
-    endDrawCommand();
+fn ensureDraw(image: Image) *DrawCommand {
+    if (currentDraw()) |draw| {
+        if (same(draw.view, draw.filter, image)) return draw;
+        draw.end = @intCast(assets.frameStats.vertex);
+    }
     var view = camera.state.camera;
     const area = camera.state.viewRect.size;
     const pixels: Vector2 = .xy(@trunc(area.x), @trunc(area.y));
@@ -194,28 +201,89 @@ fn addCommand(image: Image) *DrawCommand {
     return currentDraw().?;
 }
 
-fn ensureDraw(image: Image) *DrawCommand {
-    const cmd = currentDraw() orelse return addCommand(image);
-    const same = cmd.view.id == image.view.id and
-        (options.samplers or cmd.filter == image.filter);
-    return if (same) cmd else addCommand(image);
+fn same(view: graphics.View, filter: graphics.Filter, image: Image) bool {
+    return view.id == image.view.id and (options.samplers or filter == image.filter);
+}
+
+const Transform = struct {
+    scale: Vector2,
+    source: Vector2,
+    target: Vector2,
+};
+
+pub const Group = struct {
+    view: graphics.View = undefined,
+    filter: graphics.Filter = undefined,
+    source: ?camera.Camera,
+    id: GroupId,
+    start: ?usize = null,
+    transform: ?Transform = null,
+
+    pub fn draw(self: *Group, image: Image, pos: Vector2, option: Option) void {
+        std.debug.assert(!flushed and (!safety or self.id == groupId));
+        if (self.start == null) {
+            const target = ensureDraw(image).camera;
+            if (self.source) |view| self.transform = .{
+                .scale = view.scale.div(target.scale),
+                .source = view.position,
+                .target = target.position,
+            };
+
+            self.view = image.view;
+            self.filter = image.filter;
+            self.start = assets.frameStats.vertex;
+        } else std.debug.assert(same(self.view, self.filter, image));
+
+        const size = option.size orelse image.size;
+        // 中心使用缩放前的尺寸，改变 scale 时保持位置不变。
+        var center = pos.add(size.mul(option.pivot.sub(option.anchor)));
+        var drawSize = size.mul(option.scale);
+        if (self.transform) |t| {
+            drawSize = drawSize.mul(t.scale);
+            center = center.sub(t.source).mul(t.scale).add(t.target);
+        }
+
+        assets.gpu.addVertex(.{
+            .position = center,
+            .layer = image.layer,
+            .filter = image.filter,
+            .radian = option.radian,
+            .size = drawSize,
+            .pivot = option.pivot,
+            .uvRect = option.uvRect orelse image.uvRect(),
+            .color = option.color,
+            .addColor = option.addColor,
+            .skew = option.skew,
+            .snap = option.snap orelse snap,
+        });
+    }
+
+    // 偏移以组的源坐标为单位，只平移本组已写入的实例。
+    pub fn offset(self: *const Group, delta: Vector2) void {
+        std.debug.assert(!flushed and (!safety or self.id == groupId));
+        const start = self.start orelse return;
+        if (delta.equal(.zero)) return;
+        const shift = if (self.transform) |t| delta.mul(t.scale) else delta;
+        assets.gpu.offsetLastVertices(assets.frameStats.vertex - start, shift);
+    }
+};
+
+// 首张图片决定组的纹理和采样。开新组、组外提交或切批前先用完旧组。
+pub fn group() Group {
+    return groupCamera(camera.custom);
+}
+
+pub fn groupCamera(source: ?camera.Camera) Group {
+    std.debug.assert(!flushed);
+    if (safety) groupId +%= 1;
+    return .{ .source = source, .id = groupId };
 }
 
 // 直接提交调用方准备好的顶点，不修改其绘制设置。
 pub fn drawVertices(image: Image, items: []const Vertex) void {
+    if (safety) groupId +%= 1;
     _ = ensureDraw(image);
     assets.gpu.addVertices(items);
-}
-
-// 平移刚记录的顶点，偏移以当前绘制相机的坐标为单位。
-pub fn offsetLastVertices(count: usize, delta: Vector2) void {
-    if (count == 0 or delta.equal(.zero)) return;
-    std.debug.assert(!flushed);
-    var offset = delta;
-    if (camera.custom) |view| {
-        offset = delta.mul(view.scale.div(camera.state.camera.scale));
-    }
-    assets.gpu.offsetLastVertices(count, offset);
 }
 
 pub fn drawDebug(rect: math.Rect) void {
@@ -341,12 +409,13 @@ pub fn drawNine(nine: graphics.NineImage, rect: math.Rect) void {
     const dstW = [_]f32{ left, centerW, right };
     const dstH = [_]f32{ top, centerH, bottom };
 
+    var pieces = group();
     for (0..3) |row| {
         for (0..3) |col| {
             const srcPos = Vector2.xy(srcX[col], srcY[row]);
             const srcSize = Vector2.xy(srcW[col], srcH[row]);
             const pos = Vector2.xy(dstX[col], dstY[row]);
-            drawImage(nine.image.sub(.init(srcPos, srcSize)), pos, .{
+            pieces.draw(nine.image.sub(.init(srcPos, srcSize)), pos, .{
                 .size = .xy(dstW[col], dstH[row]),
             });
         }
@@ -358,36 +427,10 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
     drawCamera(image, pos, camera.custom, option);
 }
 
-// 按指定的源相机转换；null 直接使用批次坐标。
-pub fn drawCamera(
-    image: Image,
-    pos: Vector2,
-    source: ?camera.Camera,
-    option: Option,
-) void {
-    const cmd = ensureDraw(image);
-    const size = option.size orelse image.size;
-    // 中心使用缩放前的尺寸，改变 scale 时保持位置不变。
-    var center = pos.add(size.mul(option.pivot.sub(option.anchor)));
-    var drawSize = size.mul(option.scale);
-    if (source) |view| {
-        drawSize = drawSize.mul(view.scale.div(cmd.camera.scale));
-        center = cmd.camera.toWorld(view.toWindow(center));
-    }
-
-    assets.gpu.addVertex(Vertex{
-        .position = center,
-        .layer = image.layer,
-        .filter = image.filter,
-        .radian = option.radian,
-        .size = drawSize,
-        .pivot = option.pivot,
-        .uvRect = option.uvRect orelse image.uvRect(),
-        .color = option.color,
-        .addColor = option.addColor,
-        .skew = option.skew,
-        .snap = option.snap orelse snap,
-    });
+// 使用指定的源相机绘制图片，null 直接使用批次坐标。
+pub fn drawCamera(image: Image, pos: Vector2, cam: ?camera.Camera, opt: Option) void {
+    var single = groupCamera(cam);
+    single.draw(image, pos, opt);
 }
 
 pub fn flush() void {
