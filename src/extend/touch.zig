@@ -18,6 +18,8 @@ pub const Option = struct {
     key: ?window.key.Code = null,
     label: ?[]const u8 = null, // 空切片表示不显示文字。
     shape: ?math.Shape = null, // 未指定时沿用默认布局。
+    // 通过 pad.defaults 设置默认形状的偏移，单位与 shape 相同。
+    offset: math.Vector2 = .zero,
     hidden: bool = false, // 同时控制输入和绘制，不修改形状。
 
     // 将菜单按钮改为返回键。
@@ -38,29 +40,16 @@ var updatedFrame: ?u64 = null;
 // 初始化指定模式，根据输入环境决定是否启用控件。
 pub fn init(value: Mode) void {
     enabled = window.key.mayNotHave;
-    initMode(value);
-}
-
-// 初始化指定模式的布局和按钮配置，不修改统一启用状态。
-fn initMode(value: Mode) void {
     mode = value;
-    switch (value) {
-        .pad => {
-            // 切回按钮模式时显式显示四个方向，再刷新当前配置。
-            for ([_]pad.Button{ .up, .left, .right, .down }) |button| {
-                pad.defaults.getPtr(button).hidden = false;
-            }
-            pad.init();
-        },
-        .stick => stick.init(),
-    }
+    initControls(value);
 }
 
 // 运行时切换模式，释放旧按键并保留控件的启用状态。
 pub fn use(value: Mode) void {
     if (mode == value) return;
     reset();
-    initMode(value);
+    mode = value;
+    setModeButtons(value);
 }
 
 // 关闭控件时释放按键，重复设置不产生额外操作。
@@ -130,13 +119,16 @@ pub const pad = struct {
     pub const Button = touch.Button;
     pub const Option = touch.Option;
     pub const patch = touch.patch;
-    pub const init = initButtons;
     pub const reset = resetButtons;
     pub const begin = beginControls;
     pub const end = endControls;
     pub const drawImage = drawButtons;
     pub const drawText = drawButtonText;
     pub const drawShape = touch.drawShape;
+
+    pub fn init() void {
+        initControls(.pad);
+    }
 
     pub fn update() void {
         window.key.submitVirtual(updateButtons());
@@ -159,6 +151,8 @@ pub const pad = struct {
     });
 };
 
+var defaultShapes: std.EnumArray(Button, math.Shape) = undefined;
+var layoutSize: math.Vector2 = .zero;
 // 最近一次更新使用的配置，绘制时保持不变。
 var current: std.EnumArray(Button, Option) = undefined;
 var hasPatch: bool = false; // 本轮更新前是否已经合入补丁。
@@ -168,17 +162,24 @@ var buttonTouches: [window.touch.points.len]?window.touch.Capture = @splat(null)
 var heldButtons: std.EnumArray(Button, bool) = .initFill(false);
 var buttonCamera: camera.Camera = .window; // 输入和绘制共用 DPI 变换。
 
-// 设置按钮的初始布局和当前配置。
-fn initButtons() void {
-    layoutButtons();
+fn initControls(value: Mode) void {
+    layoutDefault();
+    setModeButtons(value);
+}
+
+fn setModeButtons(value: Mode) void {
+    for ([_]Button{ .up, .left, .right, .down }) |button| {
+        pad.defaults.getPtr(button).hidden = value == .stick;
+    }
     current = pad.defaults;
     hasPatch = false;
 }
 
-// 相机统一处理 DPI，右侧按钮向窗口内侧留出握持空间。
-fn layoutButtons() void {
+// 按当前窗口重算备选形状和摇杆区域。
+pub fn layoutDefault() void {
+    layoutSize = window.size;
     buttonCamera = .windowDpi();
-    const size = buttonCamera.toWorld(window.size);
+    const size = buttonCamera.toWorld(layoutSize);
     const confirm: math.Circle = .init(size.addXY(-100, -84), 44);
     // 菜单贴齐确定键的底边，功能键贴齐确定键的右边。
     const bottom = confirm.center.y + confirm.radius;
@@ -197,9 +198,11 @@ fn layoutButtons() void {
         .right = .init(.xy(156.8, size.y - 101.4), 32),
         .down = .init(.xy(97.4, size.y - 42), 32),
     });
-    for (&pad.defaults.values, circles.values) |*option, circle| {
-        option.shape = .{ .circle = circle };
+    for (&defaultShapes.values, circles.values) |*shape, circle| {
+        shape.* = .{ .circle = circle };
     }
+    const areaSize = size.mul(.xy(0.25, 2.0 / 3.0));
+    stick.defaultArea = .init(.xy(0, size.y - areaSize.y), areaSize);
 }
 
 // 更新前逐个合入补丁，本轮首次调用时自动恢复默认配置。
@@ -216,6 +219,11 @@ pub fn patch(option: Option) void {
     if (option.shape) |shape| value.shape = shape;
 }
 
+fn buttonShape(option: Option) math.Shape {
+    if (option.shape) |shape| return shape;
+    return defaultShapes.get(option.button).offset(option.offset);
+}
+
 fn captureButton(index: usize) ?window.touch.Capture {
     const point = window.touch.points[index] orelse return null;
     if (!point.canCapture()) return null;
@@ -223,7 +231,7 @@ fn captureButton(index: usize) ?window.touch.Capture {
     const start = buttonCamera.toWorld(point.start);
     for (current.values) |option| {
         if (option.hidden or option.key == null) continue;
-        if (option.shape.?.contains(start)) return window.touch.capture(index);
+        if (buttonShape(option).contains(start)) return window.touch.capture(index);
     }
     return null;
 }
@@ -231,7 +239,7 @@ fn captureButton(index: usize) ?window.touch.Capture {
 // 未打补丁时恢复默认配置，收集本帧按住的键。
 fn updateButtons() window.key.KeyBits {
     updatedFrame = window.frameCount;
-    if (window.resized) layoutButtons();
+    if (window.resized or !window.size.equal(layoutSize)) layoutDefault();
     if (!hasPatch) current = pad.defaults;
     hasPatch = false;
 
@@ -252,7 +260,7 @@ fn updateButtons() window.key.KeyBits {
         const pos = buttonCamera.toWorld(finger.raw);
         for (current.values, &heldButtons.values) |option, *down| {
             if (option.hidden or option.key == null) continue;
-            if (option.shape.?.contains(pos)) down.* = true;
+            if (buttonShape(option).contains(pos)) down.* = true;
         }
     }
 
@@ -295,7 +303,7 @@ fn drawControls(comptime Control: type) void {
 fn drawButtons() void {
     for (current.values, heldButtons.values) |option, down| {
         if (option.hidden) continue;
-        drawShape(option.shape.?, down);
+        drawShape(buttonShape(option), down);
     }
 }
 
@@ -333,13 +341,13 @@ fn drawButtonText() void {
     for (current.values) |option| {
         if (option.hidden) continue;
         const label = option.label orelse continue;
-        text.draw(label, option.shape.?.center(), .{
+        text.draw(label, buttonShape(option).center(), .{
             .anchor = .center,
         });
     }
 }
 
-// 摇杆模式，可单独使用四方向按键或原始位移。
+// 摇杆模式，支持四方向按键、二维方向或原始位移。
 pub const stick = struct {
     // 功能按钮的配置、启用和按键状态统一由 pad 保存。
     pub const Option = touch.Option;
@@ -348,8 +356,13 @@ pub const stick = struct {
     pub const begin = beginControls;
     pub const end = endControls;
 
-    // 摇杆启动区域，使用 DPI 坐标，布局默认设置为屏幕最左侧四分之一。
-    pub var area: math.Rect = undefined;
+    // 界面坐标下的摇杆启动区，默认左侧四分之一、底部三分之二。
+    pub var area: ?math.Rect = null;
+    var defaultArea: math.Rect = undefined;
+    // 摇杆中心死区，使用界面坐标单位。
+    pub var deadZone: f32 = 12;
+    // 摇杆底盘半径和摇杆帽最大位移，使用界面坐标单位。
+    pub var radius: f32 = 56;
     // 摇杆只跟踪一个触点，中心在本次操作中保持不变。
     var touchPress: ?window.touch.Capture = null;
     var center: math.Vector2 = .zero;
@@ -357,38 +370,32 @@ pub const stick = struct {
 
     // 初始化时隐藏四个方向按钮，功能按钮交给 pad 处理。
     pub fn init() void {
-        for ([_]pad.Button{ .up, .left, .right, .down }) |button| {
-            pad.defaults.getPtr(button).hidden = true;
-        }
-        pad.init();
-        layout();
+        initControls(.stick);
     }
 
-    // 根据窗口 DPI 设置摇杆启动区域。
-    fn layout() void {
-        const size = buttonCamera.toWorld(window.size);
-        area = .init(.zero, .xy(size.x * 0.25, size.y));
-    }
-
-    // 更新功能按钮并返回摇杆原始位移，每帧与 update 二选一调用。
+    // 返回原始位移。每帧只调用一种摇杆更新方式。
     pub fn updateOffset() ?math.Vector2 {
         window.key.submitVirtual(updateControls());
         return offset;
     }
 
+    // 死区内返回零，其他位置返回二维单位方向。
+    pub fn updateDirection() math.Vector2 {
+        const shift = updateOffset() orelse return .zero;
+        if (shift.length2() <= deadZone * deadZone) return .zero;
+        return shift.normalize();
+    }
+
     fn updateControls() window.key.KeyBits {
         const keys = updateButtons();
-        if (window.resized) layout();
         offset = updateStick();
         return keys;
     }
 
     // 更新摇杆和功能按钮，将位移转换为四方向按键，下一帧生效。
-    // 每帧与 updateOffset 二选一调用，位移未超过 12 个界面单位时不触发方向键。
     pub fn update() void {
         var keys = updateControls();
         const value = offset orelse math.Vector2.zero;
-        const deadZone = 12; // 摇杆中心不触发方向键的范围，使用界面单位。
         // 只取偏移较大的轴，一次仅产生一个方向。
         const horizontal = @abs(value.x) > @abs(value.y);
         const down: [4]bool = .{
@@ -413,11 +420,12 @@ pub const stick = struct {
             touchPress = null;
         }
 
+        const startArea = area orelse defaultArea;
         for (window.touch.points, 0..) |slot, index| {
             const point = slot orelse continue;
             if (!point.canCapture()) continue;
             const start = buttonCamera.toWorld(point.start);
-            if (!area.contains(start)) continue;
+            if (!startArea.contains(start)) continue;
 
             const press = window.touch.capture(index) orelse continue;
             if (point.state != .held) continue;
@@ -444,11 +452,12 @@ pub const stick = struct {
     pub fn drawImage() void {
         pad.drawImage();
         const value = offset orelse return;
+        std.debug.assert(radius > 0);
         // 先用长度平方判断越界，仅越界时开根号，输入仍保留原始位移。
         var shift = value;
         const len2 = value.length2();
-        if (len2 > 56 * 56) shift = value.scale(56 / @sqrt(len2));
-        pad.drawShape(.{ .circle = .init(center, 56) }, false);
+        if (len2 > radius * radius) shift = value.scale(radius / @sqrt(len2));
+        pad.drawShape(.{ .circle = .init(center, radius) }, false);
         pad.drawShape(.{ .circle = .init(center.add(shift), 26) }, true);
     }
 };
