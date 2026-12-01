@@ -210,7 +210,7 @@ pub var frameCost: u64 = 0; // 上一帧回调耗时，单位为计时器 tick�
 pub fn dpi() f32 {
     const bufferScale = sk.app.dpiScale();
     if (!builtin.abi.isAndroid()) return bufferScale;
-    return bufferScale * platform.backend.density();
+    return bufferScale * platform.backend.dpi.load(.monotonic);
 }
 
 pub const showCursor = sk.app.showMouse;

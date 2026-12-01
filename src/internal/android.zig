@@ -134,10 +134,12 @@ const Value = extern union {
     object: ?*anyopaque,
 };
 
-// 只访问焦点回调，保留它之前的六个生命周期回调槽位。
+// 保留 NDK 中焦点和配置变化回调之间的槽位。
 const Callbacks = extern struct {
     beforeFocus: [6]?*anyopaque,
     onWindowFocusChanged: *const fn (*Activity, c_int) callconv(.c) void,
+    beforeConfiguration: [7]?*anyopaque,
+    onConfigurationChanged: ?*const fn (*Activity) callconv(.c) void,
 };
 
 // 对应 NDK android/native_activity.h，保持完整字段顺序和 C 内存布局。
@@ -158,6 +160,7 @@ extern fn ANativeActivity_onCreate(*Activity, ?*anyopaque, usize) void;
 
 // 保存 Sokol 的焦点回调，系统 UI 操作仍在 Android UI 线程执行。
 var focus: *const fn (*Activity, c_int) callconv(.c) void = undefined;
+var configurationChanged: ?*const fn (*Activity) callconv(.c) void = null;
 
 // 保留兼容旧系统的沉浸式全屏调用，不提高最低 Android 版本。
 fn fullScreen(activity: *Activity) void {
@@ -188,11 +191,19 @@ fn onFocus(activity: *Activity, hasFocus: c_int) callconv(.c) void {
     if (hasFocus != 0) fullScreen(activity);
 }
 
+fn onConfigurationChanged(activity: *Activity) callconv(.c) void {
+    updateDpi(activity);
+    if (configurationChanged) |callback| callback(activity);
+}
+
 // APK 的 NativeActivity 入口，线程、窗口和输入仍由 Sokol 管理。
 pub export fn zhuyu_main(activity: *Activity, state: ?*anyopaque, size: usize) void {
+    updateDpi(activity);
     ANativeActivity_onCreate(activity, state, size);
     focus = activity.callbacks.onWindowFocusChanged;
+    configurationChanged = activity.callbacks.onConfigurationChanged;
     activity.callbacks.onWindowFocusChanged = onFocus;
+    activity.callbacks.onConfigurationChanged = onConfigurationChanged;
     fullScreen(activity);
 }
 
@@ -208,15 +219,16 @@ extern fn AConfiguration_delete(*Configuration) void;
 extern fn AConfiguration_fromAssetManager(*Configuration, ?*anyopaque) void;
 extern fn AConfiguration_getDensity(*Configuration) i32;
 
-// 从安卓配置读取界面密度，1 表示每个界面单位对应一个窗口像素。
-pub fn density() f32 {
-    const activity: *const Activity =
-        @ptrCast(@alignCast(sk.app.androidGetNativeActivity().?));
+// Android UI 线程发布界面密度倍率，Sokol 游戏线程读取。
+pub var dpi: std.atomic.Value(f32) = .init(1);
+
+fn updateDpi(activity: *Activity) void {
     const config = AConfiguration_new();
     defer AConfiguration_delete(config);
     AConfiguration_fromAssetManager(config, activity.assetManager);
-    const value = AConfiguration_getDensity(config);
-    return @as(f32, @floatFromInt(value)) / 160.0;
+    const density = AConfiguration_getDensity(config);
+    const scale = if (density > 0) @as(f32, @floatFromInt(density)) / 160.0 else 1;
+    dpi.store(scale, .monotonic);
 }
 
 extern fn AAssetManager_open(?*anyopaque, [*:0]const u8, c_int) ?*anyopaque;

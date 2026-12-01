@@ -194,7 +194,8 @@ const manifestXml =
     \\            android:exported="true" android:launchMode="singleTask"
     \\            android:screenOrientation="{s}"
     \\            android:configChanges=
-    \\                "orientation|screenSize|screenLayout|keyboardHidden">
+    \\                "orientation|screenSize|smallestScreenSize|screenLayout|
+    \\                 keyboardHidden|density">
     \\            <meta-data android:name="android.app.lib_name"
     \\                android:value="{s}" />
     \\            <meta-data android:name="android.app.func_name"
