@@ -21,8 +21,10 @@ const mouseIndex = if (hasTouch) (sk.app.Event{}).touches.len else 0;
 pub const Point = struct {
     id: usize, // 真实触点使用系统标识，鼠标固定为 0。
     start: Vector, // 按下时的原始像素坐标，后续保持不变。
-    time: u64 = 0, // 按下时的 Sokol 计时刻度。
+    startTime: u64 = 0, // 按下时的 Sokol 计时刻度。
+    endTime: u64 = 0,
     raw: Vector, // 原始像素坐标。
+    maxDistance2: f32 = 0, // 从按下位置出发的最大原始像素距离平方。
     // 帧开始时更新的游戏逻辑坐标，新触点在换算前不命中 UI。
     pos: Vector = Vector.inf.neg(),
     state: enum { held, ended, cancelled } = .held, // 当前触点状态。
@@ -38,6 +40,12 @@ pub const Point = struct {
     // 只认领本帧按下的触点，同帧松手仍可认领。
     pub fn canCapture(self: Point) bool {
         return self.began and !self.captured and self.state != .cancelled;
+    }
+
+    fn move(self: *Point, raw: Vector) void {
+        self.raw = raw;
+        const distance2 = raw.sub(self.start).length2();
+        self.maxDistance2 = @max(self.maxDistance2, distance2);
     }
 };
 
@@ -82,26 +90,63 @@ pub const State = struct {
 pub var points: [mouseIndex + 1]?Point = @splat(null);
 // 本帧有触点按下、移动，或逻辑位置因视口变化而改变。
 pub var moved: bool = false;
-pub const pinch = struct {
-    /// 本帧双指指距除以上一帧指距，1 表示无变化。
-    pub var ratio: f32 = 1;
-    var track: union(enum) {
-        disabled,
+
+pub const gesture = struct {
+    pub const Kind = enum { tap, doubleTap, hold, drag, swipe, pinch };
+
+    // 帧末判定的结果在下一帧可读。位置和位移使用游戏逻辑坐标。
+    /// 单击在松手时确认，值为松手位置。
+    pub var tap: ?Vector = null;
+    /// 双击返回第二次松手的位置。只启用双击时，第一下只参与配对。
+    pub var doubleTap: ?Vector = null;
+    /// 按住达到长按阈值时触发一次，值为触发位置。
+    pub var hold: ?Vector = null;
+    /// 快速划动松手时的累计位移。
+    pub var swipe: ?Vector = null;
+    /// 拖动期间的累计位移，松手时可与 swipe 同时有效。
+    pub var drag: ?Vector = null;
+    /// 当前帧的双指距离倍率。无可用结果时为 null，距离不变时为 1。
+    pub var pinch: ?f32 = null;
+
+    const Track = struct {
+        index: usize,
+        startTime: u64,
+        kind: enum { pending, hold, drag } = .pending,
+    };
+    var enabled: std.EnumSet(Kind) = .empty;
+    var track: ?Track = null;
+    var lastTap: ?struct { raw: Vector, time: u64, mouse: bool } = null;
+    var pinchTrack: union(enum) {
         idle: ?u64, // 重置输入的当帧跳过配对。
         active: struct { fingers: [2]Capture, distance: f32 },
-    } = .disabled;
+    } = .{ .idle = null };
 
-    /// 开关会保持到下次切换，已认领的触点保留到松手。
-    pub fn setEnabled(value: bool) void {
-        if (!hasTouch) return;
-        if (value == (track != .disabled)) return;
-        ratio = 1;
-        track = if (value) .{ .idle = null } else .disabled;
+    /// 所有手势默认关闭。只设置列出的手势，关闭时清除对应结果。
+    /// 已认领的触点保留到松手。
+    pub fn setEnabled(kinds: []const Kind, value: bool) void {
+        for (kinds) |kind| {
+            if (gesture.enabled.contains(kind) == value) continue;
+            gesture.enabled.setPresent(kind, value);
+            switch (kind) {
+                .pinch => resetPinch(null),
+                inline else => |k| if (!value) {
+                    @field(gesture, @tagName(k)) = null;
+                    if (k == .doubleTap) lastTap = null;
+                },
+            }
+        }
+        // 最后一项单指手势关闭后，结束触点跟踪。
+        if (!value and gesture.enabled.subsetOf(.initOne(.pinch))) track = null;
     }
 
-    fn capturePair() void {
-        switch (track) {
-            .disabled, .active => return,
+    fn resetPinch(frame: ?u64) void {
+        pinch = null;
+        pinchTrack = .{ .idle = frame };
+    }
+
+    fn capturePinch() void {
+        switch (pinchTrack) {
+            .active => return,
             .idle => |frame| if (frame == window.frameCount) return,
         }
 
@@ -113,7 +158,7 @@ pub const pinch = struct {
                 const earlier = points[other].?;
                 // 至少有一根手指在本帧按下才建立新手势。
                 if (!point.began and !earlier.began) continue;
-                track = .{ .active = .{
+                pinchTrack = .{ .active = .{
                     .fingers = .{ claim(other), claim(index) },
                     .distance = earlier.raw.sub(point.raw).length(),
                 } };
@@ -123,15 +168,15 @@ pub const pinch = struct {
         }
     }
 
-    fn update() void {
-        if (track != .active) return;
-        const active = &track.active;
+    fn updatePinch() ?f32 {
+        if (pinchTrack != .active) return null;
+        const active = &pinchTrack.active;
         var positions: [2]Vector = undefined;
         for (&active.fingers, &positions) |*finger, *position| {
             const point = finger.update();
             if (point == null or point.?.state != .held) {
-                track = .{ .idle = null };
-                return;
+                pinchTrack = .{ .idle = null };
+                return null;
             }
             position.* = point.?.raw;
         }
@@ -139,8 +184,100 @@ pub const pinch = struct {
         const distance = positions[0].sub(positions[1]).length();
         const previous = active.distance;
         active.distance = distance;
-        if (window.resized or @min(distance, previous) < 1) return;
-        ratio = distance / previous;
+        if (window.resized or @min(distance, previous) < 1) return null;
+        return distance / previous;
+    }
+
+    fn clearSingle() void {
+        tap, doubleTap, hold, swipe, drag = .{ null, null, null, null, null };
+    }
+
+    // UI 和捏合完成认领后，再处理单指手势和本帧松手的触点。
+    fn updateSingle() void {
+        if (gesture.enabled.subsetOf(.initOne(.pinch))) return;
+        clearSingle();
+        if (track) |*session| tracked: {
+            const point = points[session.index] orelse break :tracked;
+            if (point.startTime != session.startTime or point.state == .cancelled) {
+                break :tracked;
+            }
+            if (session.kind == .pending and point.captured) break :tracked;
+            updatePoint(session, point);
+            return;
+        }
+        if (track != null) {
+            track = null;
+            lastTap = null;
+        }
+
+        for (points, 0..) |slot, index| {
+            const point = slot orelse continue;
+            if (!point.canCapture()) continue;
+            track = .{ .index = index, .startTime = point.startTime };
+            updatePoint(&track.?, point);
+            return;
+        }
+    }
+
+    fn updatePoint(session: *Track, point: Point) void {
+        const dpi = window.dpi();
+        const limit = 10 * dpi;
+        const dragged = session.kind == .drag or point.maxDistance2 >= limit * limit;
+        const travel = point.raw.sub(point.start);
+        const delta = travel.div(window.scale);
+        const time = if (point.state == .ended) point.endTime else sk.time.now();
+        const ticks = sk.time.diff(time, point.startTime);
+        const elapsed: f32 = @floatCast(sk.time.sec(ticks));
+
+        if (point.state == .ended) {
+            const kind = session.kind;
+            const mouse = session.index == mouseIndex;
+            track = null;
+            if (kind == .hold) return;
+            if (dragged) {
+                if (gesture.enabled.contains(.drag)) drag = delta;
+                if (gesture.enabled.contains(.swipe) and elapsed <= 0.4) {
+                    const distance = @max(40, elapsed * 400) * dpi;
+                    if (travel.length2() >= distance * distance) swipe = delta;
+                }
+                lastTap = null;
+            } else if (elapsed <= 0.3) {
+                finishTap(point, mouse, dpi);
+            } else lastTap = null;
+            return;
+        }
+
+        if (session.kind == .pending) {
+            if (dragged) {
+                // 只开启滑动时，等待松手判定，期间仍允许捏合认领。
+                if (!gesture.enabled.contains(.drag)) return;
+                session.kind = .drag;
+            } else if (gesture.enabled.contains(.hold) and elapsed >= 0.6) {
+                session.kind = .hold;
+                hold = point.pos;
+            } else return;
+            _ = claim(session.index);
+            lastTap = null;
+        }
+        if (session.kind == .drag and gesture.enabled.contains(.drag)) drag = delta;
+    }
+
+    fn finishTap(point: Point, mouse: bool, dpi: f32) void {
+        if (lastTap) |previous| {
+            const follows = point.startTime >= previous.time;
+            const interval = sk.time.sec(sk.time.diff(point.startTime, previous.time));
+            const range = 24 * dpi;
+            const close = point.raw.sub(previous.raw).length2() <= range * range;
+            if (mouse == previous.mouse and follows and interval <= 0.3 and close) {
+                doubleTap = point.pos;
+                lastTap = null;
+                return;
+            }
+        }
+        if (gesture.enabled.contains(.tap)) tap = point.pos;
+        if (gesture.enabled.contains(.doubleTap)) {
+            lastTap = .{ .raw = point.raw, .time = point.endTime, .mouse = mouse };
+        }
     }
 };
 
@@ -161,7 +298,7 @@ fn claim(index: usize) Capture {
 fn find(id: usize) ?*Point {
     for (points[0..mouseIndex]) |*slot| {
         const point = &(slot.* orelse continue);
-        if (point.id == id) return point;
+        if (point.id == id and point.state == .held) return point;
     }
     return null;
 }
@@ -194,7 +331,7 @@ pub const windowFn = struct {
             .MOUSE_MOVE => {
                 if (points[mouseIndex]) |*point| {
                     if (point.state != .held) return;
-                    point.raw = .xy(ev.mouse_x, ev.mouse_y);
+                    point.move(.xy(ev.mouse_x, ev.mouse_y));
                     moved = true;
                 }
             },
@@ -208,41 +345,47 @@ pub const windowFn = struct {
                         .id = 0,
                         .start = raw,
                         .raw = raw,
-                        .time = sk.time.now(),
+                        .startTime = sk.time.now(),
                     };
-                } else if (points[mouseIndex]) |*point| {
-                    point.raw = raw;
+                } else {
+                    const point = &(points[mouseIndex] orelse return);
+                    if (point.state != .held) return;
+                    point.move(raw);
+                    point.endTime = sk.time.now();
                     point.state = .ended;
                 }
                 moved = true;
             },
             .TOUCHES_BEGAN, .TOUCHES_MOVED, .TOUCHES_ENDED, .TOUCHES_CANCELLED => {
                 if (!hasTouch) return;
-                const time = if (ev.type == .TOUCHES_BEGAN) sk.time.now() else 0;
+                const time = sk.time.now();
                 for (ev.touches[0..@intCast(ev.num_touches)]) |point| {
                     if (!point.changed) continue;
-                    moved = true;
                     const raw: Vector = .xy(point.pos_x, point.pos_y);
                     if (ev.type == .TOUCHES_BEGAN) {
-                        window.press.pressed = true;
                         // 真实触点不使用鼠标槽位，ID 不作为数组索引。
                         const index = for (points[0..mouseIndex], 0..) |slot, i| {
                             if (slot == null) break i;
-                        } else @panic("too many touch points");
+                        } else continue;
+                        window.press.pressed = true;
+                        moved = true;
                         points[index] = .{
                             .id = point.identifier,
                             .start = raw,
                             .raw = raw,
-                            .time = time,
+                            .startTime = time,
                         };
+                        continue;
                     }
 
-                    const saved = find(point.identifier).?;
-                    saved.raw = raw;
+                    const saved = find(point.identifier) orelse continue;
+                    saved.move(raw);
+                    moved = true;
                     switch (ev.type) {
-                        .TOUCHES_BEGAN, .TOUCHES_MOVED => {},
+                        .TOUCHES_MOVED => {},
                         .TOUCHES_ENDED => {
                             window.press.released = true;
+                            saved.endTime = time;
                             saved.state = .ended;
                         },
                         .TOUCHES_CANCELLED => {
@@ -265,16 +408,19 @@ pub const windowFn = struct {
             }
         }
         // 已认领的两指使用最新坐标，游戏当帧就能读到倍率。
-        if (hasTouch) pinch.update();
+        if (hasTouch and gesture.enabled.contains(.pinch)) {
+            gesture.pinch = gesture.updatePinch();
+        }
     }
 
     pub fn endInput() void {
         moved = false;
-        if (hasTouch) {
+        if (hasTouch and gesture.enabled.contains(.pinch)) {
             // 游戏内的 UI 和手柄先认领，双指手势使用剩余触点。
-            pinch.capturePair();
-            pinch.ratio = 1;
+            gesture.capturePinch();
+            gesture.pinch = null;
         }
+        gesture.updateSingle();
 
         // 帧末清理结束的触点，其余触点保留位置并清除本帧变化。
         for (&points) |*slot| {
@@ -288,9 +434,9 @@ pub const windowFn = struct {
     pub fn resetInput() void {
         points = @splat(null);
         moved = false;
-        if (!hasTouch) return;
-        pinch.ratio = 1;
-        if (pinch.track != .disabled) pinch.track = .{ .idle = window.frameCount };
+        gesture.clearSingle();
+        gesture.track, gesture.lastTap = .{ null, null };
+        if (hasTouch) gesture.resetPinch(window.frameCount);
     }
 };
 
