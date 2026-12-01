@@ -71,9 +71,6 @@ var currentPipeline: ?graphics.Pipeline = null;
 var vertexBuffer: sk.gfx.Buffer = .{}; // 上传后用于绘制的顶点缓冲。
 var defaultPipeline: sk.gfx.Pipeline = undefined; // 默认图片流水线。
 var flushed = false;
-const safety = @import("builtin").mode.runtimeSafety();
-const GroupId = if (safety) usize else void;
-var groupId: GroupId = if (safety) 0 else {};
 
 // 命令缓冲区由调用方持有，使用期间必须保持有效。
 // image 用于圆形等基础图形；不绘制基础图形时可传 null。
@@ -148,7 +145,7 @@ pub fn addCustomCommand(ctx: ?*anyopaque, func: CustomFn) void {
 
 // 存在未结束的绘制命令时结束它，下一次绘制会创建新命令。
 pub fn endDrawCommand() void {
-    if (safety) groupId +%= 1;
+    if (Group.safety) Group.currentId +%= 1;
     if (currentDraw()) |draw| draw.end = @intCast(assets.frameStats.vertex);
 }
 
@@ -215,12 +212,16 @@ pub const Group = struct {
     view: graphics.View = undefined,
     filter: graphics.Filter = undefined,
     source: ?camera.Camera,
-    id: GroupId,
+    id: Id,
     start: ?usize = null,
     transform: ?Transform = null,
 
+    const safety = @import("builtin").mode.runtimeSafety();
+    const Id = if (safety) usize else void;
+    var currentId: Id = if (safety) 0 else {};
+
     pub fn draw(self: *Group, image: Image, pos: Vector2, option: Option) void {
-        std.debug.assert(!flushed and (!safety or self.id == groupId));
+        std.debug.assert(!flushed and (!safety or self.id == currentId));
         if (self.start == null) {
             const target = ensureDraw(image).camera;
             if (self.source) |view| self.transform = .{
@@ -260,7 +261,7 @@ pub const Group = struct {
 
     // 偏移以组的源坐标为单位，只平移本组已写入的实例。
     pub fn offset(self: *const Group, delta: Vector2) void {
-        std.debug.assert(!flushed and (!safety or self.id == groupId));
+        std.debug.assert(!flushed and (!safety or self.id == currentId));
         const start = self.start orelse return;
         if (delta.equal(.zero)) return;
         const shift = if (self.transform) |t| delta.mul(t.scale) else delta;
@@ -275,13 +276,13 @@ pub fn group() Group {
 
 pub fn groupCamera(source: ?camera.Camera) Group {
     std.debug.assert(!flushed);
-    if (safety) groupId +%= 1;
-    return .{ .source = source, .id = groupId };
+    if (Group.safety) Group.currentId +%= 1;
+    return .{ .source = source, .id = Group.currentId };
 }
 
 // 直接提交调用方准备好的顶点，不修改其绘制设置。
 pub fn drawVertices(image: Image, items: []const Vertex) void {
-    if (safety) groupId +%= 1;
+    if (Group.safety) Group.currentId +%= 1;
     _ = ensureDraw(image);
     assets.gpu.addVertices(items);
 }
