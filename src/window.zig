@@ -30,6 +30,10 @@ pub const Option = struct {
     scaleEnum: ScaleEnum = .stretch, // 缩放模式
     disableIME: bool = true, // 禁用输入法
     alignment: Vector = .center, // 对齐方式
+    callbacks: Callbacks,
+};
+
+pub const Callbacks = struct {
     init: ?fn (std.mem.Allocator) void = null,
     event: fn (*const Event) void = handleEvent,
     frame: fn (f32) void,
@@ -58,7 +62,7 @@ pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
     camera.init(option.logicSize orelse size_);
     viewRect = .init(.zero, camera.size);
 
-    const cb = Handler(option);
+    const cb = Handler(option.pack, option.callbacks);
     const desc: sk.app.Desc = .{
         .window_title = title,
         .width = @intFromFloat(size_.x),
@@ -75,25 +79,25 @@ pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
     platform.run(desc, option.disableIME);
 }
 
-fn Handler(comptime option: Option) type {
+fn Handler(pack: ?assets.Pack, callbacks: Callbacks) type {
     return struct {
         fn init() callconv(.c) void {
-            windowInit(option.pack);
-            if (option.init) |func| func(allocator);
+            windowInit(pack);
+            if (callbacks.init) |func| func(allocator);
         }
 
         fn event(raw: ?*const Event) callconv(.c) void {
-            if (raw) |ev| option.event(ev);
+            if (raw) |ev| callbacks.event(ev);
         }
 
         fn frame() callconv(.c) void {
             const start = sk.time.now();
-            option.frame(beginFrame());
+            callbacks.frame(beginFrame());
             endFrame(start);
         }
 
         fn deinit() callconv(.c) void {
-            if (option.deinit) |func| func(allocator);
+            if (callbacks.deinit) |func| func(allocator);
             windowDeinit();
         }
     };

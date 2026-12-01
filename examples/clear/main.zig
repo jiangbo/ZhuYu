@@ -18,7 +18,6 @@ fn frame(_: f32) void {
 pub fn main(info: std.process.Init) void {
     zhu.setup(info, .{});
     zhu.window.run("ZhuYu clear", .xy(640, 480), .{
-        .init = init,
-        .frame = frame,
+        .callbacks = .{ .init = init, .frame = frame },
     });
 }
