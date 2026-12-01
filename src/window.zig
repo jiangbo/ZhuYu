@@ -378,9 +378,9 @@ pub const key = struct {
         if (down) pressedState.set(code) else releasedState.set(code);
     }
 
-    // 提交完整的虚拟键集合，空集合撤回本帧提交。
+    // 累加本帧各虚拟输入来源的按键，帧末统一生效。
     pub fn submitVirtual(keys: KeyBits) void {
-        virtualNext = keys;
+        virtualNext.setUnion(keys);
     }
 
     pub fn held(keyCode: Code) bool {
