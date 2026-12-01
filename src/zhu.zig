@@ -82,8 +82,9 @@ pub const Shape = math.Shape;
 pub const random = core.random;
 pub const dateTimeBufferSize = platform.dateTimeBufferSize;
 
-// 安卓平台适配，日志和 panic 配置由 buildAndroid 注入入口。
+// buildAndroid 使用的安卓入口、日志和 panic 配置。
 pub const android = struct {
+    pub const main = @import("internal/android.zig").zhuyu_main;
     pub const log = @import("internal/android.zig").log;
     pub const panic = @import("internal/android.zig").panic;
 };

@@ -72,8 +72,8 @@ pub fn buildAndroid(
     const files = b.addWriteFiles();
     _ = files.addCopyDirectory(rootFile.dirname(), "", .{});
     mod.root_source_file = files.add("zhuyu_android_main.zig", //
-        b.fmt("{0s}\n\n// 动态库显式分析窗口模块，保留引擎导出的入口和回调。\n" ++
-            "comptime {{\n    _ = @import(\"{1f}\").window;\n}}\n\n" ++
+        b.fmt("{0s}\n\n// 保留 Android 按名称加载的 NativeActivity 入口。\n" ++
+            "comptime {{\n    _ = @import(\"{1f}\").android.main;\n}}\n\n" ++
             "// 安卓日志和 panic 由引擎直接输出到 Logcat。\n" ++
             "pub const std_options: @import(\"std\").Options = .{{\n" ++
             "    // 沿用安卓系统的备用信号栈，缩减动态库体积。\n" ++

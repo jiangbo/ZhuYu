@@ -189,7 +189,7 @@ fn onFocus(activity: *Activity, hasFocus: c_int) callconv(.c) void {
 }
 
 // APK 的 NativeActivity 入口，线程、窗口和输入仍由 Sokol 管理。
-export fn zhuyu_main(activity: *Activity, state: ?*anyopaque, size: usize) void {
+pub export fn zhuyu_main(activity: *Activity, state: ?*anyopaque, size: usize) void {
     ANativeActivity_onCreate(activity, state, size);
     focus = activity.callbacks.onWindowFocusChanged;
     activity.callbacks.onWindowFocusChanged = onFocus;
