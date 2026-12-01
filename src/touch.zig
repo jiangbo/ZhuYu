@@ -454,8 +454,8 @@ pub const Gamepad = struct {
     };
 
     pub const Colors = struct {
-        fill: Color = .gray(0, 166),
-        border: Color = .gray(255, 102),
+        fill: Color = .gray(0, 128),
+        border: Color = .gray(255, 130),
         pressedFill: Color = .gray(64, 242),
         pressedBorder: Color = .gray(255, 242),
         text: Color = .white,
@@ -476,7 +476,7 @@ pub const Gamepad = struct {
     /// 按钮和摇杆共用的配色。
     colors: Colors = .{},
     // 对应两侧默认控件组的界面坐标偏移。
-    leftOffset: Vector = .xy(6, -10),
+    leftOffset: Vector = .xy(10, -10),
     rightOffset: Vector = .xy(-56, -40),
     stick: struct {
         // 自定义启动区使用绝对界面坐标。
@@ -534,10 +534,11 @@ pub const Gamepad = struct {
         if (!self.stick.emitKeys) return;
         const shift = self.stickOffset() orelse return;
 
-        // 只取偏移较大的轴，一次仅产生一个方向。
+        // 先按圆形死区判定，再取偏移较大的轴，一次仅产生一个方向。
+        const deadZone = self.stick.deadZone;
+        if (shift.length2() <= deadZone * deadZone) return;
         const horizontal = @abs(shift.x) > @abs(shift.y);
         const axis = if (horizontal) shift.x else shift.y;
-        if (@abs(axis) <= self.stick.deadZone) return;
         const button: Button = if (horizontal)
             (if (axis < 0) .left else .right)
         else
@@ -564,7 +565,7 @@ pub const Gamepad = struct {
         .enter = .init(.xy(-44, -44), 44),
         .menu = .init(.xy(-129.2, -32), 32),
         .extra = .init(.xy(-32, -129.2), 32),
-        .spare = .init(.xy(-112, -116), 32),
+        .spare = .init(.xy(-110, -110), 32),
         // 相邻方向按钮边缘间距约 20。
         .up = .init(.xy(91.4, -150.8), 32),
         .left = .init(.xy(32, -91.4), 32),
@@ -722,20 +723,28 @@ pub const Gamepad = struct {
     fn drawShape(self: *const Gamepad, shape: math.Shape, down: bool) void {
         const border = if (down) self.colors.pressedBorder else self.colors.border;
         const fill = if (down) self.colors.pressedFill else self.colors.fill;
+        const ring = 2;
         switch (shape) {
             .circle => |circle| {
+                const diameter = circle.radius * 2;
+                if (down) batch.drawCircle(circle.center, .{
+                    .size = .all(diameter + ring * 2),
+                    .anchor = .center,
+                    .color = fill,
+                });
                 batch.drawCircle(circle.center, .{
-                    .size = .all(circle.radius * 2),
+                    .size = .all(diameter),
                     .anchor = .center,
                     .color = border,
                 });
                 batch.drawCircle(circle.center, .{
-                    .size = .all(circle.radius * 2 - 3),
+                    .size = .all(diameter - 3),
                     .anchor = .center,
                     .color = fill,
                 });
             },
             .rect => |rect| {
+                if (down) batch.drawRect(rect.pad(.all(-ring)), .{ .color = fill });
                 batch.drawRect(rect, .{ .color = border });
                 batch.drawRect(rect.pad(.all(1.5)), .{ .color = fill });
             },

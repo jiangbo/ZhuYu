@@ -18,7 +18,6 @@ pub fn add(
     // 精简 TBD 不包含重导出链，直接链接 Sokol 实际引用的框架和运行库。
     zhu.linkFramework("Foundation", .{});
     zhu.linkFramework("CoreFoundation", .{});
-    zhu.linkSystemLibrary("objc", .{ .use_pkg_config = .no });
     const file = try libcFile(b, sdk);
     sokol.setLibCFile(file);
     return file;

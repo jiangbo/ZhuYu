@@ -47,7 +47,9 @@ pub fn build(b: *std.Build) !void {
         .with_sokol_imgui = imgui,
     });
     const sokolLibrary = sokolDep.artifact("sokol_clib");
-    sokolLibrary.lto = if (optimize == .debug) .none else .full;
+    // Zig 的 Mach-O 链接器目前不支持 LTO。
+    const useLto = optimize != .debug and target.result.ofmt != .macho;
+    sokolLibrary.lto = if (useLto) .full else .none;
     b.installArtifact(sokolLibrary);
     const sokolModule = sokolDep.module("sokol");
     const shader = try createQuadShader(b, sokolDep, target.result, samplers);
@@ -62,6 +64,9 @@ pub fn build(b: *std.Build) !void {
     zhu.addAnonymousImport("action", .{ .root_source_file = action });
     zhu.addOptions("options", options);
 
+    if (target.result.os.tag == .ios or target.result.os.tag == .macos) {
+        zhu.linkSystemLibrary("objc", .{ .use_pkg_config = .no });
+    }
     if (target.result.os.tag == .ios) {
         // iOS 单独链接色彩空间接口；macOS 通过 AppKit 重导出提供。
         zhu.linkFramework("CoreGraphics", .{});

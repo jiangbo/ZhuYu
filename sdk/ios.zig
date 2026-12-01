@@ -22,7 +22,6 @@ pub fn add(
     // 精简 TBD 直接链接原来由其他框架重导出的接口。
     zhu.linkFramework("CoreFoundation", .{});
     zhu.linkFramework("AVFAudio", .{});
-    zhu.linkSystemLibrary("objc", .{ .use_pkg_config = .no });
     const file = try libcFile(b, sdk, name);
     sokol.setLibCFile(file);
     return file;

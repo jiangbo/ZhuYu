@@ -197,4 +197,19 @@ python3 "$patch_dir/restore.py"
 python3 "$patch_dir/verify.py"
 ```
 
+## 12. Apple 目标启用 Sokol LTO 时构建失败
+
+- 复现（Zig 0.17.1）：在 `examples/clear` 执行
+  `zig build -Dtarget=aarch64-macos.14.0 -Doptimize=fast`。改用
+  `aarch64-ios.15.0` 或 `aarch64-ios.15.0-simulator` 也能复现。
+  三个目标都在构建 `sokol_clib` 时报告 `LTO requires using LLD`。
+- 原因：`build.zig` 原先给非 Debug 的 `sokol_clib` 显式启用全量 LTO。
+  这版 Zig 的 Mach-O 链接路径无法使用这项设置。三个目标的 Debug 构建通过。
+- 上游：Zig 旧议题 [#8680](https://github.com/ziglang/zig/issues/8680)
+  已以 `not planned` 关闭。截至 2026-12-01，未在 Codeberg 找到接续议题。
+  [#37522](https://codeberg.org/ziglang/zig/issues/37522) 跟踪旧 Mach-O 链接器的移除，
+  其待办清单没有列出 LTO 支持。
+- 处理：Mach-O 目标将 `sokol_clib` 的 `lto` 设为 `.none`。
+  上述三个目标的 `-Doptimize=fast` 构建均已通过。
+
 [zig-cache-clean-report]: https://codeberg.org/ziglang/zig/issues/30193#issuecomment-10077444
