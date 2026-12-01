@@ -3,6 +3,7 @@ const std = @import("std");
 const core = @import("../internal/core.zig");
 const math = @import("../internal/math.zig");
 const window = @import("../window.zig");
+const touch = @import("../touch.zig");
 const camera = @import("../camera.zig");
 const batch = @import("../batch.zig");
 const graphics = @import("../graphics.zig");
@@ -155,19 +156,19 @@ pub const ClickButton = struct {
 };
 
 // 用按下时的位置命中，避免从区域外滑进来的触点触发按钮。
-fn capturePress(area: anytype) ?window.touch.Capture {
-    for (window.touch.points, 0..) |slot, index| {
+fn capturePress(area: anytype) ?touch.Capture {
+    for (touch.points, 0..) |slot, index| {
         const point = slot orelse continue;
         if (!point.canCapture()) continue;
         const contains = area.contains(point.startPos());
-        if (contains) return window.touch.capture(index);
+        if (contains) return touch.capture(index);
     }
     return null;
 }
 
 const PressState = enum { held, released };
 
-fn pressState(press: *window.touch.Capture, area: anytype) ?PressState {
+fn pressState(press: *touch.Capture, area: anytype) ?PressState {
     const point = press.update() orelse return null;
     // 滑出就取消点击，触点仍保持捕获直到松手。
     if (!area.contains(point.pos)) return null;
@@ -182,7 +183,7 @@ fn pressState(press: *window.touch.Capture, area: anytype) ?PressState {
 pub const Click = struct {
     pub const Trigger = enum { press, release };
 
-    press: ?window.touch.Capture = null,
+    press: ?touch.Capture = null,
 
     /// 按触发时机返回一次点击。移出区域后取消跟踪。
     pub fn update(self: *Click, area: anytype, trigger: Trigger) bool {
@@ -209,7 +210,7 @@ pub const Click = struct {
 pub const Drag = struct {
     pub const Event = enum { held, move, release, drop, cancelled };
 
-    press: ?window.touch.Capture = null,
+    press: ?touch.Capture = null,
     started: bool = false,
     // 最近一次有效采样的逻辑坐标和相对按下点的累计位移，结束后保留。
     position: Vector2 = .zero,
@@ -322,7 +323,7 @@ pub const Menu = struct {
     disabled: []const usize = &.{},
     selected: ?usize = 0,
     pressed: ?usize = null, // 菜单内按下的按钮编号。
-    touchPress: ?window.touch.Capture = null,
+    touchPress: ?touch.Capture = null,
 
     pub fn init(position: Vector2, menu: Menu) Menu {
         var result = menu;
@@ -378,7 +379,7 @@ pub const Menu = struct {
             const press = &(self.touchPress orelse break :active);
             const shape = self.buttons[index].shape.offset(self.position);
             const state = pressState(press, shape) orelse break :active;
-            if (window.touch.moved or mouseMoved) self.selected = index;
+            if (touch.moved or mouseMoved) self.selected = index;
             if (state == .held) return null;
 
             self.pressed, self.touchPress = .{ null, null };

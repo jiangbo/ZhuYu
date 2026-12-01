@@ -1,4 +1,6 @@
 const std = @import("std");
+const builtin = @import("builtin");
+const sk = @import("sokol");
 
 const window = @import("window.zig");
 const camera = @import("camera.zig");
@@ -9,7 +11,288 @@ const Color = @import("graphics.zig").Color;
 
 const touch = @This();
 
-pub const pinch = window.touch.pinch;
+const Vector = math.Vector;
+
+const hasTouch = builtin.abi.isAndroid() or
+    builtin.os.tag == .ios or builtin.os.tag == .emscripten;
+// 桌面仅保留鼠标槽位，其他平台的鼠标槽位紧跟真实触点。
+const mouseIndex = if (hasTouch) (sk.app.Event{}).touches.len else 0;
+
+pub const Point = struct {
+    id: usize, // 真实触点使用系统标识，鼠标固定为 0。
+    start: Vector, // 按下时的原始像素坐标，后续保持不变。
+    time: u64 = 0, // 按下时的 Sokol 计时刻度。
+    raw: Vector, // 原始像素坐标。
+    // 帧开始时更新的游戏逻辑坐标，新触点在换算前不命中 UI。
+    pos: Vector = Vector.inf.neg(),
+    state: enum { held, ended, cancelled } = .held, // 当前触点状态。
+    began: bool = true, // 本帧是否按下。
+    /// 捕获保留到触点移除，避免松手那一帧被下层控件读到。
+    captured: bool = false,
+
+    /// 按下位置，使用与 pos 相同的游戏逻辑坐标。
+    pub fn startPos(self: Point) Vector {
+        return self.start.sub(window.viewRect.min).div(window.scale);
+    }
+
+    // 只认领本帧按下的触点，同帧松手仍可认领。
+    pub fn canCapture(self: Point) bool {
+        return self.began and !self.captured and self.state != .cancelled;
+    }
+};
+
+pub const Capture = struct {
+    index: usize,
+    frame: u64, // 上次认领或成功读取的帧。
+
+    fn get(self: Capture) ?*const Point {
+        const point = &(points[self.index] orelse return null);
+        // 跳过更新可能漏掉新触点的 began，旧跟踪无法确认槽位归属。
+        if (!point.captured or window.frameCount -% self.frame > 1) return null;
+        if (point.began and window.frameCount != self.frame) return null;
+        return point;
+    }
+
+    /// 查询触点是否仍可读取，保留上次读取的帧号。
+    pub fn alive(self: Capture) bool {
+        return self.get() != null;
+    }
+
+    /// 查询有效触点是否仍按着，保留上次读取的帧号。
+    pub fn held(self: Capture) bool {
+        return if (self.get()) |point| point.state == .held else false;
+    }
+
+    /// 每帧读取同一次按压，松开和取消的触点仍可读取到帧末。
+    pub fn update(self: *Capture) ?*const Point {
+        const point = self.get() orelse return null;
+        self.frame = window.frameCount;
+        return point;
+    }
+};
+
+// 区域内的触摸状态，包含鼠标左键。
+pub const State = struct {
+    held: bool = false,
+    pressed: bool = false,
+    released: bool = false,
+};
+
+// 真实触点之后是鼠标左键，结束的触点保留到帧末。
+pub var points: [mouseIndex + 1]?Point = @splat(null);
+// 本帧有触点按下、移动，或逻辑位置因视口变化而改变。
+pub var moved: bool = false;
+pub const pinch = struct {
+    /// 本帧双指指距除以上一帧指距，1 表示无变化。
+    pub var ratio: f32 = 1;
+    var track: union(enum) {
+        disabled,
+        idle: ?u64, // 重置输入的当帧跳过配对。
+        active: struct { fingers: [2]Capture, distance: f32 },
+    } = .disabled;
+
+    /// 开关会保持到下次切换，已认领的触点保留到松手。
+    pub fn setEnabled(value: bool) void {
+        if (!hasTouch) return;
+        if (value == (track != .disabled)) return;
+        ratio = 1;
+        track = if (value) .{ .idle = null } else .disabled;
+    }
+
+    fn capturePair() void {
+        switch (track) {
+            .disabled, .active => return,
+            .idle => |frame| if (frame == window.frameCount) return,
+        }
+
+        var first: ?usize = null;
+        for (points[0..mouseIndex], 0..) |slot, index| {
+            const point = slot orelse continue;
+            if (point.captured or point.state != .held) continue;
+            if (first) |other| {
+                const earlier = points[other].?;
+                // 至少有一根手指在本帧按下才建立新手势。
+                if (!point.began and !earlier.began) continue;
+                track = .{ .active = .{
+                    .fingers = .{ claim(other), claim(index) },
+                    .distance = earlier.raw.sub(point.raw).length(),
+                } };
+                return;
+            }
+            first = index;
+        }
+    }
+
+    fn update() void {
+        if (track != .active) return;
+        const active = &track.active;
+        var positions: [2]Vector = undefined;
+        for (&active.fingers, &positions) |*finger, *position| {
+            const point = finger.update();
+            if (point == null or point.?.state != .held) {
+                track = .{ .idle = null };
+                return;
+            }
+            position.* = point.?.raw;
+        }
+
+        const distance = positions[0].sub(positions[1]).length();
+        const previous = active.distance;
+        active.distance = distance;
+        if (window.resized or @min(distance, previous) < 1) return;
+        ratio = distance / previous;
+    }
+};
+
+/// 认领本帧按下的触点，优先级由调用方的更新顺序决定。
+pub fn capture(index: usize) ?Capture {
+    if (index >= points.len) return null;
+    const point = &(points[index] orelse return null);
+    if (!point.canCapture()) return null;
+    return claim(index);
+}
+
+fn claim(index: usize) Capture {
+    points[index].?.captured = true;
+    return .{ .index = index, .frame = window.frameCount };
+}
+
+// 根据系统触点 ID 查找真实触点，不搜索鼠标槽位。
+fn find(id: usize) ?*Point {
+    for (points[0..mouseIndex]) |*slot| {
+        const point = &(slot.* orelse continue);
+        if (point.id == id) return point;
+    }
+    return null;
+}
+
+// 查询任意触摸或鼠标左键是否释放，包含黑边。
+pub fn anyReleased() bool {
+    for (points) |slot| {
+        const point = slot orelse continue;
+        if (point.state == .ended) return true;
+    }
+    return false;
+}
+
+// 按游戏逻辑坐标查询区域内未捕获的触摸和鼠标左键。
+pub fn query(area: anytype) State {
+    var result: State = .{};
+    for (points) |slot| {
+        const point = slot orelse continue;
+        if (point.captured or !area.contains(point.pos)) continue;
+        result.held = result.held or point.state == .held;
+        result.pressed = result.pressed or point.began;
+        result.released = result.released or point.state == .ended;
+    }
+    return result;
+}
+
+pub const windowFn = struct {
+    pub fn handleEvent(ev: *const window.Event) void {
+        switch (ev.type) {
+            .MOUSE_MOVE => {
+                if (points[mouseIndex]) |*point| {
+                    if (point.state != .held) return;
+                    point.raw = .xy(ev.mouse_x, ev.mouse_y);
+                    moved = true;
+                }
+            },
+            .MOUSE_DOWN, .MOUSE_UP => {
+                if (ev.mouse_button != .LEFT) return;
+
+                // 鼠标左键固定使用最后一个槽位，结束后同样保留到帧末。
+                const raw: Vector = .xy(ev.mouse_x, ev.mouse_y);
+                if (ev.type == .MOUSE_DOWN) {
+                    points[mouseIndex] = .{
+                        .id = 0,
+                        .start = raw,
+                        .raw = raw,
+                        .time = sk.time.now(),
+                    };
+                } else if (points[mouseIndex]) |*point| {
+                    point.raw = raw;
+                    point.state = .ended;
+                }
+                moved = true;
+            },
+            .TOUCHES_BEGAN, .TOUCHES_MOVED, .TOUCHES_ENDED, .TOUCHES_CANCELLED => {
+                if (!hasTouch) return;
+                const time = if (ev.type == .TOUCHES_BEGAN) sk.time.now() else 0;
+                for (ev.touches[0..@intCast(ev.num_touches)]) |point| {
+                    if (!point.changed) continue;
+                    moved = true;
+                    const raw: Vector = .xy(point.pos_x, point.pos_y);
+                    if (ev.type == .TOUCHES_BEGAN) {
+                        window.press.pressed = true;
+                        // 真实触点不使用鼠标槽位，ID 不作为数组索引。
+                        const index = for (points[0..mouseIndex], 0..) |slot, i| {
+                            if (slot == null) break i;
+                        } else @panic("too many touch points");
+                        points[index] = .{
+                            .id = point.identifier,
+                            .start = raw,
+                            .raw = raw,
+                            .time = time,
+                        };
+                    }
+
+                    const saved = find(point.identifier).?;
+                    saved.raw = raw;
+                    switch (ev.type) {
+                        .TOUCHES_BEGAN, .TOUCHES_MOVED => {},
+                        .TOUCHES_ENDED => {
+                            window.press.released = true;
+                            saved.state = .ended;
+                        },
+                        .TOUCHES_CANCELLED => {
+                            window.press.cancelled = true;
+                            saved.state = .cancelled;
+                        },
+                        else => unreachable,
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+
+    pub fn beginInput() void {
+        if (moved) {
+            const origin, const scale = .{ window.viewRect.min, window.scale };
+            for (&points) |*slot| {
+                if (slot.*) |*point| point.pos = point.raw.sub(origin).div(scale);
+            }
+        }
+        // 已认领的两指使用最新坐标，游戏当帧就能读到倍率。
+        if (hasTouch) pinch.update();
+    }
+
+    pub fn endInput() void {
+        moved = false;
+        if (hasTouch) {
+            // 游戏内的 UI 和手柄先认领，双指手势使用剩余触点。
+            pinch.capturePair();
+            pinch.ratio = 1;
+        }
+
+        // 帧末清理结束的触点，其余触点保留位置并清除本帧变化。
+        for (&points) |*slot| {
+            if (slot.*) |*point| {
+                point.began = false;
+                if (point.state != .held) slot.* = null;
+            }
+        }
+    }
+
+    pub fn resetInput() void {
+        points = @splat(null);
+        moved = false;
+        if (!hasTouch) return;
+        pinch.ratio = 1;
+        if (pinch.track != .disabled) pinch.track = .{ .idle = window.frameCount };
+    }
+};
 
 // 按钮角色，实际绑定按键和显示文字可由游戏修改。
 pub const Button = enum { enter, menu, extra, spare, up, left, right, down };
@@ -166,7 +449,7 @@ var layoutSize: math.Vector2 = .zero;
 var current: std.EnumArray(Button, Option) = undefined;
 var hasPatch: bool = false; // 本轮更新前是否已经合入补丁。
 // 按槽位记录按钮组认领的触点，手指换到组内另一按钮时继续跟踪。
-var buttonTouches: [window.touch.points.len]?window.touch.Capture = @splat(null);
+var buttonTouches: [points.len]?Capture = @splat(null);
 // 每个按钮本帧的按住状态，供绘制高亮。
 var heldButtons: std.EnumArray(Button, bool) = .initFill(false);
 var buttonCamera: camera.Camera = .window; // 输入和绘制共用 DPI 变换。
@@ -233,14 +516,14 @@ fn buttonShape(option: Option) math.Shape {
     return defaultShapes.get(option.button).offset(groupOffset.add(option.offset));
 }
 
-fn captureButton(index: usize) ?window.touch.Capture {
-    const point = window.touch.points[index] orelse return null;
+fn captureButton(index: usize) ?Capture {
+    const point = points[index] orelse return null;
     if (!point.canCapture()) return null;
 
     const start = buttonCamera.toWorld(point.start);
     for (current.values) |option| {
         if (option.hidden or option.key == null) continue;
-        if (buttonShape(option).contains(start)) return window.touch.capture(index);
+        if (buttonShape(option).contains(start)) return capture(index);
     }
     return null;
 }
@@ -377,7 +660,7 @@ pub const stick = struct {
     // 摇杆底盘半径和摇杆帽最大位移，使用界面坐标单位。
     pub var radius: f32 = 56;
     // 摇杆只跟踪一个触点，中心在本次操作中保持不变。
-    var touchPress: ?window.touch.Capture = null;
+    var touchPress: ?Capture = null;
     var center: math.Vector2 = .zero;
     var offset: ?math.Vector2 = null; // 原始位移，null 表示没有摇杆操作。
 
@@ -434,13 +717,13 @@ pub const stick = struct {
         }
 
         const startArea = area orelse defaultArea.offset(leftOffset);
-        for (window.touch.points, 0..) |slot, index| {
+        for (points, 0..) |slot, index| {
             const point = slot orelse continue;
             if (!point.canCapture()) continue;
             const start = buttonCamera.toWorld(point.start);
             if (!startArea.contains(start)) continue;
 
-            const press = window.touch.capture(index) orelse continue;
+            const press = capture(index) orelse continue;
             if (point.state != .held) continue;
             touchPress = press;
             center = start;
