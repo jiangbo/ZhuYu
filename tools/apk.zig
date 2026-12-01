@@ -40,7 +40,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
         .source = dep.path("tools/Sign.java"),
         .apk = unsigned,
     });
-    const install = b.addInstallFile(apk, b.fmt("apk/{s}.apk", .{options.lib.name}));
+    const install = b.addInstallFile(apk, b.fmt("{s}.apk", .{options.lib.name}));
     b.step("apk", "Build a debug-signed Android APK").dependOn(&install.step);
 }
 
