@@ -347,6 +347,7 @@ pub fn playSound(path: []const u8) void {
     _ = playSoundOption(path, .{});
 }
 
+/// 音频未启用或没有空闲音效槽位时返回 null。
 pub fn playSoundOption(path: []const u8, option: Sound.Option) ?usize {
     if (!sk.audio.isvalid()) return null;
 
@@ -355,11 +356,12 @@ pub fn playSoundOption(path: []const u8, option: Sound.Option) ?usize {
     opt.right = std.math.clamp(opt.right, 0.0, 1.0);
     const id = assets.id(path);
     const source = assets.sound.load(path, soundLoaded);
-    mutex.lockUncancelable(assets.io);
-    const index = allocSoundIndex();
-    sounds[index] = .{ .assetId = id, .source = source, .option = opt };
-    mutex.unlock(assets.io);
 
+    mutex.lockUncancelable(assets.io);
+    defer mutex.unlock(assets.io);
+
+    const index = allocSoundIndex() orelse return null;
+    sounds[index] = .{ .assetId = id, .source = source, .option = opt };
     return index;
 }
 
@@ -380,11 +382,11 @@ pub fn stopSounds() void {
     for (sounds) |*sound| sound.* = .{};
 }
 
-fn allocSoundIndex() usize {
+fn allocSoundIndex() ?usize {
     for (sounds, 0..) |*sound, index| {
         if (sound.assetId == null) return index;
     }
-    @panic("too many audio sound");
+    return null;
 }
 
 export fn audioCallback(b: [*c]f32, frames: i32, channels: i32) void {
