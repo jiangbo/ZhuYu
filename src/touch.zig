@@ -7,8 +7,9 @@ const camera = @import("camera.zig");
 const math = @import("internal/math.zig");
 const batch = @import("batch.zig");
 const text = @import("text.zig");
-const Color = @import("graphics.zig").Color;
+const graphics = @import("graphics.zig");
 
+const Color = graphics.Color;
 const Vector = math.Vector;
 
 const hasTouch = builtin.abi.isAndroid() or
@@ -447,6 +448,8 @@ pub const Gamepad = struct {
     pub const Option = struct {
         key: ?window.key.Code = null, // 无绑定的按钮可显示，但不接收触点。
         label: ?[]const u8 = null,
+        image: ?graphics.Image = null, // 缺省绘制默认背景。
+        pressedImage: ?graphics.Image = null, // 缺省沿用常态图片。
         shape: ?math.Shape = null, // 缺省使用该角色的默认形状。
         // 默认形状的偏移使用界面坐标。
         offset: Vector = .zero,
@@ -694,7 +697,12 @@ pub const Gamepad = struct {
             const option = self.buttons.get(role);
             if (!self.visible(role, option)) continue;
             const down = self.heldButtons.contains(role);
-            self.drawShape(self.buttonShape(role, option), down);
+            const shape = self.buttonShape(role, option);
+            const pressed = if (down) option.pressedImage else null;
+            if (pressed orelse option.image) |sprite| {
+                const rect = shape.toRect();
+                batch.drawImage(sprite, rect.min, .{ .size = rect.size });
+            } else self.drawShape(shape, down);
         }
         const active = self.stick.active orelse return;
         var shift = active.offset;
