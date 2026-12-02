@@ -16,7 +16,7 @@ pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     // 初始化和绘制共用同一个编译期字体选择。
-    const font = b.option(FontMode, "font", "Font mode") orelse .static;
+    const fontMode = b.option(FontMode, "font", "Font mode") orelse .static;
     // 仅切换 Linux 桌面后端，Android 和 Web 继续使用各自的默认后端。
     const gles = b.option(bool, "gles3", "Use GLES3 on Linux") orelse false;
     const append = b.option(bool, "append", "Append asset pack") orelse false;
@@ -26,7 +26,7 @@ pub fn build(b: *std.Build) !void {
     const action = b.option(std.Build.LazyPath, "action", "Action bindings zon") orelse
         b.addWriteFiles().add("action.zon", ".{}");
     const options = b.addOptions();
-    options.addOption(FontMode, "font", font);
+    options.addOption(FontMode, "font", fontMode);
     // append 只对桌面目标生效，其他目标继续使用各自的资产加载方式。
     options.addOption(bool, "append", switch (target.result.os.tag) {
         .windows, .macos => append,
@@ -75,7 +75,7 @@ pub fn build(b: *std.Build) !void {
         zhu.linkSystemLibrary("shell32", .{});
         zhu.linkSystemLibrary("ole32", .{});
     }
-    if (font == .system) linkSystemFont(zhu);
+    if (fontMode == .system) linkSystemFont(zhu);
     if (target.result.abi.isAndroid()) {
         if (target.result.os.version_range.linux.android < 26)
             return error.AndroidRequiresApi26;
@@ -218,6 +218,9 @@ fn createShaderModule(
 
 // 最终产物复用引擎构建时的 libc 配置。
 pub const setLibC = androidSdk.setLibC;
+
+// 从字体文件直接生成位图字体。
+pub const font = @import("tools/font.zig");
 
 // BMFont 的参数和生成流程由工具自身管理。
 pub const bmfont = @import("tools/bmfont.zig");

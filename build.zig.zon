@@ -4,6 +4,11 @@
     .fingerprint = 0x77a3d2846158853,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
+        .truetype = .{
+            .url = "https://codeberg.org/andrewrk/TrueType/archive/4fea1e7c0f9d4d79348d0302c7628f485301b6ac.tar.gz",
+            .hash = "TrueType-3.0.0-dev-Ne-mWBF4AQAMqTUooRKXp31FdyJSGmRwSIw4vy7EREcT",
+            .lazy = true,
+        },
         .sdk_windows = .{
             .url = "https://github.com/jiangbo/ZhuYu-sdk/releases/download/v0.3.0/windows.tar.gz",
             .hash = "N-V-__8AAFqKhAWV3b20evz9y6hx36Z4gAxlKs4infKR1PT4",

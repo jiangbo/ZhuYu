@@ -250,7 +250,8 @@ pub const static = if (options.font == .static) struct {
     pub var size: f32 = undefined;
     pub var lineHeight: f32 = undefined;
     var pages: []const Page = undefined;
-    var images: [8]Image = undefined;
+    pub const maxPages = 8;
+    var images: [maxPages]Image = undefined;
     var invalidGlyph: Entry = undefined;
 
     // 加载图集，并在初始化时缓存默认显示字号的缩放比例。
