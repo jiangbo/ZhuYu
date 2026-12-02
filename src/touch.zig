@@ -453,7 +453,13 @@ pub const Gamepad = struct {
         shape: ?math.Shape = null, // 缺省使用该角色的默认形状。
         // 默认形状的偏移使用界面坐标。
         offset: Vector = .zero,
-        hidden: bool = false,
+        visible: bool = true,
+
+        pub const hidden: Option = .{ .visible = false };
+
+        pub fn init(key: window.key.Code, label: []const u8) Option {
+            return .{ .key = key, .label = label };
+        }
     };
 
     pub const Colors = struct {
@@ -467,14 +473,14 @@ pub const Gamepad = struct {
     /// 按钮配置由输入和绘制共用。在 update 前修改影响输入的字段。
     /// 同时修改按键和文字时，在 update 前一起设置。
     buttons: std.EnumArray(Button, Option) = .init(.{
-        .enter = .{ .key = .F, .label = "确定" },
-        .menu = .{ .key = .E, .label = "菜单" },
-        .extra = .{ .key = .G, .label = "功能" },
-        .spare = .{ .hidden = true },
-        .up = .{ .key = .UP, .label = "上" },
-        .left = .{ .key = .LEFT, .label = "左" },
-        .right = .{ .key = .RIGHT, .label = "右" },
-        .down = .{ .key = .DOWN, .label = "下" },
+        .enter = .init(.F, "确定"),
+        .menu = .init(.E, "菜单"),
+        .extra = .init(.G, "功能"),
+        .spare = .hidden,
+        .up = .init(.UP, "上"),
+        .left = .init(.LEFT, "左"),
+        .right = .init(.RIGHT, "右"),
+        .down = .init(.DOWN, "下"),
     }),
     /// 按钮和摇杆共用的配色。
     colors: Colors = .{},
@@ -590,7 +596,7 @@ pub const Gamepad = struct {
 
     // 摇杆模式隐藏方向按钮，仍可读取它们的按键绑定。
     fn visible(self: *const Gamepad, role: Button, option: Option) bool {
-        return !option.hidden and (self.mode == .pad or !isDirection(role));
+        return option.visible and (self.mode == .pad or !isDirection(role));
     }
 
     fn buttonShape(self: *const Gamepad, role: Button, option: Option) math.Shape {
