@@ -493,7 +493,8 @@ pub const Gamepad = struct {
 
     mode: Mode,
     enabled: bool,
-    updatedFrame: ?u64 = null,
+    buttonsFrame: ?u64 = null,
+    stickFrame: ?u64 = null,
     buttonCamera: camera.Camera = .window,
     buttonTouches: [points.len]?Capture = @splat(null),
     heldButtons: std.EnumSet(Button) = .empty,
@@ -518,22 +519,25 @@ pub const Gamepad = struct {
 
     /// 清除实例的交互状态。
     pub fn reset(self: *Gamepad) void {
-        self.updatedFrame = null;
+        self.buttonsFrame = null;
+        self.stickFrame = null;
         self.buttonTouches = @splat(null);
         self.heldButtons = .empty;
         self.stick.active = null;
     }
 
-    /// 每帧调用一次。手柄产生的按键在下一帧生效。
+    /// 每帧依次更新按钮和摇杆，手柄产生的按键在下一帧生效。
     pub fn update(self: *Gamepad) void {
-        if (!self.enabled) return;
-        self.updatedFrame = window.frameCount;
-        self.buttonCamera = .windowDpi();
-
-        var keys = self.updateButtons();
-        defer window.key.submitVirtual(keys);
-        if (self.mode == .pad) return;
+        self.updateButtons();
         self.updateStick();
+    }
+
+    /// 单独更新摇杆，可以在按钮和其他控件认领触点后调用。
+    pub fn updateStick(self: *Gamepad) void {
+        if (!self.enabled or self.mode != .stick) return;
+        self.stickFrame = window.frameCount;
+        self.buttonCamera = .windowDpi();
+        self.trackStick();
         if (!self.stick.emitKeys) return;
         const shift = self.stickOffset() orelse return;
 
@@ -546,7 +550,8 @@ pub const Gamepad = struct {
             (if (axis < 0) .left else .right)
         else
             (if (axis < 0) .up else .down);
-        if (self.buttons.get(button).key) |key| keys.set(@intCast(@backingInt(key)));
+        const key = self.buttons.get(button).key orelse return;
+        window.key.submit(key);
     }
 
     /// 读取最近一次采样的摇杆位移，单位为界面坐标。空闲时返回 null。
@@ -610,10 +615,14 @@ pub const Gamepad = struct {
         return null;
     }
 
-    fn updateButtons(self: *Gamepad) window.key.KeyBits {
+    /// 单独更新按钮，和摇杆各自向下一帧提交虚拟按键。
+    pub fn updateButtons(self: *Gamepad) void {
+        if (!self.enabled) return;
+        self.buttonsFrame = window.frameCount;
+        self.buttonCamera = .windowDpi();
+
         // 在按钮区域按下后，允许保持按住并滑到其他按钮。
         self.heldButtons = .empty;
-        var keys: window.key.KeyBits = .empty;
         for (&self.buttonTouches, 0..) |*slot, index| {
             var point = if (slot.*) |*press| press.update() else null;
             if (point == null) {
@@ -633,15 +642,13 @@ pub const Gamepad = struct {
                 if (!self.visible(role, option)) continue;
                 if (!self.buttonShape(role, option).contains(pos)) continue;
                 self.heldButtons.insert(role);
-                keys.set(@intCast(@backingInt(key)));
+                window.key.submit(key);
             }
         }
-
-        return keys;
     }
 
     // 摇杆认领在启动区内按下的触点，按住期间沿用同一个中心。
-    fn updateStick(self: *Gamepad) void {
+    fn trackStick(self: *Gamepad) void {
         if (self.stick.active) |*active| {
             if (active.press.update()) |point| if (point.state == .held) {
                 active.offset = self.buttonCamera.toWorld(point.raw).sub(active.center);
@@ -672,7 +679,8 @@ pub const Gamepad = struct {
 
     /// 切换到手柄视口。分开绘制图形和文字时，完成后用 end 恢复。
     pub fn begin(self: *const Gamepad) ?camera.State {
-        if (self.updatedFrame != window.frameCount) return null;
+        const frame = window.frameCount;
+        if (self.buttonsFrame != frame and self.stickFrame != frame) return null;
         const previous = camera.state;
         batch.useViewport(.init(.zero, window.size), window.size);
         batch.useCamera(self.buttonCamera, false);
@@ -692,18 +700,20 @@ pub const Gamepad = struct {
     }
 
     pub fn drawImage(self: *const Gamepad) void {
-        if (self.updatedFrame != window.frameCount) return;
-        for (std.enums.values(Button)) |role| {
-            const option = self.buttons.get(role);
-            if (!self.visible(role, option)) continue;
-            const down = self.heldButtons.contains(role);
-            const shape = self.buttonShape(role, option);
-            const pressed = if (down) option.pressedImage else null;
-            if (pressed orelse option.image) |sprite| {
-                const rect = shape.toRect();
-                batch.drawImage(sprite, rect.min, .{ .size = rect.size });
-            } else self.drawShape(shape, down);
+        if (self.buttonsFrame == window.frameCount) {
+            for (std.enums.values(Button)) |role| {
+                const option = self.buttons.get(role);
+                if (!self.visible(role, option)) continue;
+                const down = self.heldButtons.contains(role);
+                const shape = self.buttonShape(role, option);
+                const pressed = if (down) option.pressedImage else null;
+                if (pressed orelse option.image) |sprite| {
+                    const rect = shape.toRect();
+                    batch.drawImage(sprite, rect.min, .{ .size = rect.size });
+                } else self.drawShape(shape, down);
+            }
         }
+        if (self.stickFrame != window.frameCount) return;
         const active = self.stick.active orelse return;
         var shift = active.offset;
         const radius = self.stick.radius;
@@ -718,7 +728,7 @@ pub const Gamepad = struct {
 
     /// 绘制按钮文字，文字流水线由调用方设置。
     pub fn drawText(self: *const Gamepad) void {
-        if (self.updatedFrame != window.frameCount) return;
+        if (self.buttonsFrame != window.frameCount) return;
         for (std.enums.values(Button)) |role| {
             const option = self.buttons.get(role);
             if (!self.visible(role, option)) continue;

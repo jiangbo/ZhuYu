@@ -359,7 +359,7 @@ pub const key = struct {
     // setup 时根据平台和主要指针类型推测可能没有实体键盘。
     pub var mayNotHave: bool = false;
 
-    pub const KeyBits = std.StaticBitSet(512);
+    const KeyBits = std.StaticBitSet(512);
 
     // 各输入共用按键状态，按下和释放保留到帧末。
     var state: KeyBits = .empty;
@@ -379,9 +379,9 @@ pub const key = struct {
         if (down) pressedState.set(code) else releasedState.set(code);
     }
 
-    // 累加本帧各虚拟输入来源的按键，帧末统一生效。
-    pub fn submitVirtual(keys: KeyBits) void {
-        virtualNext.setUnion(keys);
+    /// 提交下一帧保持按下的虚拟键。可多次提交，由帧末统一生效。
+    pub fn submit(code: Code) void {
+        virtualNext.set(@intCast(@backingInt(code)));
     }
 
     pub fn held(keyCode: Code) bool {
