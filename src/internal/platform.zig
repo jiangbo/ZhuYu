@@ -129,10 +129,7 @@ pub const storage = struct {
         const content = try checkedContent(data);
 
         var buffer = std.heap.FixedBufferAllocator.init(&.{});
-        var reader = Reader.fixed(content);
-        const value = try codec.decode(&reader, T, buffer.allocator());
-        if (reader.seek != content.len) return error.InvalidData;
-        return value;
+        return codec.decode(content, T, buffer.allocator());
     }
 
     fn checkValue(comptime T: type) void {
@@ -173,9 +170,7 @@ pub const storage = struct {
         arena.* = ArenaAllocator.init(gpa);
         errdefer arena.deinit();
 
-        var reader = Reader.fixed(content);
-        const value = try codec.decode(&reader, T, arena.allocator());
-        if (reader.seek != content.len) return error.InvalidData;
+        const value = try codec.decode(content, T, arena.allocator());
         return .{ .value = value, .arena = arena };
     }
 
@@ -200,10 +195,7 @@ pub const storage = struct {
         /// 每次从数据区开头读取，返回值中的切片在 deinit 后失效。
         /// 读取的 ArrayList 由 arena 管理，扩容时应使用 arena 的分配器。
         pub fn read(self: *Save, comptime T: type) !T {
-            var reader = Reader.fixed(self.content);
-            const value = try codec.decode(&reader, T, self.arena.allocator());
-            if (reader.seek != self.content.len) return error.InvalidData;
-            return value;
+            return codec.decode(self.content, T, self.arena.allocator());
         }
 
         pub fn deinit(self: Save) void {
