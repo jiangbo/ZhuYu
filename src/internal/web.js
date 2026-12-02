@@ -176,35 +176,31 @@ mergeInto(LibraryManager.library, {
     zhu_file_load: function(name, out, len) {
         const path = UTF8ToString(name);
         try {
-            const base64 = window.localStorage.getItem(path);
-            if (!base64) return 0;
-            const binary = atob(base64);
-            if (binary.length > len) return -binary.length;
-            for (let i = 0; i < binary.length; i++) {
-                HEAPU8[out + i] = binary.charCodeAt(i);
+            const text = window.localStorage.getItem(path);
+            if (text === null) return 0;
+            if (text.length > len) return -text.length;
+            for (let i = 0; i < text.length; i++) {
+                HEAPU8[out + i] = text.charCodeAt(i);
             }
-            return binary.length;
+            return text.length;
         } catch (err) {
             console.error("load file failed:", path, err);
             return 0;
         }
     },
 
-    // 将存档字节编码为 Base64，保存到浏览器。
+    // 每个字节存为一个同值字符。
     zhu_file_save__deps: ["$UTF8ToString"],
     zhu_file_save: function(name, data, len) {
         const path = UTF8ToString(name);
-        let text = "";
-        for (let pos = data; pos < data + len; pos += 0x8000) {
-            const end = Math.min(pos + 0x8000, data + len);
-            const chars = new Array(end - pos);
-            for (let i = pos; i < end; i++) {
-                chars[i - pos] = String.fromCharCode(HEAPU8[i]);
-            }
-            text += chars.join("");
-        }
         try {
-            window.localStorage.setItem(path, btoa(text));
+            let text = "";
+            const limit = data + len;
+            for (let pos = data; pos < limit; pos += 0x8000) {
+                const end = Math.min(pos + 0x8000, limit);
+                text += String.fromCharCode(...HEAPU8.subarray(pos, end));
+            }
+            window.localStorage.setItem(path, text);
             return 0;
         } catch (err) {
             console.error("save file failed:", path, err);

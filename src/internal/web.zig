@@ -130,7 +130,7 @@ pub const storage = struct {
         return .{ .loaded = buffer[0..@intCast(len)] };
     }
 
-    /// 将存档字节编码为 Base64，保存到浏览器。
+    /// 将存档字节保存到浏览器。
     fn save(path: [:0]const u8, data: []const u8) !void {
         const err = zhu_file_save(path.ptr, data.ptr, @intCast(data.len));
         if (err != 0) return error.WriteFailed;
