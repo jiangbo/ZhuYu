@@ -2,6 +2,7 @@ const std = @import("std");
 pub const sokol = @import("sokol");
 
 pub const imgui = sokol.imgui;
+pub const time = sokol.time;
 
 pub const window = @import("window.zig");
 pub const touch = @import("touch.zig");

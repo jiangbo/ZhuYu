@@ -443,8 +443,7 @@ pub const Menu = struct {
     // 绘制遮罩、面板和按钮等非文字内容。
     pub fn drawImage(self: Menu) void {
         if (self.overlay) |overlay| {
-            const rect: Rect = .init(.zero, camera.size);
-            batch.drawRect(rect, .{ .color = overlay });
+            batch.drawRect(camera.windowRect(), .{ .color = overlay });
         }
         self.drawPanel();
 

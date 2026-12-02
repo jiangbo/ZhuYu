@@ -28,14 +28,10 @@ pub const Pack = struct {
     pub const File = struct { id: Id, offset: u32, size: u32 };
 };
 
-pub const Response = struct {
-    path: [:0]const u8,
-    content: union(Kind) {
-        bytes: []const u8,
-        zlib: []const u8,
-        image: image.Image,
-        sound: vorbis.Sound,
-    } = .{ .bytes = &.{} },
+pub const Content = union(enum) {
+    bytes: []const u8,
+    image: image.Image,
+    sound: vorbis.Sound,
 };
 pub const Kind = enum { bytes, zlib, image, sound };
 pub const Option = struct {
@@ -44,7 +40,8 @@ pub const Option = struct {
     // 包内 bytes 仍是借用数据，由资源包管理。
     free: bool = true,
 };
-const Handler = *const fn (u64, Response) void;
+const Handler = *const fn (u64, [:0]const u8, anyerror!Content) void;
+const LoadHandler = fn (u64, [:0]const u8, Content) void;
 const Request = struct {
     path: [:0]const u8,
     data: ?[]const u8 = null,
@@ -57,14 +54,14 @@ const Request = struct {
 const Slot = struct {
     state: std.atomic.Value(enum(u8) { idle, load, done }) = .init(.idle),
     request: Request = undefined,
-    result: anyerror!Response = undefined,
+    result: anyerror!Content = undefined,
     needsFree: bool = false, // 当前数据是否由槽位负责释放。
 
     fn freeResult(self: *Slot) void {
         if (!self.needsFree) return;
         defer self.needsFree = false;
-        switch ((self.result catch return).content) {
-            .bytes, .zlib => |data| gpa.free(data),
+        switch (self.result catch return) {
+            .bytes => |data| gpa.free(data),
             .image => |decoded| gpa.free(decoded.data),
             .sound => |source| source.deinit(gpa),
         }
@@ -99,20 +96,20 @@ pub fn init(fileIo: std.Io, gpa_: std.mem.Allocator, pack_: ?Pack) void {
         };
     }
     const cfg = pack_ orelse return;
-    load(cfg.path, 0, packLoaded, .{
+    tryLoad(cfg.path, 0, packLoaded, .{
         .kind = if (cfg.zlibSize != null) .zlib else .bytes,
         .free = false,
     });
     pack = cfg;
 }
 
-fn packLoaded(_: u64, response: Response) void {
-    const bytes = switch (response.content) {
-        .bytes, .zlib => |data| data,
-        else => unreachable,
-    };
+fn packLoaded(_: u64, path: [:0]const u8, result: anyerror!Content) void {
+    const content = result catch |err| loadFailed(path, err);
+    const bytes = content.bytes;
     std.debug.assert(bytes.len == pack.?.size);
-    initPack(bytes);
+    initPack(bytes) catch |err| {
+        std.debug.panic("asset pack {s}: {}", .{ path, err });
+    };
     packBytes = bytes;
 }
 
@@ -126,15 +123,15 @@ fn initExecutable() !void {
         .populate = false,
     });
     errdefer mapped.destroy(io);
-    const bytes = mapped.memory;
-    if (!std.mem.endsWith(u8, bytes, "b0b0")) return error.AssetPackNotFound;
-    initPack(bytes);
+    try initPack(mapped.memory);
     mapping = mapped;
 }
 
 // 借用有效资源包，调用方保留字节直到文件模块销毁。
-pub fn initPack(bytes: []const u8) void {
-    std.debug.assert(std.mem.endsWith(u8, bytes, "b0b0"));
+pub fn initPack(bytes: []const u8) error{InvalidAssetPack}!void {
+    if (bytes.len < 12 or !std.mem.endsWith(u8, bytes, "b0b0")) {
+        return error.InvalidAssetPack;
+    }
     const footer = bytes[bytes.len - 12 ..];
     const fileCount = std.mem.readInt(u32, footer[0..4], .little);
     const size = std.mem.readInt(u32, footer[4..8], .little);
@@ -158,8 +155,20 @@ pub fn count() usize {
     return records.count();
 }
 
-// 同一路径只加载一次；所有请求排队，由 update 交付结果。
-pub fn load(path: []const u8, index: u64, handler: Handler, option: Option) void {
+pub fn load(path: []const u8, index: u64, handler: LoadHandler, option: Option) void {
+    tryLoad(path, index, struct {
+        fn done(handle: u64, file: [:0]const u8, result: anyerror!Content) void {
+            handler(handle, file, result catch |err| loadFailed(file, err));
+        }
+    }.done, option);
+}
+
+fn loadFailed(path: []const u8, err: anyerror) noreturn {
+    std.debug.panic("assets load failed, path: {s}, error: {}", .{ path, err });
+}
+
+// 同一路径只成功加载一次；所有结果由 update 交付。
+pub fn tryLoad(path: []const u8, index: u64, handler: Handler, option: Option) void {
     const fileId = id(path);
     const entry = records.getOrPut(gpa, fileId) catch oom();
     var data: ?[]const u8 = null;
@@ -167,9 +176,7 @@ pub fn load(path: []const u8, index: u64, handler: Handler, option: Option) void
     if (entry.found_existing) {
         data = entry.value_ptr.* orelse
             std.debug.panic("asset already requested: {s}", .{path});
-    } else if (options.append) {
-        std.debug.panic("asset not found in pack: {s}", .{path});
-    } else packFile = findPackFile(fileId);
+    } else if (!options.append) packFile = findPackFile(fileId);
     entry.value_ptr.* = null;
     std.log.info("loading {s}", .{path});
     // 首次请求时启动加载器；Web 通过 JS 发起请求，不创建线程。
@@ -208,18 +215,21 @@ pub fn update() void {
             const request = slot.request;
             const path = request.path;
             if (isWeb and request.option.kind != .bytes) {
-                if (decoded) continue;
-                decoded = true;
+                // 下载失败直接交付，只有调用 decode 才占用本帧配额。
                 if (slot.result) |raw| {
-                    slot.result = decode(slot, raw.content.bytes);
+                    if (decoded) continue;
+                    decoded = true;
+                    slot.result = decode(slot, raw.bytes);
                 } else |_| {}
             }
-            const response = slot.result catch |err| {
-                const msg = "assets load failed, path: {s}, error: {}";
-                std.debug.panic(msg, .{ path, err });
-            };
-            std.log.info("loaded: {s}", .{path});
-            request.handler(request.index, response);
+            if (slot.result) |_| std.log.info("loaded: {s}", .{path}) //
+            else |_| {
+                const fileId = id(path);
+                if (request.data) |data| {
+                    records.getPtr(fileId).?.* = data;
+                } else _ = records.remove(fileId);
+            }
+            request.handler(request.index, path, slot.result);
             if (request.option.free) slot.freeResult();
             gpa.free(path);
             slot.state.store(.idle, .release);
@@ -230,11 +240,16 @@ pub fn update() void {
             const request = popReadyRequest() orelse continue;
             slot.request = request;
             slot.needsFree = false;
+            if (options.append and request.data == null) {
+                slot.result = error.FileNotFound;
+                slot.state.store(.done, .release);
+                continue;
+            }
             slot.state.store(.load, .release);
             needWake = true;
             if (!isWeb) continue;
             if (request.data) |data| {
-                slot.result = .{ .path = request.path, .content = .{ .bytes = data } };
+                slot.result = .{ .bytes = data };
                 slot.state.store(.done, .release);
             } else web.zhu_fetch_start(@intCast(lane), request.path.ptr);
         },
@@ -310,19 +325,16 @@ fn runBackground() void {
 }
 
 // 解码产生独立结果；原始字节只释放自己分配的部分。
-fn decode(slot: *Slot, data: []const u8) !Response {
+fn decode(slot: *Slot, data: []const u8) !Content {
     const needsDecode = slot.request.option.kind != .bytes;
     const freeRaw = slot.needsFree and needsDecode;
     defer if (freeRaw) gpa.free(data);
     if (needsDecode) slot.needsFree = true;
-    return .{
-        .path = slot.request.path,
-        .content = switch (slot.request.option.kind) {
-            .bytes => .{ .bytes = data },
-            .zlib => .{ .zlib = try decodeZlib(data, slot.request) },
-            .image => .{ .image = try image.loadIcon(gpa, data) },
-            .sound => .{ .sound = try vorbis.Sound.init(gpa, data) },
-        },
+    return switch (slot.request.option.kind) {
+        .bytes => .{ .bytes = data },
+        .zlib => .{ .bytes = try decodeZlib(data, slot.request) },
+        .image => .{ .image = try image.loadIcon(gpa, data) },
+        .sound => .{ .sound = try vorbis.Sound.init(gpa, data) },
     };
 }
 
@@ -395,7 +407,7 @@ const Native = struct {
 fn webAlloc(lane: c_int, size: usize) callconv(.c) [*]u8 {
     const data = gpa.alloc(u8, size) catch @panic("out of memory");
     const slot = &slots[@intCast(lane)];
-    slot.result = .{ .path = slot.request.path, .content = .{ .bytes = data } };
+    slot.result = .{ .bytes = data };
     slot.needsFree = true;
     return data.ptr;
 }

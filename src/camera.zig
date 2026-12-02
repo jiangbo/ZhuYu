@@ -96,6 +96,11 @@ pub fn toWorld(point: Vector2) Vector2 {
     return main.toWorld(point);
 }
 
+/// 返回默认游戏画面在窗口逻辑坐标中的矩形。
+pub fn windowRect() math.Rect {
+    return .init(.zero, size);
+}
+
 // 返回主相机在世界坐标中的可见矩形。
 pub fn worldRect() math.Rect {
     return .init(main.position, size.div(main.scale));

@@ -354,8 +354,8 @@ pub const atlas = struct {
         };
     }
 
-    fn handler(index: u64, response: Response) void {
-        const decoded = response.content.image;
+    fn handler(index: u64, _: [:0]const u8, content: Content) void {
+        const decoded = content.image;
         const pageIndex: PageIndex = @bitCast(index);
         const atlasView = imageCache.get(pageIndex.atlasId).?.view;
         const atlasImage = sk.gfx.queryViewImage(atlasView);
@@ -383,8 +383,8 @@ pub const Icon = decoder.Image;
 const IconHandler = fn (u64, Icon) void;
 pub fn loadIcon(path: Path, handle: u64, handler: IconHandler) void {
     fetch.load(path, handle, struct {
-        fn callback(index: u64, resp: Response) void {
-            handler(index, resp.content.image);
+        fn callback(index: u64, _: [:0]const u8, content: Content) void {
+            handler(index, content.image);
         }
     }.callback, .{ .kind = .image });
 }
@@ -393,30 +393,44 @@ const BytesHandler = fn (u64, []const u8) void;
 
 /// 异步加载原始字节，字节仅在回调期间有效。
 pub fn loadBytes(path: Path, handle: u64, handler: BytesHandler) void {
-    fetch.load(path, handle, struct {
-        fn callback(index: u64, resp: Response) void {
-            handler(index, resp.content.bytes);
-        }
-    }.callback, .{});
+    loadFile(path, handle, handler, .bytes);
 }
 
 /// 异步加载并解压 zlib；字节仅在回调期间有效，需要保留时自行复制。
 pub fn loadZlib(path: Path, handle: u64, handler: BytesHandler) void {
-    fetch.load(path, handle, struct {
-        fn callback(index: u64, resp: Response) void {
-            handler(index, resp.content.zlib);
-        }
-    }.callback, .{ .kind = .zlib });
+    loadFile(path, handle, handler, .zlib);
 }
 
 /// 加载文件，解压以 .zlib 结尾的数据，字节仅在回调期间有效。
 pub fn load(path: Path, handle: u64, handler: BytesHandler) void {
-    if (std.mem.endsWith(u8, path, ".zlib")) return loadZlib(path, handle, handler);
-    loadBytes(path, handle, handler);
+    loadFile(path, handle, handler, fileKind(path));
 }
 
-fn loadImageHandler(index: u64, resp: Response) void {
-    const decoded = resp.content.image;
+/// 在主线程交付字节或错误，解压以 .zlib 结尾的数据。
+/// 字节仅在回调期间有效，失败后可以在回调中重试同一路径。
+pub fn tryLoad(path: Path, handle: u64, done: fn (u64, anyerror![]const u8) void) void {
+    fetch.tryLoad(path, handle, struct {
+        fn callback(index: u64, _: [:0]const u8, result: anyerror!Content) void {
+            const content = result catch |err| return done(index, err);
+            done(index, content.bytes);
+        }
+    }.callback, .{ .kind = fileKind(path) });
+}
+
+fn loadFile(path: Path, handle: u64, handler: BytesHandler, kind: fetch.Kind) void {
+    fetch.load(path, handle, struct {
+        fn done(index: u64, _: [:0]const u8, content: Content) void {
+            handler(index, content.bytes);
+        }
+    }.done, .{ .kind = kind });
+}
+
+fn fileKind(path: Path) fetch.Kind {
+    return if (std.mem.endsWith(u8, path, ".zlib")) .zlib else .bytes;
+}
+
+fn loadImageHandler(index: u64, path: [:0]const u8, content: Content) void {
+    const decoded = content.image;
     const imageView: sk.gfx.View = .{ .id = @intCast(index) };
 
     sk.gfx.initView(imageView, .{ .texture = .{
@@ -427,7 +441,7 @@ fn loadImageHandler(index: u64, resp: Response) void {
             .data = sk.gfx.asRange(decoded.data),
         }),
     } });
-    const image = imageCache.getPtr(id(resp.path)).?;
+    const image = imageCache.getPtr(id(path)).?;
     // 文件尺寸必须与调用方提供的尺寸一致。
     const width: f32 = @floatFromInt(decoded.width);
     const height: f32 = @floatFromInt(decoded.height);
@@ -457,8 +471,8 @@ pub const sound = struct {
         entry.value_ptr.* = null;
         // 缓存命中直接返回资源，首次加载通过回调交付。
         fetch.load(path, assetId, struct {
-            fn callback(index: u64, resp: Response) void {
-                const source = resp.content.sound;
+            fn callback(index: u64, _: [:0]const u8, content: Content) void {
+                const source = content.sound;
                 const loadedId: Id = @intCast(index);
                 cache.getPtr(loadedId).?.* = source;
                 handler(loadedId, source);
@@ -482,11 +496,10 @@ pub const music = struct {
         entry.value_ptr.* = null;
         // 缓存命中直接返回资源，首次加载通过回调交付。
         fetch.load(path, assetId, struct {
-            fn callback(index: u64, resp: Response) void {
+            fn callback(index: u64, file: [:0]const u8, content: Content) void {
                 const rate: u32 = @intCast(sk.audio.sampleRate());
-                const bytes = resp.content.bytes;
-                const source = Source.init(gpa, resp.path, bytes, rate) catch |err|
-                    panicFmt("music init failed: {s}: {}", .{ resp.path, err });
+                const source = Source.init(gpa, file, content.bytes, rate) catch |err|
+                    panicFmt("music init failed: {s}: {}", .{ file, err });
                 const loadedId: Id = @intCast(index);
                 cache.getPtr(loadedId).?.* = source;
                 handler(loadedId, source);
@@ -505,7 +518,7 @@ pub const music = struct {
     }
 };
 
-const Response = fetch.Response;
+const Content = fetch.Content;
 
 // 本帧处理的字符数和顶点数。
 pub const FrameStats = struct {
