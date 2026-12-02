@@ -20,7 +20,7 @@ pub const Pack = fetch.Pack;
 
 var gpa: std.mem.Allocator = undefined;
 pub var io: std.Io = undefined;
-pub var frameStats: FrameStats = .{}; // 本帧绘制统计。
+pub var frameTextCount: usize = 0;
 pub var fontStats: FontStats = .{}; // 当前字体和字库统计。
 var imageCache: HashMap(Id, graphics.Image) = .empty;
 
@@ -40,7 +40,7 @@ pub fn init(pack: ?Pack) void {
 
 // 开始本帧绘制，重置统计并清空顶点，保留暂存区容量。
 pub fn beginDraw() void {
-    frameStats = .{};
+    frameTextCount = 0;
     gpu.vertices.clearRetainingCapacity();
     if (options.font != .static) glyph.offset = 0;
 }
@@ -56,6 +56,7 @@ pub fn deinit() void {
     sound.deinit();
     music.deinit();
     if (options.font != .static) glyph.deinit();
+    frameTextCount = 0;
     fontStats = .{};
     fetch.deinit();
     gpu.deinit();
@@ -175,16 +176,18 @@ pub const gpu = struct {
         sk.gfx.destroyBuffer(buffer);
     }
 
+    pub fn vertexCount() u32 {
+        return @intCast(vertices.items.len);
+    }
+
     // 追加单个顶点，容量不足时自动增长。
     pub fn addVertex(value: graphics.Vertex) void {
         vertices.append(gpa, value) catch oom();
-        frameStats.vertex = vertices.items.len;
     }
 
     // 追加一组顶点，容量不足时自动增长。
     pub fn addVertices(values: []const graphics.Vertex) void {
         vertices.appendSlice(gpa, values) catch oom();
-        frameStats.vertex = vertices.items.len;
     }
 
     pub fn offsetLastVertices(count: usize, delta: Vector2) void {
@@ -266,7 +269,6 @@ pub const gpu = struct {
         updates = .empty;
         vertices.deinit(gpa);
         vertices = .empty;
-        frameStats = .{};
         var bufferIt = buffers.keyIterator();
         while (bufferIt.next()) |buffer| sk.gfx.destroyBuffer(buffer.*);
         buffers.deinit(gpa);
@@ -525,6 +527,10 @@ pub const FrameStats = struct {
     text: usize = 0, // 进入绘制流程的字符数量，不含换行。
     vertex: usize = 0, // 本帧已记录的顶点数量。
 };
+
+pub fn frameStats() FrameStats {
+    return .{ .text = frameTextCount, .vertex = gpu.vertexCount() };
+}
 
 // 字体初始化或缓存变化时更新，读取统计不触发字形查询。
 pub const FontStats = struct {

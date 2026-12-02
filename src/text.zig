@@ -154,7 +154,7 @@ fn layout(
                 .snap = snapGlyphs,
             });
         }
-        assets.frameStats.text += 1;
+        assets.frameTextCount += 1;
     }
 
     const size = Vector2.xy(maxWidth, line * height);

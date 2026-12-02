@@ -5,11 +5,12 @@ https://github.com/RealBitdancer/opal
 The original Reality Adlib Tracker core by Shayde is public domain.
 
 Win9x pitch and volume calculations adapted to Zig from:
-https://github.com/Wohlstand/libADLMIDI/blob/master/src/models/model_win9x.c
+https://github.com/Wohlstand/libADLMIDI/blob/3e9ddb13ad39e2de0ca7eb003e622d4741aa50b7/src/models/model_win9x.c
 
 Full Fat Man 2-op bank (embedded bank 58), unchanged WOPL data:
-https://libadlmidi-js.github.io/dist/fm_banks/wopl/fatman-2op.wopl
-https://github.com/Wohlstand/libADLMIDI/tree/master/fm_banks/wopl_files
+https://github.com/Wohlstand/libADLMIDI/blob/3e9ddb13ad39e2de0ca7eb003e622d4741aa50b7/fm_banks/wopl_files/fatman-2op.wopl
+Bank license:
+https://github.com/Wohlstand/libADLMIDI/blob/3e9ddb13ad39e2de0ca7eb003e622d4741aa50b7/fm_banks/LICENSE-TheFatMan.txt
 
 The MIDI parser, event scheduler, voice manager and engine integration
 are implemented in Zig for ZhuYu.

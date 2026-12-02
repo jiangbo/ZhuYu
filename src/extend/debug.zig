@@ -182,6 +182,7 @@ pub fn draw(option: Option) void {
     const textureCount = gfxStats.total.images.alive;
     // 获取当前持有的资源总量。
     const assetStats = assets.queryTotalStats();
+    const drawStats = assets.frameStats();
     // 左右列的格式串与参数成对排列，便于对应面板内容。
     // zig fmt: off
     writeFormatLine(&columns, "后端",
@@ -198,7 +199,7 @@ pub fn draw(option: Option) void {
         "界面 {d:.0}%", .{window.dpi() * 100},
         "画面 {d:.0}%", .{window.viewRect.size.x / camera.size.x * 100});
     // 按有效顶点数统计本帧上传的数据量。
-    const vertexBytes = assets.frameStats.vertex * @sizeOf(graphics.Vertex);
+    const vertexBytes = drawStats.vertex * @sizeOf(graphics.Vertex);
     writeFormatLine(&columns, "纹理",
         "数量 {}", .{textureCount},
         "显存 ≈{} KB", .{assetStats.textureBytes / 1024});
@@ -212,8 +213,8 @@ pub fn draw(option: Option) void {
         "使用 {} KB", .{assetStats.memoryUsed / 1024},
         "最高 {} KB", .{assetStats.memoryPeak / 1024});
     writeFormatLine(&columns, "对象",
-        "精灵 {}", .{assets.frameStats.vertex},
-        "文字 {}", .{assets.frameStats.text});
+        "精灵 {}", .{drawStats.vertex},
+        "文字 {}", .{drawStats.text});
     writeFormatLine(&columns, "鼠标",
         "{d:.1}, {d:.1}", .{ window.mouse.raw.x, window.mouse.raw.y },
         "{d:.1}, {d:.1}", .{ window.mouse.pos.x, window.mouse.pos.y });

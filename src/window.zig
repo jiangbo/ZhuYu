@@ -48,7 +48,7 @@ pub var scale: Vector = .one; // 默认游戏画面从逻辑坐标到窗口像�
 var scaleEnum: ScaleEnum = undefined;
 var alignment: Vector = undefined;
 
-var allocator: std.mem.Allocator = undefined;
+var allocator: ?std.mem.Allocator = null;
 
 pub fn setup(gpa: std.mem.Allocator) void {
     allocator = gpa;
@@ -57,6 +57,7 @@ pub fn setup(gpa: std.mem.Allocator) void {
 
 // 请求的窗口尺寸在高 DPI 下不等于实际渲染像素。
 pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
+    std.debug.assert(allocator != null);
     sk.time.setup();
     scaleEnum = option.scaleEnum;
     alignment = option.alignment;
@@ -84,7 +85,7 @@ fn Handler(pack: ?assets.Pack, callbacks: Callbacks) type {
     return struct {
         fn init() callconv(.c) void {
             windowInit(pack);
-            if (callbacks.init) |func| func(allocator);
+            if (callbacks.init) |func| func(allocator.?);
         }
 
         fn event(raw: ?*const Event) callconv(.c) void {
@@ -98,7 +99,7 @@ fn Handler(pack: ?assets.Pack, callbacks: Callbacks) type {
         }
 
         fn deinit() callconv(.c) void {
-            if (callbacks.deinit) |func| func(allocator);
+            if (callbacks.deinit) |func| func(allocator.?);
             windowDeinit();
         }
     };

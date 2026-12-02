@@ -69,7 +69,7 @@ pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
 
 var vertexBuffer: sk.gfx.Buffer = .{}; // 上传后用于绘制的顶点缓冲。
-var defaultPipeline: sk.gfx.Pipeline = undefined; // 默认图片流水线。
+var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
 
 // 命令缓冲区由调用方持有，使用期间必须保持有效。
@@ -88,6 +88,8 @@ pub fn init(cmds: []Command, image: ?Image) void {
 
 // 开始记录本帧绘制和首个目标，GPU pass 在 flush 时开启。
 pub fn beginDraw(color: Color, pass: RenderPass) void {
+    // 必须先调用 batch.init 创建默认流水线。
+    std.debug.assert(defaultPipeline.id != 0);
     assets.beginDraw();
     commands.clearRetainingCapacity();
     flushed = false;
@@ -146,7 +148,7 @@ pub fn addCustomCommand(ctx: ?*anyopaque, func: CustomFn) void {
 // 存在未结束的绘制命令时结束它，下一次绘制会创建新命令。
 pub fn endDrawCommand() void {
     if (Group.safety) Group.currentId +%= 1;
-    if (currentDraw()) |draw| draw.end = @intCast(assets.frameStats.vertex);
+    if (currentDraw()) |draw| draw.end = assets.gpu.vertexCount();
 }
 
 fn currentDraw() ?*DrawCommand {
@@ -175,7 +177,7 @@ fn appendCommand(cmd: Command) void {
 fn ensureDraw(image: Image) *DrawCommand {
     if (currentDraw()) |draw| {
         if (same(draw.view, draw.filter, image)) return draw;
-        draw.end = @intCast(assets.frameStats.vertex);
+        draw.end = assets.gpu.vertexCount();
     }
     var view = camera.state.camera;
     const area = camera.state.viewRect.size;
@@ -188,7 +190,7 @@ fn ensureDraw(image: Image) *DrawCommand {
     const pip = currentPipeline orelse
         assets.gpu.getViewPipeline(image.view) orelse defaultPipeline;
     appendCommand(.{ .draw = .{
-        .start = @intCast(assets.frameStats.vertex),
+        .start = assets.gpu.vertexCount(),
         .view = image.view,
         .pipeline = pip,
         .camera = view,
@@ -213,7 +215,7 @@ pub const Group = struct {
     filter: graphics.Filter = undefined,
     source: ?camera.Camera,
     id: Id,
-    start: ?usize = null,
+    start: ?u32 = null,
     transform: ?Transform = null,
 
     const safety = @import("builtin").mode.runtimeSafety();
@@ -232,7 +234,7 @@ pub const Group = struct {
 
             self.view = image.view;
             self.filter = image.filter;
-            self.start = assets.frameStats.vertex;
+            self.start = assets.gpu.vertexCount();
         } else std.debug.assert(same(self.view, self.filter, image));
 
         const size = option.size orelse image.size;
@@ -265,7 +267,7 @@ pub const Group = struct {
         const start = self.start orelse return;
         if (delta.equal(.zero)) return;
         const shift = if (self.transform) |t| delta.mul(t.scale) else delta;
-        assets.gpu.offsetLastVertices(assets.frameStats.vertex - start, shift);
+        assets.gpu.offsetLastVertices(assets.gpu.vertexCount() - start, shift);
     }
 };
 
@@ -538,5 +540,5 @@ fn doDraw(
     sk.gfx.applyBindings(bindings);
 
     // 绘制
-    sk.gfx.draw(0, 4, @intCast(cmd.end.? - cmd.start));
+    sk.gfx.draw(0, 4, cmd.end.? - cmd.start);
 }
