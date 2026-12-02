@@ -14,8 +14,9 @@ pub const WebOptions = struct {
     name: []const u8,
     root_module: *std.Build.Module,
     shell: ?std.Build.LazyPath = null, // 未提供时使用 Emscripten 默认页面。
+    assets: ?std.Build.LazyPath = null, // 安装到 Web 输出目录的 assets/。
     extra_args: []const []const u8 = &.{}, // 额外传给 Emscripten 的链接参数。
-    hash: bool = true, // 为产出的 JS 和 Wasm 添加内容哈希文件名。
+    hash: bool = true, // 为 JS、Wasm 和资源 URL 添加内容哈希。
 };
 
 // 构建游戏静态库，再链接并安装 HTML、JS 和 Wasm。
@@ -57,6 +58,14 @@ pub fn buildWeb(
             options.extra_args,
         }),
     });
+    if (options.assets) |dir| {
+        const assets = b.addInstallDirectory(.{
+            .source_dir = dir,
+            .install_dir = .prefix,
+            .install_subdir = "web/assets",
+        });
+        install.step.dependOn(&assets.step);
+    }
     if (!options.hash) return &install.step;
 
     const tool = b.addExecutable(.{
@@ -71,17 +80,18 @@ pub fn buildWeb(
     run.setCwd(.{ .relative = .{ .base = .install_prefix } });
     run.addArg("web");
     run.addArg(options.name);
+    if (options.assets) |dir| run.addDirectoryArg(dir);
     run.has_side_effects = true;
     run.step.dependOn(&install.step);
     return &run.step;
 }
 
-// 为 Emscripten 产出的 JS 和 Wasm 添加内容哈希文件名，并更新入口 HTML 引用。
+// 给 JS 和 Wasm 文件名加哈希，并将资源哈希写入入口 HTML。
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
-    if (args.len < 3) return error.InvalidArguments;
+    if (args.len < 3 or args.len > 4) return error.InvalidArguments;
 
     const webDir = args[1];
     const name = args[2];
@@ -93,8 +103,8 @@ pub fn main(init: std.process.Init) !void {
     const jsName = try std.fmt.allocPrint(gpa, "{s}.js", .{name});
     const htmlName = try std.fmt.allocPrint(gpa, "{s}.html", .{name});
 
-    const wasmHash = try hashFile(io, dir, gpa, wasmName);
-    const jsHash = try hashFile(io, dir, gpa, jsName);
+    const wasmHash = try hashFile(io, dir, wasmName);
+    const jsHash = try hashFile(io, dir, jsName);
     const hashedWasm = try std.fmt.allocPrint(gpa, "{s}.{x:0>16}.wasm", .{
         name,
         wasmHash,
@@ -106,12 +116,14 @@ pub fn main(init: std.process.Init) !void {
 
     const html = try dir.readFileAlloc(io, htmlName, gpa, .unlimited);
     const script = findScript(html, jsName) orelse return error.ScriptTagNotFound;
+    const hashes = if (args.len == 4) try assetHashes(io, gpa, args[3]) else "[]";
     const hook = try std.fmt.allocPrint(
         gpa,
         "<script>Module=globalThis.Module||{{}};" ++
             "Module.locateFile=(p,d)=>(d||\"\")+" ++
-            "(p===\"{s}\"?\"{s}\":p);</script>\n    ",
-        .{ wasmName, hashedWasm },
+            "(p===\"{s}\"?\"{s}\":p);" ++
+            "Module[\"zhu_asset_hashes\"]=new Map({s});</script>\n    ",
+        .{ wasmName, hashedWasm, hashes },
     );
     const nextHtml = try std.mem.concat(gpa, u8, &.{
         html[0..script.tag],
@@ -203,14 +215,53 @@ fn findScript(html: []const u8, jsName: []const u8) ?Script {
     return null;
 }
 
-fn hashFile(
-    io: std.Io,
-    dir: std.Io.Dir,
-    gpa: std.mem.Allocator,
-    subPath: []const u8,
-) !u64 {
-    const bytes = try dir.readFileAlloc(io, subPath, gpa, .unlimited);
-    return std.hash.Wyhash.hash(0, bytes);
+fn assetHashes(io: std.Io, gpa: std.mem.Allocator, source: []const u8) ![]const u8 {
+    var dir = try std.Io.Dir.cwd().openDir(io, source, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(gpa);
+    defer walker.deinit();
+
+    var paths: std.ArrayList([]u8) = .empty;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind == .file) try paths.append(gpa, try gpa.dupe(u8, entry.path));
+    }
+    std.mem.sort([]u8, paths.items, {}, pathLessThan);
+
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    var json: std.json.Stringify = .{ .writer = &output.writer };
+    try json.beginArray();
+    const sep = std.fs.path.sep;
+    for (paths.items) |path| {
+        const hash = try hashFile(io, dir, path);
+        if (sep != '/') std.mem.replaceScalar(u8, path, sep, '/');
+        var buf: [16]u8 = undefined;
+        const hex = std.fmt.bufPrint(&buf, "{x:0>16}", .{hash}) catch unreachable;
+        try json.write([2][]const u8{ path, hex });
+    }
+    try json.endArray();
+    // 防止文件名中的 < 被 HTML 当成脚本标签的一部分。
+    return std.mem.replaceOwned(u8, gpa, output.written(), "<", "\\u003c");
+}
+
+fn pathLessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+fn hashFile(io: std.Io, dir: std.Io.Dir, path: []const u8) !u64 {
+    const file = try dir.openFile(io, path, .{});
+    defer file.close(io);
+    var buf: [64 * 1024]u8 = undefined;
+    var input = file.reader(io, &buf);
+    var hash: std.hash.Wyhash = .init(0);
+    while (true) {
+        const bytes = input.interface.peekGreedy(1) catch |err| switch (err) {
+            error.EndOfStream => break,
+            error.ReadFailed => return input.err.?,
+        };
+        hash.update(bytes);
+        input.interface.toss(bytes.len);
+    }
+    return hash.final();
 }
 
 test "find the generated script with quoted or bare src" {

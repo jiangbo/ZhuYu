@@ -112,9 +112,14 @@ mergeInto(LibraryManager.library, {
     // 每个槽位只保留一个请求，网络或 5xx 失败时重试一次，完成后将结果通知 Wasm。
     zhu_fetch_start__deps: ["$UTF8ToString"],
     zhu_fetch_start: function(lane, path) {
-        const jobs = Module.zhu_fetch_jobs ||= [];
+        const jobs = Module.zhu_fetch_jobs || (Module.zhu_fetch_jobs = []);
         const job = new AbortController();
-        const url = "assets/" + UTF8ToString(path);
+        const name = UTF8ToString(path);
+        const file = name.split("/").map(encodeURIComponent).join("/");
+        // Closure 会重命名点语法属性，保留与入口 HTML 共用的键名。
+        const hashes = Module["zhu_asset_hashes"];
+        const hash = hashes && hashes.get(name);
+        const url = "assets/" + file + (hash ? "?hash=" + hash : "");
         jobs[lane] = job;
         (async () => {
             for (let i = 0; i < 2; i++) {
