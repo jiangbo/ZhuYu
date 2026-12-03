@@ -212,4 +212,33 @@ python3 "$patch_dir/verify.py"
 - 处理：Mach-O 目标将 `sokol_clib` 的 `lto` 设为 `.none`。
   上述三个目标的 `-Doptimize=fast` 构建均已通过。
 
+## 13. 升级 Sokol 时复核 Android DPI
+
+- Sokol 于 2026-12-02 修复了 Android 的 `sapp_dpi_scale()`。开启 `high_dpi`
+  时，它用 `AConfiguration_getDensity()` 读取系统界面密度并除以 160。
+  修复已同步到 `sokol-zig` 的 `df544a7`，当前依赖 `0c6cfef` 早于该修复。
+  [Sokol #1664][sokol-android-dpi-issue] · [修复 PR #1666][sokol-android-dpi-pr] ·
+  [sokol-zig 同步提交][sokol-zig-android-dpi]
+- ZhuYu 开启了 `high_dpi`。目前 `window.dpi()` 将 Sokol 的倍率和本地密度倍率
+  相乘。Android 的 `onConfigurationChanged` 在 UI 线程重读密度，以原子 `f32`
+  交给游戏线程。升级后 Sokol 已包含界面密度，旧乘法会重复缩放。
+  [配置回调](src/internal/android.zig#L194) · [倍率读取](src/window.zig#L210)
+- 升级时重看 issue 和目标版本的 Android 后端。PR #1666 随原生窗口宽高变化或
+  EGL surface 初始化重读密度，`onConfigurationChanged` 的注册仍被注释。
+  `RESIZED` 是尺寸检查发出的通知。仅 framebuffer 尺寸变化时也可能收到它，
+  此时上游不会因此重读密度。[尺寸更新][sokol-android-dpi-update] ·
+  [回调注册][sokol-android-dpi-callbacks]
+- 在目标版本上用 Android 真机验证冷启动和应用运行中修改系统「显示大小」。
+  对比 `sapp_dpi_scale()` 与 ZhuYu 的密度倍率，并记录原生窗口宽高和 EGL surface
+  是否重建。重点确认只改密度时，上游倍率是否及时更新，以及触屏控件尺寸和
+  命中区域是否同步。
+- 如果上游能覆盖只改密度的情况，`window.dpi()` 直接用 `sk.app.dpiScale()`，
+  删除 ZhuYu 专用的密度查询、原子缓存和配置回调。如果上游仍可能保留旧值，
+  Android 分支直接返回 ZhuYu 缓存的密度倍率，保留配置回调。
+
 [zig-cache-clean-report]: https://codeberg.org/ziglang/zig/issues/30193#issuecomment-10077444
+[sokol-android-dpi-issue]: https://github.com/floooh/sokol/issues/1664
+[sokol-android-dpi-pr]: https://github.com/floooh/sokol/pull/1666
+[sokol-zig-android-dpi]: https://github.com/floooh/sokol-zig/commit/df544a78a6b3d40c5c9a9c84d06f0e50d182144f
+[sokol-android-dpi-update]: https://github.com/floooh/sokol/blob/c7f68f2c63234cad51fa082e4e38ced9fadebaa8/sokol_app.h#L11234-L11277
+[sokol-android-dpi-callbacks]: https://github.com/floooh/sokol/blob/c7f68f2c63234cad51fa082e4e38ced9fadebaa8/sokol_app.h#L11804-L11820
