@@ -269,36 +269,27 @@ fn popReadyRequest() ?Request {
     return null;
 }
 
-// 先等待读取线程退出，再释放仍在途的路径和缓冲区。
-fn shutdown() void {
-    if (!started) return;
-    if (platform.isWeb) web.zhu_fetch_stop() else Native.stop();
+// 先停止读取，再释放请求和包内数据。
+pub fn deinit() void {
+    if (started) {
+        if (platform.isWeb) web.zhu_fetch_stop() else Native.stop();
+    }
     for (queue.items) |request| gpa.free(request.path);
     queue.deinit(gpa);
-    queue = .empty;
     for (&slots) |*slot| {
         const state = slot.state.load(.acquire);
         if (state != .idle) {
             gpa.free(slot.request.path);
             slot.freeResult();
         }
-        slot.* = .{};
     }
-    started = false;
-}
-
-// 先停止读取，再释放记录和包内数据的共同所有者。
-pub fn deinit() void {
-    shutdown();
     records.deinit(gpa);
     if (packBytes) |bytes| gpa.free(bytes);
     gpa.free(zlibBuffer);
-    records, zlibBuffer, packBytes, pack = .{ .empty, &.{}, null, null };
     if (mapping) |*mapped| {
         const exe = mapped.file;
         mapped.destroy(io);
         exe.close(io);
-        mapping = null;
     }
 }
 
@@ -396,11 +387,7 @@ const Native = struct {
         stopping.store(true, .release);
         wake.set(io);
         worker.?.join();
-        worker = null;
         if (assetDir) |dir| dir.close(io);
-        assetDir = null;
-        stopping.store(false, .release);
-        wake.reset();
     }
 };
 

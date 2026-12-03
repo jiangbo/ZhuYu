@@ -75,6 +75,7 @@ var flushed = false;
 // 命令缓冲区由调用方持有，使用期间必须保持有效。
 // image 用于圆形等基础图形；不绘制基础图形时可传 null。
 pub fn init(cmds: []Command, image: ?Image) void {
+    std.debug.assert(defaultPipeline.id == 0);
     commands = .initBuffer(cmds);
     commandPeak = 0;
     defaultPipeline = graphics.createQuadPipeline(.alpha);

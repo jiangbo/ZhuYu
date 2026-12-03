@@ -48,10 +48,8 @@ pub const font = struct {
             CFRelease(base);
             base = bold;
         }
-        if (colorSpace == null) {
-            colorSpace = CGColorSpaceCreateDeviceRGB() orelse
-                @panic("coregraphics: failed to create rgb color space");
-        }
+        colorSpace = CGColorSpaceCreateDeviceRGB() orelse
+            @panic("coregraphics: failed to create rgb color space");
         // 从选中的 CoreText 字体读取名称，不使用请求名称。
         const name = CTFontCopyFamilyName(base);
         defer CFRelease(name);
@@ -82,10 +80,8 @@ pub const font = struct {
 
     // 释放 CoreFoundation 字体对象及色彩空间。
     pub fn close() void {
-        if (current) |value| CFRelease(value);
-        current = null;
-        if (colorSpace) |value| CGColorSpaceRelease(value);
-        colorSpace = null;
+        CFRelease(current.?);
+        CGColorSpaceRelease(colorSpace.?);
         CFRelease(base);
     }
 

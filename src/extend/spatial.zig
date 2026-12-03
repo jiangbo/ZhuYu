@@ -548,11 +548,11 @@ pub const Static = struct {
     index: ?StaticIndex = null,
     bounds: ?Rect = null,
 
-    /// 释放位图和索引缓冲区，保留借用的矩形数据，并重置为空。
+    /// 释放位图和索引缓冲区，保留借用的矩形数据。
     pub fn deinit(self: *Static, gpa: Allocator) void {
         if (self.index) |*index| index.deinit(gpa);
         if (self.mask) |*mask| mask.deinit(gpa);
-        self.* = .{};
+        self.* = undefined;
     }
 
     /// 设置 rect 覆盖到的整格，按网格边界裁剪；要求 mask 存在。

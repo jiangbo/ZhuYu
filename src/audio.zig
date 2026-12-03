@@ -20,6 +20,7 @@ pub const InitOption = struct {
 };
 
 pub fn init(soundBuffer: []Sound, comptime option: InitOption) void {
+    std.debug.assert(!sk.audio.isvalid());
     std.debug.assert(option.channels == 1 or option.channels == 2);
     sounds = soundBuffer;
     for (sounds) |*sound| sound.* = .{};
@@ -36,11 +37,7 @@ pub fn init(soundBuffer: []Sound, comptime option: InitOption) void {
 }
 
 pub fn deinit() void {
-    if (!sk.audio.isvalid()) return;
-    stopMusic(0);
-    stopSounds();
     sk.audio.shutdown();
-    musicDecoders = &.{};
 }
 
 pub fn setVolume(volume: f32) void {

@@ -249,7 +249,7 @@ pub const static = if (options.font == .static) struct {
 
     pub var size: f32 = undefined;
     pub var lineHeight: f32 = undefined;
-    var pages: []const Page = undefined;
+    var pages: []const Page = &.{};
     pub const maxPages = 8;
     var images: [maxPages]Image = undefined;
     var invalidGlyph: Entry = undefined;
@@ -258,6 +258,7 @@ pub const static = if (options.font == .static) struct {
     // 加载图集，并在初始化时缓存默认显示字号的缩放比例。
     // 预加载时，同一字体的所有页必须共用一个纹理视图。
     pub fn initBitmap(zon: static.Font, option: InitOption) void {
+        std.debug.assert(pages.len == 0);
         std.debug.assert(zon.images.len > 0);
         std.debug.assert(zon.images.len == zon.pages.len);
         std.debug.assert(zon.images.len <= images.len);
@@ -353,21 +354,19 @@ pub const system = if (options.font == .system) struct {
     var opened: bool = false; // 系统字体是否已经初始化。
     var option: system.Option = undefined; // 保存初始化配置。
     var resizeWait: ?f32 = null; // 没有等待中的缩放时为 null。
-    var pixelSize: f32 = undefined; // 当前字形生成字号。
+    var pixelSize: f32 = 0; // 当前字形生成字号。
     var metrics: system.Metrics = undefined; // 基线和行高度量。
 
     // 初始化所选平台的系统字体和度量，不提前生成字形像素。
     // 公共像素缓冲和字形缓存由 assets.glyph 管理，平台内部内存由平台管理。
     // atlas.layer 为首个字形层，后续层均可写。
     pub fn init(atlas: Image, config: system.Option) void {
-        std.debug.assert(!opened);
+        std.debug.assert(pixelSize == 0);
         std.debug.assert(config.resizeDelay >= 0);
         // 名称由平台填入；没有取得名称时显示请求的字体族。
         const len = backend.open(config, &nameBuffer);
         opened = true;
         option = config;
-        resizeWait = null;
-        pixelSize = 0;
         assets.glyph.init(atlas, config.size, createGlyph);
         assets.fontStats.name = if (len > 0) nameBuffer[0..len] else config.family;
         resize();
@@ -406,11 +405,10 @@ pub const system = if (options.font == .system) struct {
         assets.fontStats.size = pixelSize;
     }
 
-    // 释放字体缓存和系统字体。
+    // 释放系统字体，图集和字形缓存由 assets 统一释放。
     pub fn deinit() void {
-        if (!opened) return;
+        std.debug.assert(opened);
         backend.close();
-        assets.fontStats = .{};
         opened = false;
     }
 

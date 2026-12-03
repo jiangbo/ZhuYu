@@ -611,17 +611,10 @@ pub const font = struct {
         for ([_]*anyopaque{
             paint, bounds, metrics, bitmapClass, canvasClass, config,
         }) |value| jni.DeleteGlobalRef(e, value);
-        canvas = null;
-        bitmap = null;
-        bitmapWidth = 0;
-        bitmapHeight = 0;
-        rowBytes = 0;
         gpa.free(alpha);
-        alpha = &.{};
         if (attached) {
             if (vm.*.DetachCurrentThread(vm) != 0)
                 @panic("font JNI thread detach failed");
-            attached = false;
         }
     }
 

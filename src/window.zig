@@ -51,6 +51,7 @@ var alignment: Vector = undefined;
 var allocator: ?std.mem.Allocator = null;
 
 pub fn setup(gpa: std.mem.Allocator) void {
+    std.debug.assert(allocator == null);
     allocator = gpa;
     key.mayNotHave = platform.mayNotHaveKeyboard();
 }
@@ -134,7 +135,7 @@ fn endFrame(start: u64) void {
 }
 
 fn windowDeinit() void {
-    audio.deinit();
+    if (sk.audio.isvalid()) audio.deinit();
     assets.deinit();
     sk.gfx.shutdown();
     if (builtin.abi.isAndroid()) platform.backend.threaded.deinit();

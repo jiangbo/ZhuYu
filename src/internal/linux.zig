@@ -83,9 +83,7 @@ pub const font = struct {
     // 关闭唯一的字体及其 FreeType 实例。
     pub fn close() void {
         _ = FT_Done_Face(face);
-        face = null;
         _ = FT_Done_FreeType(library);
-        library = null;
     }
 
     // 以 1/64 点设置字号，并读取基线和行高度量。

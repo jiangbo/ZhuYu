@@ -34,6 +34,7 @@ pub fn setup(io_: std.Io, gpa_: std.mem.Allocator) std.mem.Allocator {
 
 // 在图形环境建立后初始化资源加载和默认采样器。
 pub fn init(pack: ?Pack) void {
+    std.debug.assert(sampler.nearest.id == 0);
     fetch.init(io, gpa, pack);
     sampler.init();
 }
@@ -56,8 +57,6 @@ pub fn deinit() void {
     sound.deinit();
     music.deinit();
     if (options.font != .static) glyph.deinit();
-    frameTextCount = 0;
-    fontStats = .{};
     fetch.deinit();
     gpu.deinit();
     sk.gfx.destroySampler(sampler.nearest);
@@ -264,28 +263,21 @@ pub const gpu = struct {
     }
 
     fn deinit() void {
-        textureBytes = 0;
         updates.deinit(gpa);
-        updates = .empty;
         vertices.deinit(gpa);
-        vertices = .empty;
         var bufferIt = buffers.keyIterator();
         while (bufferIt.next()) |buffer| sk.gfx.destroyBuffer(buffer.*);
         buffers.deinit(gpa);
-        buffers = .empty;
 
         var viewIt = views.keyIterator();
         while (viewIt.next()) |key| sk.gfx.destroyView(key.*);
         views.deinit(gpa);
-        views = .empty;
 
         for (pipelines.items) |value| sk.gfx.destroyPipeline(value);
         pipelines.deinit(gpa);
-        pipelines = .empty;
 
         for (shaders.items) |value| sk.gfx.destroyShader(value);
         shaders.deinit(gpa);
-        shaders = .empty;
     }
 };
 
@@ -516,7 +508,6 @@ pub const music = struct {
             if (value.*) |source| source.deinit(gpa);
         }
         cache.deinit(gpa);
-        cache = .empty;
     }
 };
 
@@ -596,6 +587,7 @@ pub const glyph = if (options.font == .static) struct {} else struct {
 
     // 绑定图集并初始化字形缓存。
     pub fn init(atlas_: Image, fontSize: f32, source: CreateGlyph) void {
+        std.debug.assert(!atlasImage.isValid());
         atlasImage = atlas_;
         createGlyph = source;
         size, lineHeight = .{ fontSize, fontSize };
@@ -616,12 +608,8 @@ pub const glyph = if (options.font == .static) struct {} else struct {
 
     fn deinit() void {
         gpu.destroyBuffer(upload);
-        upload, offset = .{ .{}, 0 };
         gpa.free(buffer.data);
-        buffer = .{};
         cache.deinit(gpa);
-        cache, atlasImage = .{ .empty, .empty };
-        size, lineHeight = .{ 18, 18 };
     }
 
     // 按字号加两像素边框估算方格容量，只在缓存重建时计算。
