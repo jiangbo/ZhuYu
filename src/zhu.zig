@@ -27,6 +27,7 @@ pub const music = struct {
     pub const Option = audio.MusicOption;
     pub const Decoder = audio.MusicDecoder;
     pub const CustomSource = audio.MusicSource.Custom;
+    pub const fetch = audio.fetchMusic;
     pub const play = audio.playMusic;
     pub const pause = audio.pauseMusic;
     pub const unpause = audio.resumeMusic;
@@ -40,6 +41,7 @@ pub const music = struct {
 
 pub const sound = struct {
     pub const Option = audio.Sound.Option;
+    pub const fetch = audio.fetchSound;
     pub const play = audio.playSound;
     pub const playOption = audio.playSoundOption;
     pub const stopAll = audio.stopSounds;

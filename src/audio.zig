@@ -194,6 +194,12 @@ pub const MusicOption = struct {
     immediate: bool = false, // 新曲就绪即接管，跳过旧曲淡出。
 };
 
+/// 音频启用后，提前加载音乐并初始化解码器，不开始播放。
+pub fn fetchMusic(path: []const u8) void {
+    if (!sk.audio.isvalid()) return;
+    _ = assets.music.load(path, musicLoaded);
+}
+
 /// 新曲就绪后切换，重播正在播放的同曲时直接从头播放。
 pub fn playMusic(path: []const u8, option: MusicOption) void {
     if (!sk.audio.isvalid()) return;
@@ -342,6 +348,12 @@ pub const SoundSource = vorbis.Sound;
 
 pub var soundVolume: std.atomic.Value(f32) = .init(1);
 var sounds: []Sound = &.{};
+
+/// 音频启用后，提前加载并解码音效，不开始播放。
+pub fn fetchSound(path: []const u8) void {
+    if (!sk.audio.isvalid()) return;
+    _ = assets.sound.load(path, soundLoaded);
+}
 
 pub fn playSound(path: []const u8) void {
     _ = playSoundOption(path, .{});
