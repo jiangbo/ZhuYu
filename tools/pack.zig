@@ -110,9 +110,9 @@ pub fn main(init: std.process.Init) !void {
         const hash = std.hash.Fnv1a_32.hash(path);
         const entry = try pathsByHash.getOrPut(allocator, hash);
         if (entry.found_existing) {
-            std.debug.panic("asset hash conflict: {s} and {s} ({x})", .{
-                entry.value_ptr.*, path, hash,
-            });
+            const other = entry.value_ptr.*;
+            std.log.err("hash {x} collision: {s}, {s}", .{ hash, other, path });
+            return error.AssetHashConflict;
         }
         entry.value_ptr.* = path;
         try entries.append(allocator, .{ .path = path, .hash = hash });

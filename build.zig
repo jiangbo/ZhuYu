@@ -240,11 +240,8 @@ pub const copy = @import("tools/copy.zig");
 
 pub const tiled = @import("tools/tiled.zig");
 
-// Android 应用属性与 APK 打包步骤。
-pub const apk = @import("sdk/android/apk.zig");
-
-// 为 iOS 真机和模拟器生成 .app，提供应用属性和打包步骤。
-pub const ios = @import("sdk/ios/app.zig");
+// 根据应用模块的目标注册编译和打包步骤。
+pub const package = @import("sdk/package.zig");
 
 // 生成独立资源包或将资源包追加到桌面程序。
 pub const pack = @import("tools/pack.zig");

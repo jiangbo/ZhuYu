@@ -184,10 +184,9 @@ fn scanFiles(scan: *Scan, dir: std.Io.Dir, rules: core.PathRules) !void {
         const id = std.hash.Fnv1a_32.hash(path);
         const result = try scan.ids.getOrPut(scan.gpa, id);
         if (result.found_existing) {
-            std.debug.panic(
-                "image id conflict: {s}, {s}, {}",
-                .{ result.value_ptr.*, path, id },
-            );
+            const previous = result.value_ptr.*;
+            std.log.err("asset hash conflict: {s}, {s} ({x})", .{ previous, path, id });
+            return error.AssetHashConflict;
         }
         result.value_ptr.* = path;
         try scan.sources.append(scan.gpa, .{
@@ -249,7 +248,8 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     }
 
     // PNG 优化工具在输出目录内使用临时文件。
-    try cwd.createDirPath(io, output.directory);
+    const directory = output.directory;
+    try cwd.createDirPath(io, directory);
     const pixelCount = std.math.mul(
         usize,
         layout.width,
@@ -284,11 +284,11 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
             .height = layout.height,
         }, false);
         if (output.options.pngquant) |q| {
-            bytes = try core.quantizePng(io, gpa, output.directory, bytes, q);
+            bytes = try core.quantizePng(io, gpa, directory, bytes, q);
             try core.premultiplyPalette(bytes);
         }
         if (useOxipng) {
-            if (try core.optimizePng(io, gpa, output.directory, bytes)) |optimized| {
+            if (try core.optimizePng(io, gpa, directory, bytes, .standard)) |optimized| {
                 std.log.info("oxipng page {}: {} -> {} bytes, saved {} bytes", .{
                     index, bytes.len, optimized.len, bytes.len -| optimized.len,
                 });
@@ -320,11 +320,11 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     }
 
     // 页路径校验通过后再重建独占目录，移除旧页面。
-    try cwd.deleteTree(io, output.directory);
-    try cwd.createDirPath(io, output.directory);
+    try cwd.deleteTree(io, directory);
+    try cwd.createDirPath(io, directory);
     for (pages, imagePaths[0..pages.len]) |bytes, resource| {
         const name = std.fs.path.basename(resource);
-        const path = try std.fs.path.join(gpa, &.{ output.directory, name });
+        const path = try std.fs.path.join(gpa, &.{ directory, name });
         try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
         std.log.info("atlas image {s}: {} bytes", .{ resource, bytes.len });
     }

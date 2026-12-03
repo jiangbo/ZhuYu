@@ -32,18 +32,20 @@ public class Apk {
             table.setCurrentPackage(pkg);
             apk.initializeAndroidFramework(manifest);
 
-            // 预先登记资源名称，再编码引用这些名称的 XML。
-            pkg.getOrCreate("", "color", "ic_launcher_background");
-            XmlCoder.getInstance().VALUES_XML.encode(
-                new File(root, "res/values/colors.xml"), pkg);
-            pkg.getOrCreate("-xxxhdpi", "mipmap", "ic_launcher_foreground")
-                .setValueAsString("res/mipmap-xxxhdpi/ic_launcher_foreground.png");
-            pkg.getOrCreate("-anydpi-v26", "mipmap", "ic_launcher")
-                .setValueAsString("res/mipmap-anydpi-v26/ic_launcher.xml");
-            addFile(apk, new File(root,
-                "res/mipmap-xxxhdpi/ic_launcher_foreground.png"),
-                "res/mipmap-xxxhdpi/ic_launcher_foreground.png", true);
-            addXml(apk, pkg, root, "res/mipmap-anydpi-v26/ic_launcher.xml");
+            File colors = new File(root, "res/values/colors.xml");
+            if (colors.isFile()) {
+                // 预先登记资源名称，再编码引用这些名称的 XML。
+                pkg.getOrCreate("", "color", "ic_launcher_background");
+                XmlCoder.getInstance().VALUES_XML.encode(colors, pkg);
+                pkg.getOrCreate("-xxxhdpi", "mipmap", "ic_launcher_foreground")
+                    .setValueAsString("res/mipmap-xxxhdpi/ic_launcher_foreground.png");
+                pkg.getOrCreate("-anydpi-v26", "mipmap", "ic_launcher")
+                    .setValueAsString("res/mipmap-anydpi-v26/ic_launcher.xml");
+                addFile(apk, new File(root,
+                    "res/mipmap-xxxhdpi/ic_launcher_foreground.png"),
+                    "res/mipmap-xxxhdpi/ic_launcher_foreground.png", true);
+                addXml(apk, pkg, root, "res/mipmap-anydpi-v26/ic_launcher.xml");
+            }
             addXml(apk, pkg, root, "AndroidManifest.xml");
             table.refreshFull();
 

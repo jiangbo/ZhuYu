@@ -302,14 +302,18 @@ pub fn optimizePng(
     gpa: std.mem.Allocator,
     directory: []const u8,
     bytes: []const u8,
+    options: struct { keepColorType: bool = false },
 ) !?[]u8 {
     const cwd = std.Io.Dir.cwd();
     const path = try std.fs.path.join(gpa, &.{ directory, ".oxipng-input.png" });
     try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
     defer cwd.deleteFile(io, path) catch {};
-    const result = std.process.run(gpa, io, .{
-        .argv = &.{ "oxipng", "-o", "4", "--strip", "safe", "--stdout", path },
-    }) catch |err| switch (err) {
+    const args: []const []const u8 = if (options.keepColorType)
+        &.{ "oxipng", "-o", "max", "--nc", "--strip", "safe", "--stdout", path }
+    else
+        &.{ "oxipng", "-o", "max", "--strip", "safe", "--stdout", path };
+    const run = std.process.run(gpa, io, .{ .argv = args });
+    const result = run catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };

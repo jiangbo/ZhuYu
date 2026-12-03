@@ -19,7 +19,8 @@ pub const Item = struct {
 pub const Options = struct { items: []const Item, name: []const u8 = "copy" };
 
 // PNG 按配置量化和预乘，PNG 和 ICO 尝试 oxipng 优化，其他文件原样拷贝。
-pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
+pub fn addStep(b: *Build, dep: *Dependency, options: Options) !void {
+    const io = b.graph.io;
     const copy = b.addUpdateSourceFiles();
     var tool: ?*Build.Step.Compile = null;
     for (options.items) |item| {
@@ -28,26 +29,27 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
                 item.src, item.dst, @errorName(err),
             });
         };
-        var dir = b.root.openDir(
-            b.graph.io,
-            item.src,
-            .{ .iterate = true },
-        ) catch |err| switch (err) {
+        const source = b.root.openDir(io, item.src, .{ .iterate = true });
+        var dir = source catch |err| switch (err) {
             error.NotDir => {
                 std.debug.assert(item.include.len == 0 and item.exclude.len == 0);
                 addFile(b, dep, copy, &tool, item);
                 continue;
             },
-            else => std.debug.panic("copy failed to open {s}: {}", .{ item.src, err }),
+            else => {
+                std.log.err("copy open {s}: {}", .{ item.src, err });
+                return err;
+            },
         };
-        defer dir.close(b.graph.io);
+        defer dir.close(io);
 
         const rules = core.PathRules.init(item.include, item.exclude);
         var walker = rules.walk(dir, b.allocator) catch @panic("out of memory");
-        defer walker.deinit(b.graph.io);
-        while (walker.next(b.graph.io) catch |err|
-            std.debug.panic("copy failed to walk {s}: {}", .{ item.src, err })) |entry|
-        {
+        defer walker.deinit(io);
+        while (walker.next(io) catch |err| {
+            std.log.err("copy walk {s}: {}", .{ item.src, err });
+            return err;
+        }) |entry| {
             const srcPath = b.pathJoin(&.{ item.src, entry.path });
             const dstPath = b.pathJoin(&.{ item.dst, entry.path });
             const isPng = std.ascii.endsWithIgnoreCase(entry.path, ".png");
@@ -159,7 +161,7 @@ pub fn main(init: std.process.Init) !void {
                 .pixels = decoded.data,
             }, false);
         }
-        if (try core.optimizePng(io, gpa, directory, bytes)) |optimized| {
+        if (try core.optimizePng(io, gpa, directory, bytes, .{})) |optimized| {
             std.log.info("oxipng {s}: {} -> {} bytes, saved {} bytes", .{
                 args[2], bytes.len, optimized.len, bytes.len -| optimized.len,
             });
@@ -207,7 +209,10 @@ fn packIco(io: std.Io, gpa: Allocator, dir: []const u8, src: []const u8) ![]u8 {
             }, false);
         }
         if (useOxipng) {
-            if (try core.optimizePng(io, gpa, dir, bytes)) |optimized| {
+            const png = try core.optimizePng(io, gpa, dir, bytes, .{
+                .keepColorType = true,
+            });
+            if (png) |optimized| {
                 std.log.info("oxipng ICO layer {}: {} -> {} bytes", .{
                     i, bytes.len, optimized.len,
                 });

@@ -13,7 +13,7 @@ pub fn installEmsdk(b: *std.Build, dep: *std.Build.Dependency) void {
 pub const WebOptions = struct {
     name: []const u8,
     root_module: *std.Build.Module,
-    shell: ?std.Build.LazyPath = null, // 未提供时使用 Emscripten 默认页面。
+    shell: ?std.Build.LazyPath = null, // 模板文件名用作入口名，默认为 index.html。
     assets: ?std.Build.LazyPath = null, // 安装到 Web 输出目录的 assets/。
     extra_args: []const []const u8 = &.{}, // 额外传给 Emscripten 的链接参数。
     hash: bool = true, // 为 JS、Wasm 和资源 URL 添加内容哈希。
@@ -66,42 +66,58 @@ pub fn buildWeb(
         });
         install.step.dependOn(&assets.step);
     }
-    if (!options.hash) return &install.step;
+    // 链接器按应用名生成 HTML，入口由宿主工具按模板文件名安装。
+    const linkedHtmlName = b.fmt("{s}.html", .{options.name});
+    const linkedHtml = install.options.source_dir.path(b, linkedHtmlName);
+    install.options.exclude_extensions = &.{".html"};
 
+    const config = b.addOptions();
+    config.addOption([]const u8, "name", options.name);
+    config.addOption(bool, "hash", options.hash);
     const tool = b.addExecutable(.{
-        .name = "zhuyu-web-hash",
+        .name = "zhuyu-web-output",
         .root_module = b.createModule(.{
             .root_source_file = dep.path("sdk/web.zig"),
             .target = b.graph.host,
             .optimize = .safe,
         }),
     });
+    tool.root_module.addOptions("options", config);
     const run = b.addRunArtifact(tool);
     run.setCwd(.{ .relative = .{ .base = .install_prefix } });
-    run.addArg("web");
-    run.addArg(options.name);
-    if (options.assets) |dir| run.addDirectoryArg(dir);
+    run.addFileArg(linkedHtml);
+    if (options.shell) |shell| run.addFileArg(shell) else run.addArg("");
+    if (options.hash) {
+        if (options.assets) |dir| run.addDirectoryArg(dir);
+    }
     run.has_side_effects = true;
     run.step.dependOn(&install.step);
     return &run.step;
 }
 
-// 给 JS 和 Wasm 文件名加哈希，并将资源哈希写入入口 HTML。
+// 安装入口 HTML，按需为 JS、Wasm 和资源 URL 写入哈希。
 pub fn main(init: std.process.Init) !void {
+    const config = @import("options");
     const io = init.io;
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
-    if (args.len < 3 or args.len > 4) return error.InvalidArguments;
+    std.debug.assert(args.len == 3 or (config.hash and args.len == 4));
 
-    const webDir = args[1];
-    const name = args[2];
+    const name = config.name;
+    const linkedHtml = args[1];
+    const shell = args[2];
+    const htmlName = if (shell.len == 0) "index.html" else std.fs.path.basename(shell);
 
-    var dir = try std.Io.Dir.cwd().openDir(io, webDir, .{ .iterate = true });
+    const cwd = std.Io.Dir.cwd();
+    var dir = try cwd.openDir(io, "web", .{ .iterate = true });
     defer dir.close(io);
+    if (!config.hash) {
+        try cwd.copyFile(linkedHtml, dir, htmlName, io, .{});
+        return;
+    }
 
     const wasmName = try std.fmt.allocPrint(gpa, "{s}.wasm", .{name});
     const jsName = try std.fmt.allocPrint(gpa, "{s}.js", .{name});
-    const htmlName = try std.fmt.allocPrint(gpa, "{s}.html", .{name});
 
     const wasmHash = try hashFile(io, dir, wasmName);
     const jsHash = try hashFile(io, dir, jsName);
@@ -114,7 +130,7 @@ pub fn main(init: std.process.Init) !void {
         jsHash,
     });
 
-    const html = try dir.readFileAlloc(io, htmlName, gpa, .unlimited);
+    const html = try cwd.readFileAlloc(io, linkedHtml, gpa, .unlimited);
     const script = findScript(html, jsName) orelse return error.ScriptTagNotFound;
     const hashes = if (args.len == 4) try assetHashes(io, gpa, args[3]) else "[]";
     const hook = try std.fmt.allocPrint(
