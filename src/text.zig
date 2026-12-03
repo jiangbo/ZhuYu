@@ -253,6 +253,7 @@ pub const static = if (options.font == .static) struct {
     pub const maxPages = 8;
     var images: [maxPages]Image = undefined;
     var invalidGlyph: Entry = undefined;
+    var ascii: [128]graphics.Glyph = undefined;
 
     // 加载图集，并在初始化时缓存默认显示字号的缩放比例。
     // 预加载时，同一字体的所有页必须共用一个纹理视图。
@@ -277,6 +278,7 @@ pub const static = if (options.font == .static) struct {
             std.debug.assert(images[i].view.id == images[0].view.id);
         }
         invalidGlyph = searchGlyph('?').?;
+        for (&ascii, 0..) |*glyph, i| glyph.* = buildGlyph(@intCast(i));
         fontScale = (option.size orelse zon.size) / zon.size;
         var count: usize = 0; // 静态字库的字形数量和容量相同。
         for (zon.pages) |page| count += page.chars.len;
@@ -299,8 +301,13 @@ pub const static = if (options.font == .static) struct {
         assets.gpu.putView(images[0].view, pipeline);
     }
 
-    // 页范围筛选后在字符数组中二分查找，缺字使用预生成的问号。
+    // ASCII 直接查表，其余码位按页二分查找，缺字使用预生成的问号。
     fn findGlyph(code: u32) graphics.Glyph {
+        if (code < ascii.len) return ascii[code];
+        return buildGlyph(code);
+    }
+
+    fn buildGlyph(code: u32) graphics.Glyph {
         const entry = searchGlyph(code) orelse invalidGlyph;
         const char = entry.char;
         return .{
