@@ -358,16 +358,18 @@ fn decodeZlib(data: []const u8, request: Request) ![]const u8 {
     return out;
 }
 
-// 优先打开当前目录的 assets，失败时使用可执行文件旁的目录。
+// macOS 应用包读取 Resources/assets，普通程序读取可执行文件旁的 assets。
 fn openAssetDir() !std.Io.Dir {
-    const curDir = std.Io.Dir.cwd().openDir(io, "assets", .{});
-    if (curDir) |dir| return dir else |_| {}
-
     var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const len = try std.process.executableDirPath(io, &path);
-    const exeDir = try std.Io.Dir.openDirAbsolute(io, path[0..len], .{});
+    const exePath = path[0..len];
+    const macos = builtin.os.tag == .macos;
+    const bundled = macos and std.mem.endsWith(u8, exePath, "/Contents/MacOS");
+    const assets = if (bundled) "../Resources/assets" else "assets";
+
+    const exeDir = try std.Io.Dir.openDirAbsolute(io, exePath, .{});
     defer exeDir.close(io);
-    return exeDir.openDir(io, "assets", .{});
+    return exeDir.openDir(io, assets, .{});
 }
 
 fn readRequest(request: Request) ![]const u8 {
