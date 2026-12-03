@@ -288,7 +288,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
             try core.premultiplyPalette(bytes);
         }
         if (useOxipng) {
-            if (try core.optimizePng(io, gpa, directory, bytes, .standard)) |optimized| {
+            if (try core.optimizePng(io, gpa, directory, bytes, .{})) |optimized| {
                 std.log.info("oxipng page {}: {} -> {} bytes, saved {} bytes", .{
                     index, bytes.len, optimized.len, bytes.len -| optimized.len,
                 });
