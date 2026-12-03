@@ -1,10 +1,10 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const sk = @import("sokol");
 
 const window = @import("window.zig");
 const camera = @import("camera.zig");
 const math = @import("internal/math.zig");
+const platform = @import("internal/platform.zig");
 const batch = @import("batch.zig");
 const text = @import("text.zig");
 const graphics = @import("graphics.zig");
@@ -12,8 +12,7 @@ const graphics = @import("graphics.zig");
 const Color = graphics.Color;
 const Vector = math.Vector;
 
-const hasTouch = builtin.abi.isAndroid() or
-    builtin.os.tag == .ios or builtin.os.tag == .emscripten;
+const hasTouch = platform.isMobile or platform.isWeb;
 // 桌面仅保留鼠标槽位，其他平台的鼠标槽位紧跟真实触点。
 const mouseIndex = if (hasTouch) (sk.app.Event{}).touches.len else 0;
 

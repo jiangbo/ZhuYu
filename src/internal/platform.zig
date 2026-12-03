@@ -15,6 +15,9 @@ const print = core.format;
 
 var io: Io = undefined;
 
+pub const isMobile = builtin.os.tag == .ios or builtin.abi.isAndroid();
+pub const isWeb = builtin.os.tag == .emscripten;
+
 pub const backend = switch (builtin.os.tag) {
     .windows => @import("windows.zig"),
     .macos, .ios => @import("apple.zig"),
@@ -29,7 +32,7 @@ pub const backend = switch (builtin.os.tag) {
 /// 读取原生资源文件；Android 使用 APK 资源，其他平台使用传入目录。
 /// 返回的缓冲区由调用者释放，Web 不支持同步文件读取。
 pub fn readFile(gpa: std.mem.Allocator, dir: ?Io.Dir, path: [:0]const u8) ![]u8 {
-    if (builtin.os.tag == .emscripten) @panic("web has no file system");
+    if (isWeb) @panic("web has no file system");
     if (builtin.abi.isAndroid()) return android.readAsset(path, gpa);
     const file = try dir.?.openFile(io, path, .{});
     defer file.close(io);
@@ -62,7 +65,7 @@ pub const storage = struct {
 
     /// 检查用户数据文件是否存在，路径相对于存储目录。
     pub fn exists(path: []const u8) bool {
-        if (builtin.os.tag == .emscripten) return web.storage.exists(path);
+        if (isWeb) return web.storage.exists(path);
         const dir = openOrCreateDir(false) catch return false;
         defer dir.close(io);
         dir.access(io, path, .{}) catch return false;
@@ -71,8 +74,7 @@ pub const storage = struct {
 
     /// 读取完整用户数据，缓冲不足时返回 BufferTooSmall。
     pub fn readBuffer(path: []const u8, buffer: []u8) ![]u8 {
-        if (builtin.os.tag == .emscripten)
-            return web.storage.readBuffer(path, buffer);
+        if (isWeb) return web.storage.readBuffer(path, buffer);
         const dir = try openOrCreateDir(false);
         defer dir.close(io);
         const file = try dir.openFile(io, path, .{});
@@ -84,7 +86,7 @@ pub const storage = struct {
 
     /// 读取完整用户数据，由调用者释放返回的内存。
     pub fn readAll(gpa_: Allocator, path: []const u8) ![]u8 {
-        if (builtin.os.tag == .emscripten) return web.storage.readAll(gpa_, path);
+        if (isWeb) return web.storage.readAll(gpa_, path);
         const dir = try openOrCreateDir(false);
         defer dir.close(io);
         return dir.readFileAlloc(io, path, gpa_, .unlimited);
@@ -92,8 +94,7 @@ pub const storage = struct {
 
     /// 原子替换用户数据，首次写入时创建存储目录和文件所在的子目录。
     pub fn writeAll(path: []const u8, content: []const u8) !void {
-        if (builtin.os.tag == .emscripten)
-            return web.storage.writeAll(path, content);
+        if (isWeb) return web.storage.writeAll(path, content);
         const dir = try openOrCreateDir(true);
         defer dir.close(io);
         var atomicFile = try dir.createFileAtomic(io, path, .{
@@ -336,8 +337,8 @@ pub fn run(desc: sk.app.Desc, disableIME: bool) void {
 
 // 浏览器查询主要指针类型，移动平台默认推测没有实体键盘。
 pub fn mayNotHaveKeyboard() bool {
-    if (builtin.os.tag == .emscripten) return web.zhu_coarse_pointer() != 0;
-    return builtin.abi.isAndroid() or builtin.os.tag == .ios;
+    if (isWeb) return web.zhu_coarse_pointer() != 0;
+    return isMobile;
 }
 
 // Linux、Android 和 Apple 共用 POSIX 的本地时间接口。

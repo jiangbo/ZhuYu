@@ -76,9 +76,8 @@ var mapping: ?std.Io.File.MemoryMap = null;
 
 // 仅主线程访问的等待队列。
 var queue: std.ArrayList(Request) = .empty;
-const isWeb = builtin.os.tag == .emscripten;
 // 原生端 2 个槽位控内存；Web 端 4 路下载，交付时再解码。
-var slots: [if (isWeb) 4 else 2]Slot = @splat(.{});
+var slots: [if (platform.isWeb) 4 else 2]Slot = @splat(.{});
 var pack: ?Pack = null;
 var packBytes: ?[]const u8 = null;
 var zlibBuffer: []u8 = &.{};
@@ -181,7 +180,7 @@ pub fn tryLoad(path: []const u8, index: u64, handler: Handler, option: Option) v
     std.log.info("loading {s}", .{path});
     // 首次请求时启动加载器；Web 通过 JS 发起请求，不创建线程。
     if (!started) {
-        if (!isWeb) Native.start();
+        if (!platform.isWeb) Native.start();
         started = true;
     }
     queue.append(gpa, .{
@@ -214,7 +213,7 @@ pub fn update() void {
         .done => {
             const request = slot.request;
             const path = request.path;
-            if (isWeb and request.option.kind != .bytes) {
+            if (platform.isWeb and request.option.kind != .bytes) {
                 // 下载失败直接交付，只有调用 decode 才占用本帧配额。
                 if (slot.result) |raw| {
                     if (decoded) continue;
@@ -247,7 +246,7 @@ pub fn update() void {
             }
             slot.state.store(.load, .release);
             needWake = true;
-            if (!isWeb) continue;
+            if (!platform.isWeb) continue;
             if (request.data) |data| {
                 slot.result = .{ .bytes = data };
                 slot.state.store(.done, .release);
@@ -255,7 +254,7 @@ pub fn update() void {
         },
         else => {},
     };
-    if (!isWeb and needWake) Native.wake.set(io);
+    if (!platform.isWeb and needWake) Native.wake.set(io);
 }
 
 fn popReadyRequest() ?Request {
@@ -273,7 +272,7 @@ fn popReadyRequest() ?Request {
 // 先等待读取线程退出，再释放仍在途的路径和缓冲区。
 fn shutdown() void {
     if (!started) return;
-    if (isWeb) web.zhu_fetch_stop() else Native.stop();
+    if (platform.isWeb) web.zhu_fetch_stop() else Native.stop();
     for (queue.items) |request| gpa.free(request.path);
     queue.deinit(gpa);
     queue = .empty;
@@ -425,7 +424,7 @@ fn webDone(lane: c_int, status: c_int) callconv(.c) void {
 }
 
 comptime {
-    if (isWeb) {
+    if (platform.isWeb) {
         @export(&webAlloc, .{ .name = "zhu_fetch_alloc" });
         @export(&webDone, .{ .name = "zhu_fetch_done" });
     }

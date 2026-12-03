@@ -85,6 +85,9 @@ pub const Shape = math.Shape;
 pub const random = core.random;
 pub const dateTimeBufferSize = platform.dateTimeBufferSize;
 
+pub const isMobile = platform.isMobile;
+pub const isWeb = platform.isWeb;
+
 // buildAndroid 使用的安卓入口、日志和 panic 配置。
 pub const android = struct {
     pub const main = @import("internal/android.zig").zhuyu_main;
