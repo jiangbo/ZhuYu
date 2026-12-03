@@ -231,7 +231,10 @@ pub const CursorDesc = packed struct(u64) {
         std.debug.assert(@sizeOf(@This()) == @sizeOf(u64));
     }
 };
+const isMobile = builtin.os.tag == .ios or builtin.abi.isAndroid();
+
 pub fn loadCursor(path: []const u8, desc: CursorDesc) void {
+    if (isMobile) return;
     assets.loadIcon(path, @bitCast(desc), mouseCallback);
 }
 
@@ -247,6 +250,7 @@ fn mouseCallback(handle: u64, icon: assets.Icon) void {
 }
 
 pub fn useCursor(path: []const u8, desc: CursorDesc) void {
+    if (isMobile) return;
     assets.loadIcon(path, @bitCast(desc), struct {
         fn callback(handle: u64, icon: assets.Icon) void {
             mouseCallback(handle, icon);
@@ -257,6 +261,7 @@ pub fn useCursor(path: []const u8, desc: CursorDesc) void {
 }
 
 pub fn useWindowIcon(path: []const u8) void {
+    if (isMobile) return;
     assets.loadIcon(path, 0, struct {
         fn callback(_: u64, icon: assets.Icon) void {
             var desc: sk.app.IconDesc = .{};
