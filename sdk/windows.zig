@@ -1,10 +1,12 @@
 const std = @import("std");
+const Build = std.Build;
+const Compile = Build.Step.Compile;
 
 // 使用 zon 中的微软 SDK，为 MSVC 构建配置头文件和真实运行库。
 pub fn add(
     b: *std.Build,
     zhu: *std.Build.Module,
-    sokol: *std.Build.Step.Compile,
+    sokol: *Compile,
 ) !std.Build.LazyPath {
     const arch = switch (zhu.resolved_target.?.result.cpu.arch) {
         .x86 => "x86",
@@ -40,4 +42,27 @@ pub fn add(
     const file = files.add("windows-libc.txt", text);
     sokol.setLibCFile(file);
     return file;
+}
+
+// 由链接步骤将应用图标写入 exe。
+pub fn addIcon(b: *Build, module: *Build.Module, icon: Build.LazyPath) void {
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(icon, "icon.ico");
+    const rc = files.add("icon.rc", "1 ICON \"icon.ico\"\n");
+    const dir = files.getDirectory();
+    module.addWin32ResourceFile(.{ .file = rc, .include_paths = &.{dir} });
+}
+
+// 组装可以直接运行的程序和资源目录。
+pub fn addPackage(b: *Build, exe: *Compile, assets: Build.LazyPath) *Build.Step {
+    std.debug.assert(exe.rootModuleTarget().os.tag == .windows);
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(exe.getEmittedBin(), b.fmt("{s}.exe", .{exe.name}));
+    _ = files.addCopyDirectory(assets, "assets", .{});
+    const install = b.addInstallDirectory(.{
+        .source_dir = files.getDirectory(),
+        .install_dir = .prefix,
+        .install_subdir = b.fmt("pkg/windows/{s}", .{exe.name}),
+    });
+    return &install.step;
 }
