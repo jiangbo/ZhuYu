@@ -1,9 +1,8 @@
 const std = @import("std");
 const core = @import("core.zig");
+const Build = std.Build;
 
-// 资源打包和桌面程序追加共用的构建参数。
 pub const Options = struct {
-    exe: ?*std.Build.Step.Compile = null,
     assets: []const u8 = "assets", // 相对于游戏项目的资源目录。
     include: []const []const u8 = &.{}, // 相对于 assets，为空时包含全部。
     exclude: []const []const u8 = &.{}, // 相对于 assets；文件精确匹配，目录以 / 结尾。
@@ -12,12 +11,8 @@ pub const Options = struct {
     zlib: bool = false,
 };
 
-// 注册 pack 命令；传入程序时返回程序路径，否则返回 null。
-pub fn addStep(
-    b: *std.Build,
-    dep: *std.Build.Dependency,
-    options: Options,
-) ?std.Build.LazyPath {
+// 注册 pack 命令，并返回可供其他构建步骤使用的资源包。
+pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) Build.LazyPath {
     std.debug.assert(!std.fs.path.isAbsolute(options.output));
     const dest = b.pathResolve(&.{ options.assets, options.output });
     const name = std.fs.path.basename(dest);
@@ -56,37 +51,7 @@ pub fn addStep(
     pack.addArg(if (options.zlib) "true" else "false");
 
     b.step("pack", "Pack assets").dependOn(&update.step);
-
-    const exe = options.exe orelse return null;
-
-    // 依赖的布尔参数保存为字符串，未传入时保持关闭。
-    const opt = dep.builder.user_input_options.get("append") orelse
-        return exe.getEmittedBin();
-    if (!std.mem.eql(u8, opt.scalar, "true")) return exe.getEmittedBin();
-
-    // pack 不限制目标平台，append 面向三个桌面系统。
-    const target = exe.rootModuleTarget();
-    if (target.os.tag != .windows and target.os.tag != .macos and
-        (target.os.tag != .linux or target.abi.isAndroid()))
-        return exe.getEmittedBin();
-
-    if (options.zlib) @panic("append requires an uncompressed asset pack");
-    const appendTool = b.addExecutable(.{
-        .name = "zhuyu-append",
-        .root_module = b.createModule(.{
-            .root_source_file = dep.path("tools/append.zig"),
-            .target = b.graph.host,
-            .optimize = .safe,
-        }),
-    });
-    const append = b.addRunArtifact(appendTool);
-    // 文件参数自动建立依赖：先编译程序、生成 pack，再执行追加。
-    append.addArtifactArg(exe);
-    append.addFileArg(output);
-    const exeName = b.fmt("{s}-packed{s}", .{
-        exe.name, target.exeFileExt(),
-    });
-    return append.addOutputFileArg(exeName);
+    return output;
 }
 
 fn relativeAssetPath(b: *std.Build, assets: []const u8, path: []const u8) []const u8 {

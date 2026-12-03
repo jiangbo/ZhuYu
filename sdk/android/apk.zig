@@ -37,7 +37,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
     const apk = try signApk(b, .{
         .name = options.lib.name,
         .signer = sdk.path("apksigner.jar"),
-        .source = dep.path("tools/Sign.java"),
+        .source = dep.path("sdk/android/Sign.java"),
         .apk = unsigned,
     });
     const install = b.addInstallFile(apk, b.fmt("{s}.apk", .{options.lib.name}));
@@ -105,7 +105,7 @@ fn packApk(
         "java", "-Dfile.encoding=UTF-8", "--class-path",
     });
     pack.addFileArg(sdk.path("ARSCLib.jar"));
-    pack.addFileArg(dep.path("tools/Apk.java"));
+    pack.addFileArg(dep.path("sdk/android/Apk.java"));
     pack.addDirectoryArg(resources.getDirectory());
     pack.addArtifactArg(options.lib);
     pack.addArg(abi);
