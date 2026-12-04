@@ -4,20 +4,22 @@ pub const sokol = @import("sokol");
 pub const imgui = sokol.imgui;
 pub const time = sokol.time;
 
-pub const window = windowMod;
-pub const touch = @import("touch.zig");
-pub const graphics = @import("graphics.zig");
-pub const batch = @import("batch.zig");
+pub const batch = batchMod;
 pub const camera = @import("camera.zig");
-pub const text = @import("text.zig");
 pub const codec = @import("internal/codec.zig");
+pub const graphics = @import("graphics.zig");
 pub const storage = platform.storage;
+pub const text = @import("text.zig");
+pub const touch = @import("touch.zig");
+pub const window = windowMod;
+
 const assetsMod = @import("assets.zig");
 const audioMod = @import("audio.zig");
-const windowMod = @import("window.zig");
+const batchMod = @import("batch.zig");
 const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
+const windowMod = @import("window.zig");
 
 pub const assets = struct {
     pub const Pack = assetsMod.Pack;
@@ -176,20 +178,21 @@ pub fn setup(info: std.process.Init, option: SetupOption) void {
 
 test "compile zhu modules" {
     std.testing.refAllDecls(@This());
-    std.testing.refAllDecls(windowMod);
+
+    std.testing.refAllDecls(camera);
+    std.testing.refAllDecls(extend.bag);
+    std.testing.refAllDecls(extend.debug);
+    std.testing.refAllDecls(extend.midi);
+    std.testing.refAllDecls(extend.spatial);
+    std.testing.refAllDecls(extend.tiled);
+    std.testing.refAllDecls(extend.widget);
+    std.testing.refAllDecls(graphics);
+    std.testing.refAllDecls(storage);
+    std.testing.refAllDecls(text);
     std.testing.refAllDecls(touch);
     std.testing.refAllDecls(assetsMod);
     std.testing.refAllDecls(audioMod);
-    std.testing.refAllDecls(graphics);
-    std.testing.refAllDecls(batch);
-    std.testing.refAllDecls(camera);
+    std.testing.refAllDecls(batchMod);
     std.testing.refAllDecls(math);
-    std.testing.refAllDecls(text);
-    std.testing.refAllDecls(extend.debug);
-    std.testing.refAllDecls(extend.midi);
-    std.testing.refAllDecls(extend.widget);
-    std.testing.refAllDecls(extend.bag);
-    std.testing.refAllDecls(storage);
-    std.testing.refAllDecls(extend.spatial);
-    std.testing.refAllDecls(extend.tiled);
+    std.testing.refAllDecls(windowMod);
 }

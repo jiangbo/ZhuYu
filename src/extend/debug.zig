@@ -220,12 +220,12 @@ pub fn draw(option: Option) void {
     const rows: f32 = @floatFromInt(statsRows + option.extra.len);
     const size = Vector2.xy(cache.width, rows * cache.lineHeight + padding.y * 2);
     const stats = assets.frameStats();
-    const commandCount = batch.commands.items.len;
+    const commandStats = batch.commandStats();
     batch.drawRect(.init(option.position, size), .{ .color = .rgba(18, 23, 28, 140) });
 
     if (refresh) {
         const first = batch.vertexCount();
-        drawStats(stats, commandCount);
+        drawStats(stats, commandStats);
         const count = batch.vertexCount() - first;
         cache.count = 0;
         if (count != 0 and count <= cache.vertices.len) {
@@ -262,7 +262,7 @@ fn statY(stat: Stat) f32 {
     return @as(f32, @floatFromInt(@backingInt(stat))) * cache.lineHeight;
 }
 
-fn drawStats(stats: assets.FrameStats, commandCount: usize) void {
+fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
     const gfxStats = sk.gfx.queryStats();
     const frameStats = gfxStats.prev_frame;
     const textureCount = gfxStats.total.images.alive;
@@ -292,8 +292,8 @@ fn drawStats(stats: assets.FrameStats, commandCount: usize) void {
         "批次", "{}", .{frameStats.num_draw},
         "顶点", "{} KB", .{vertexBytes / 1024});
     drawStat(.commands, "命令",
-        "使用", "{}/{}", .{commandCount, batch.commands.capacity},
-        "最高", "{}", .{batch.commandPeak});
+        "使用", "{}/{}", .{ commandStats.used, commandStats.capacity },
+        "最高", "{}", .{commandStats.peak});
     drawStat(.memory, "内存",
         "使用", "{} KB", .{assetStats.memoryUsed / 1024},
         "最高", "{} KB", .{assetStats.memoryPeak / 1024});

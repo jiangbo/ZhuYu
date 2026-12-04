@@ -42,9 +42,9 @@ pub const Command = union(enum) {
 };
 
 pub const CustomFn = *const fn (?*anyopaque) void;
-pub const CustomCommand = struct { ctx: ?*anyopaque, func: CustomFn };
-pub const TargetCommand = struct { color: Color, pass: RenderPass };
-pub const DrawCommand = struct {
+const CustomCommand = struct { ctx: ?*anyopaque, func: CustomFn };
+const TargetCommand = struct { color: Color, pass: RenderPass };
+const DrawCommand = struct {
     start: u32 = 0, // 起始顶点索引
     end: ?u32 = null, // 结束顶点索引，null 表示未结束。
     view: graphics.View = .{}, // 纹理视图
@@ -55,14 +55,14 @@ pub const DrawCommand = struct {
 };
 
 pub var whiteImage: graphics.Image = undefined;
-pub var circleImage: graphics.Image = undefined;
+var circleImage: graphics.Image = undefined;
 // 图片绘制是否默认对齐顶点到目标像素。
 pub var snap: bool = false;
 
 // 命令借用调用方提供的固定缓冲区。
-pub var commands: std.ArrayList(Command) = .empty;
+var commands: std.ArrayList(Command) = .empty;
 // 初始化以来，完整帧的命令数峰值。
-pub var commandPeak: usize = 0;
+var commandPeak: usize = 0;
 
 // 满时提供更大的列表，保留原有命令及顺序。缓冲区仍由调用方管理。
 pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
@@ -71,6 +71,17 @@ var sourceCamera: ?camera.Camera = null;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
+
+pub const Stats = struct { used: usize, capacity: usize, peak: usize };
+
+/// 返回当前命令用量、缓冲区容量和已完成帧的命令数峰值。
+pub fn commandStats() Stats {
+    return .{
+        .used = commands.items.len,
+        .capacity = commands.capacity,
+        .peak = commandPeak,
+    };
+}
 
 // 命令缓冲区由调用方持有，使用期间必须保持有效。
 // image 用于圆形等基础图形；不绘制基础图形时可传 null。
@@ -171,7 +182,7 @@ pub fn addCustomCommand(ctx: ?*anyopaque, func: CustomFn) void {
 }
 
 // 存在未结束的绘制命令时结束它，下一次绘制会创建新命令。
-pub fn endDrawCommand() void {
+fn endDrawCommand() void {
     if (ImageGroup.safety) ImageGroup.currentId +%= 1;
     if (currentDraw()) |draw| draw.end = vertexCount();
 }
