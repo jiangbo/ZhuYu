@@ -91,7 +91,7 @@ pub fn loadImage(path: Path, size: Vector2, option: ImageOption) Image {
         .size = size,
         .filter = option.filter,
     };
-    gpu.putView(imageView, null);
+    gpu.addView(imageView);
     fetch.load(path, imageView.id, loadImageHandler, .{ .kind = .image });
     return entry.value_ptr.*;
 }
@@ -263,13 +263,13 @@ pub const gpu = struct {
     // 创建并登记采样视图，退出时统一销毁。
     pub fn makeView(desc: sk.gfx.ViewDesc) graphics.View {
         const view = sk.gfx.makeView(desc);
-        putView(view, null);
+        addView(view);
         return view;
     }
 
-    // 登记或更新视图流水线；流水线为空时使用默认图片流水线。
-    pub fn putView(source: graphics.View, pipeline: ?graphics.Pipeline) void {
-        views.put(gpa, source, pipeline) catch oom();
+    // 新视图使用默认图片流水线。
+    fn addView(view: graphics.View) void {
+        views.putNoClobber(gpa, view, null) catch oom();
     }
 
     pub fn setViewPipeline(view: graphics.View, pipeline: ?graphics.Pipeline) void {
@@ -341,7 +341,7 @@ pub const atlas = struct {
                 .num_slices = @intCast(source.imagePaths.len + option.pages),
             }) },
         });
-        gpu.putView(atlasView, null);
+        gpu.addView(atlasView);
         entry.value_ptr.* = @intCast(source.imagePaths.len);
 
         const len: u32 = @intCast(source.imagePaths.len + source.images.len);

@@ -164,7 +164,7 @@ pub fn handleEvent(ev: *const Event) void {
 }
 
 // 按实际窗口像素和默认逻辑尺寸计算画面区域及输入、字体共用的缩放比例。
-pub fn computeViewRect() void {
+fn computeViewRect() void {
     size = .xy(sk.app.widthf(), sk.app.heightf());
     const logicSize = camera.size;
     const ratio = size.div(logicSize);
@@ -290,7 +290,7 @@ pub fn inputChanged() bool {
 }
 
 // 帧末清除本帧变化，并更新下一帧的虚拟按键。
-pub fn endInput() void {
+fn endInput() void {
     key.pressedState = .empty;
     key.releasedState = .empty;
     mouse.scrollY = 0;
@@ -308,6 +308,11 @@ pub fn endInput() void {
     key.virtualState = key.virtualNext;
     key.virtualNext = .empty;
 }
+
+pub const testing = if (builtin.is_test) struct {
+    pub const setKey = key.set;
+    pub const finishInput = endInput;
+} else struct {};
 
 pub fn resetInput() void {
     touch.windowFn.resetInput();
@@ -357,7 +362,7 @@ pub const key = struct {
     var virtualNext: KeyBits = .empty;
 
     // 直接写入统一按键状态，并记录本帧输入变化。
-    pub fn set(keyCode: Code, down: bool) void {
+    fn set(keyCode: Code, down: bool) void {
         const code: usize = @intCast(@backingInt(keyCode));
         // 忽略重复按下和没有对应按住状态的释放。
         if (state.isSet(code) == down) return;

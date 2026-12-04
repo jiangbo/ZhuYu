@@ -307,7 +307,7 @@ pub const static = if (options.font == .static) struct {
         const desc = shader.msdfShaderDesc(sk.gfx.queryBackend());
         const alphaState = graphics.Blend.alpha.state();
         const pipeline = graphics.createPipeline(desc, alphaState);
-        assets.gpu.putView(images[0].view, pipeline);
+        assets.gpu.setViewPipeline(images[0].view, pipeline);
     }
 
     // ASCII 直接查表，其余码位按页二分查找，缺字使用预生成的问号。
