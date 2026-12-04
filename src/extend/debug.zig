@@ -300,7 +300,7 @@ fn drawStats(stats: assets.FrameStats, commandCount: usize) void {
         "使用", "{} KB", .{assetStats.memoryUsed / 1024},
         "最高", "{} KB", .{assetStats.memoryPeak / 1024});
     drawStat(.objects, "对象",
-        "精灵", "{}", .{stats.vertex},
+        "精灵", "{}", .{stats.vertex - stats.text},
         "文字", "{}", .{stats.text});
     drawStat(.mouse, "鼠标",
         "像素", "", .{},
