@@ -23,6 +23,7 @@ pub const Pack = struct {
     path: []const u8,
     size: u32,
     zlibSize: ?u32 = null,
+    crc: u32,
     files: []const File,
 
     pub const File = struct { id: Id, offset: u32, size: u32 };
@@ -105,7 +106,6 @@ pub fn init(fileIo: std.Io, gpa_: std.mem.Allocator, pack_: ?Pack) void {
 fn packLoaded(_: u64, path: [:0]const u8, result: anyerror!Content) void {
     const content = result catch |err| loadFailed(path, err);
     const bytes = content.bytes;
-    std.debug.assert(bytes.len == pack.?.size);
     initPack(bytes) catch |err| {
         std.debug.panic("asset pack {s}: {}", .{ path, err });
     };
@@ -128,17 +128,34 @@ fn initExecutable() !void {
 
 // 借用有效资源包，调用方保留字节直到文件模块销毁。
 pub fn initPack(bytes: []const u8) error{InvalidAssetPack}!void {
-    if (bytes.len < 12 or !std.mem.endsWith(u8, bytes, "b0b0")) {
+    const entrySize, const footerSize = .{ 12, 12 };
+    const tailSize = footerSize + @sizeOf(u32);
+    if (bytes.len < tailSize or !std.mem.endsWith(u8, bytes, "b0b0")) {
         return error.InvalidAssetPack;
     }
-    const footer = bytes[bytes.len - 12 ..];
+    const footerStart = bytes.len - footerSize;
+    const footer = bytes[footerStart..][0..footerSize];
     const fileCount = std.mem.readInt(u32, footer[0..4], .little);
     const size = std.mem.readInt(u32, footer[4..8], .little);
+    if (size < tailSize or size > bytes.len) return error.InvalidAssetPack;
+    if (fileCount > (size - tailSize) / entrySize) return error.InvalidAssetPack;
+    const crcStart = bytes.len - tailSize;
+    const indexStart = crcStart - fileCount * entrySize;
+    const crc = std.mem.readInt(u32, bytes[crcStart..][0..4], .little);
+    var checksum = std.hash.Crc32.init();
+    checksum.update(bytes[indexStart..crcStart]);
+    checksum.update(footer[0..8]);
+    if (checksum.final() != crc) return error.InvalidAssetPack;
+    if (pack) |cfg| {
+        if (size != bytes.len or size != cfg.size or crc != cfg.crc) {
+            return error.InvalidAssetPack;
+        }
+    }
+
     const start = bytes.len - size;
-    const indexStart = bytes.len - 12 - fileCount * 12;
     records.ensureUnusedCapacity(gpa, fileCount) catch oom();
     for (0..fileCount) |i| {
-        const entry = bytes[indexStart + i * 12 ..][0..12];
+        const entry = bytes[indexStart + i * entrySize ..][0..entrySize];
         const hash = std.mem.readInt(u32, entry[0..4], .little);
         const offset = start + std.mem.readInt(u32, entry[4..8], .little);
         const length = std.mem.readInt(u32, entry[8..12], .little);

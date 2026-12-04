@@ -66,6 +66,7 @@ const Metadata = struct {
     path: []const u8,
     size: u32,
     zlibSize: ?u32,
+    crc: u32,
     files: []const File,
 
     const File = struct { id: u32, offset: u32, size: u32 };
@@ -141,16 +142,26 @@ pub fn main(init: std.process.Init) !void {
         archiveSize += entry.size;
     }
 
-    // 每条索引 12 字节：FNV-1a 32 路径哈希、偏移和大小，整数采用小端序。
+    // 每条索引 12 字节，整数采用小端序。
+    var crc = std.hash.Crc32.init();
     for (entries.items) |entry| {
-        try bytes.writeInt(u32, entry.hash, .little);
-        try bytes.writeInt(u32, entry.offset, .little);
-        try bytes.writeInt(u32, entry.size, .little);
-        archiveSize += 12;
+        var index: [12]u8 = undefined;
+        std.mem.writeInt(u32, index[0..4], entry.hash, .little);
+        std.mem.writeInt(u32, index[4..8], entry.offset, .little);
+        std.mem.writeInt(u32, index[8..12], entry.size, .little);
+        try bytes.writeAll(&index);
+        crc.update(&index);
+        archiveSize += index.len;
     }
-    archiveSize += 12;
-    try bytes.writeInt(u32, @intCast(entries.items.len), .little);
-    try bytes.writeInt(u32, archiveSize, .little);
+    // CRC32 放在原包尾前，覆盖索引、文件数量和包大小。
+    archiveSize += 16;
+    var sizes: [8]u8 = undefined;
+    std.mem.writeInt(u32, sizes[0..4], @intCast(entries.items.len), .little);
+    std.mem.writeInt(u32, sizes[4..8], archiveSize, .little);
+    crc.update(&sizes);
+    const checksum = crc.final();
+    try bytes.writeInt(u32, checksum, .little);
+    try bytes.writeAll(&sizes);
     try bytes.writeAll("b0b0");
     if (encoder) |*value| try value.finish();
     try writer.flush();
@@ -174,6 +185,7 @@ pub fn main(init: std.process.Init) !void {
             .path = args[4],
             .size = archiveSize,
             .zlibSize = if (compressed) @intCast(try output.length(io)) else null,
+            .crc = checksum,
             .files = files,
         };
         try std.zon.stringify.serialize(config, .{}, &out.interface);
