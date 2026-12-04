@@ -327,8 +327,8 @@ fn drawStats(stats: assets.FrameStats, commandCount: usize) void {
         "音乐", "{}", .{assetStats.music},
         "音效", "{}", .{assetStats.sound});
     drawStat(.volume, "音量",
-        "音乐", "{d:.0}%", .{audio.musicVolume.load(.acquire) * 100},
-        "音效", "{d:.0}%", .{audio.soundVolume.load(.acquire) * 100});
+        "音乐", "{d:.0}%", .{audio.getMusicVolume() * 100},
+        "音效", "{d:.0}%", .{audio.getSoundVolume() * 100});
     // zig fmt: on
 }
 

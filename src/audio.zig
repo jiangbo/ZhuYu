@@ -7,7 +7,7 @@ const vorbis = @import("internal/vorbis.zig");
 const Allocator = std.mem.Allocator;
 
 var mutex: std.Io.Mutex = .init;
-pub var paused: std.atomic.Value(bool) = .init(false);
+var paused: std.atomic.Value(bool) = .init(false);
 
 pub const InitOption = struct {
     sampleRate: i32 = 0, // 0 使用后端默认采样率。
@@ -38,6 +38,11 @@ pub fn init(soundBuffer: []Sound, comptime option: InitOption) void {
 
 pub fn deinit() void {
     sk.audio.shutdown();
+}
+
+/// 暂停或恢复内置混音，保留音乐和音效的播放位置。
+pub fn setPaused(value: bool) void {
+    paused.store(value, .release);
 }
 
 pub fn setVolume(volume: f32) void {
@@ -74,7 +79,7 @@ pub fn changeSoundVolume(amount: f32) void {
     setSoundVolume(getSoundVolume() + amount);
 }
 
-pub var musicVolume: std.atomic.Value(f32) = .init(1);
+var musicVolume: std.atomic.Value(f32) = .init(1);
 var music: struct {
     pending: ?MusicRequest = null, // 等待音源或切换时机的最新请求。
     current: ?Music = null, // 当前曲目，停止后仍保留。
@@ -343,7 +348,7 @@ pub const Sound = struct {
 
 pub const SoundSource = vorbis.Sound;
 
-pub var soundVolume: std.atomic.Value(f32) = .init(1);
+var soundVolume: std.atomic.Value(f32) = .init(1);
 var sounds: []Sound = &.{};
 
 /// 音频启用后，提前加载并解码音效，不开始播放。

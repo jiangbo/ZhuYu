@@ -4,9 +4,8 @@ pub const sokol = @import("sokol");
 pub const imgui = sokol.imgui;
 pub const time = sokol.time;
 
-pub const window = @import("window.zig");
+pub const window = windowMod;
 pub const touch = @import("touch.zig");
-pub const audio = @import("audio.zig");
 pub const graphics = @import("graphics.zig");
 pub const batch = @import("batch.zig");
 pub const camera = @import("camera.zig");
@@ -14,6 +13,8 @@ pub const text = @import("text.zig");
 pub const codec = @import("internal/codec.zig");
 pub const storage = platform.storage;
 const assetsMod = @import("assets.zig");
+const audioMod = @import("audio.zig");
+const windowMod = @import("window.zig");
 const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
@@ -42,32 +43,42 @@ pub const key = window.key;
 pub const mouse = window.mouse;
 pub const action = window.action;
 
+pub const audio = struct {
+    pub const InitOption = audioMod.InitOption;
+    pub const Sound = audioMod.Sound;
+    pub const init = audioMod.init;
+    pub const deinit = audioMod.deinit;
+    pub const setPaused = audioMod.setPaused;
+    pub const setVolume = audioMod.setVolume;
+    pub const changeVolume = audioMod.changeVolume;
+};
+
 pub const music = struct {
-    pub const State = audio.MusicState;
-    pub const Option = audio.MusicOption;
-    pub const Decoder = audio.MusicDecoder;
-    pub const CustomSource = audio.MusicSource.Custom;
-    pub const fetch = audio.fetchMusic;
-    pub const play = audio.playMusic;
-    pub const pause = audio.pauseMusic;
-    pub const unpause = audio.resumeMusic;
-    pub const @"resume" = audio.resumeMusic;
-    pub const stop = audio.stopMusic;
-    pub const getState = audio.getMusicState;
-    pub const getVolume = audio.getMusicVolume;
-    pub const setVolume = audio.setMusicVolume;
-    pub const changeVolume = audio.changeMusicVolume;
+    pub const State = audioMod.MusicState;
+    pub const Option = audioMod.MusicOption;
+    pub const Decoder = audioMod.MusicDecoder;
+    pub const CustomSource = audioMod.MusicSource.Custom;
+    pub const fetch = audioMod.fetchMusic;
+    pub const play = audioMod.playMusic;
+    pub const pause = audioMod.pauseMusic;
+    pub const unpause = audioMod.resumeMusic;
+    pub const @"resume" = audioMod.resumeMusic;
+    pub const stop = audioMod.stopMusic;
+    pub const getState = audioMod.getMusicState;
+    pub const getVolume = audioMod.getMusicVolume;
+    pub const setVolume = audioMod.setMusicVolume;
+    pub const changeVolume = audioMod.changeMusicVolume;
 };
 
 pub const sound = struct {
-    pub const Option = audio.Sound.Option;
-    pub const fetch = audio.fetchSound;
-    pub const play = audio.playSound;
-    pub const playOption = audio.playSoundOption;
-    pub const stopAll = audio.stopSounds;
-    pub const getVolume = audio.getSoundVolume;
-    pub const setVolume = audio.setSoundVolume;
-    pub const changeVolume = audio.changeSoundVolume;
+    pub const Option = audioMod.Sound.Option;
+    pub const fetch = audioMod.fetchSound;
+    pub const play = audioMod.playSound;
+    pub const playOption = audioMod.playSoundOption;
+    pub const stopAll = audioMod.stopSounds;
+    pub const getVolume = audioMod.getSoundVolume;
+    pub const setVolume = audioMod.setSoundVolume;
+    pub const changeVolume = audioMod.changeSoundVolume;
 };
 
 pub const extend = struct {
@@ -165,10 +176,10 @@ pub fn setup(info: std.process.Init, option: SetupOption) void {
 
 test "compile zhu modules" {
     std.testing.refAllDecls(@This());
-    std.testing.refAllDecls(window);
+    std.testing.refAllDecls(windowMod);
     std.testing.refAllDecls(touch);
     std.testing.refAllDecls(assetsMod);
-    std.testing.refAllDecls(audio);
+    std.testing.refAllDecls(audioMod);
     std.testing.refAllDecls(graphics);
     std.testing.refAllDecls(batch);
     std.testing.refAllDecls(camera);
