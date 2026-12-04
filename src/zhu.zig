@@ -131,7 +131,11 @@ pub const SetupOption = struct {
 pub fn setup(info: std.process.Init, option: SetupOption) void {
     const gpa = assets.setup(info.io, info.gpa);
     platform.setup(info, gpa, option.storage);
-    window.setup(gpa);
+    window.key.mayNotHave = platform.mayNotHaveKeyboard();
+
+    var seed: u64 = undefined;
+    info.io.random(std.mem.asBytes(&seed));
+    core.random.init(seed);
 }
 
 test "compile zhu modules" {

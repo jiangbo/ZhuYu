@@ -38,7 +38,7 @@ pub const Callbacks = struct {
     init: ?fn (std.mem.Allocator) void = null,
     event: fn (*const Event) void = handleEvent,
     frame: fn (f32) void,
-    deinit: ?fn (std.mem.Allocator) void = null,
+    deinit: ?fn () void = null,
 };
 
 pub var size: Vector = .zero; // 实际窗口渲染像素尺寸，包含黑边，随窗口变化。
@@ -48,17 +48,8 @@ pub var scale: Vector = .one; // 默认游戏画面从逻辑坐标到窗口像�
 var scaleEnum: ScaleEnum = undefined;
 var alignment: Vector = undefined;
 
-var allocator: ?std.mem.Allocator = null;
-
-pub fn setup(gpa: std.mem.Allocator) void {
-    std.debug.assert(allocator == null);
-    allocator = gpa;
-    key.mayNotHave = platform.mayNotHaveKeyboard();
-}
-
 // 请求的窗口尺寸在高 DPI 下不等于实际渲染像素。
 pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
-    std.debug.assert(allocator != null);
     sk.time.setup();
     scaleEnum = option.scaleEnum;
     alignment = option.alignment;
@@ -85,8 +76,8 @@ pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
 fn Handler(pack: ?assets.Pack, callbacks: Callbacks) type {
     return struct {
         fn init() callconv(.c) void {
-            windowInit(pack);
-            if (callbacks.init) |func| func(allocator.?);
+            const gpa = windowInit(pack);
+            if (callbacks.init) |func| func(gpa);
         }
 
         fn event(raw: ?*const Event) callconv(.c) void {
@@ -100,21 +91,20 @@ fn Handler(pack: ?assets.Pack, callbacks: Callbacks) type {
         }
 
         fn deinit() callconv(.c) void {
-            if (callbacks.deinit) |func| func(allocator.?);
+            if (callbacks.deinit) |func| func();
             windowDeinit();
         }
     };
 }
 
-fn windowInit(pack: ?assets.Pack) void {
+fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
     computeViewRect();
     sk.gfx.setup(.{
         .environment = sk.glue.environment(),
         .logger = .{ .func = sk.log.func },
         .allocator = assets.sokolAllocator(sk.gfx.Allocator),
     });
-    assets.init(pack);
-    core.random.init(sk.time.now());
+    return assets.init(pack);
 }
 
 fn beginFrame() f32 {
@@ -274,12 +264,6 @@ pub fn useWindowIcon(path: []const u8) void {
     }.callback);
 }
 
-pub fn drawCenter(str: text.String, y: f32, option: text.Option) void {
-    const textSize = text.measure(str, option);
-    const pos = camera.size.mul(.xy(0.5, y)).sub(.xy(textSize.x / 2, 0));
-    text.draw(str, pos, option);
-}
-
 // 当前帧收到的按压变化。
 pub const Press = struct {
     pressed: bool = false,
@@ -360,7 +344,7 @@ pub const key = struct {
         break :code @Enum(i32, .exhaustive, &names, &values);
     };
 
-    // setup 时根据平台和主要指针类型推测可能没有实体键盘。
+    // 引擎初始化时根据平台和主要指针类型推测可能没有实体键盘。
     pub var mayNotHave: bool = false;
 
     const KeyBits = std.StaticBitSet(512);

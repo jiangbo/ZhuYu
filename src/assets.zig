@@ -26,17 +26,20 @@ var imageCache: HashMap(Id, graphics.Image) = .empty;
 
 // 配置 IO 和统计分配器，不创建图形资源。
 pub fn setup(io_: std.Io, gpa_: std.mem.Allocator) std.mem.Allocator {
+    std.debug.assert(counter == null);
     io = io_;
     counter = core.Counter.init(gpa_);
-    gpa = counter.allocator();
+    gpa = counter.?.allocator();
     return gpa;
 }
 
-// 在图形环境建立后初始化资源加载和默认采样器。
-pub fn init(pack: ?Pack) void {
+// 初始化资源加载和默认采样器，返回应用初始化所用的分配器。
+pub fn init(pack: ?Pack) std.mem.Allocator {
+    std.debug.assert(counter != null);
     std.debug.assert(sampler.nearest.id == 0);
     fetch.init(io, gpa, pack);
     sampler.init();
+    return gpa;
 }
 
 // 开始本帧绘制，重置统计并清空顶点，保留暂存区容量。
@@ -557,6 +560,7 @@ pub const TotalStats = struct {
 
 // 返回统计值副本，各项独立读取，不保证来自同一时刻。
 pub fn queryTotalStats() TotalStats {
+    const memory = &counter.?;
     return .{
         .image = imageCache.count(),
         .file = fetch.count(),
@@ -564,8 +568,8 @@ pub fn queryTotalStats() TotalStats {
         .music = music.cache.count(),
         .textureBytes = gpu.textureBytes,
         .vertexCapacity = vertex.list.capacity,
-        .memoryUsed = counter.used.load(.monotonic),
-        .memoryPeak = counter.max.load(.monotonic),
+        .memoryUsed = memory.used.load(.monotonic),
+        .memoryPeak = memory.max.load(.monotonic),
     };
 }
 
@@ -725,7 +729,7 @@ pub const glyph = if (options.font == .static) struct {} else struct {
     }
 };
 
-var counter: core.Counter = undefined;
+var counter: ?core.Counter = null;
 
 fn sk_alloc(len: usize, _: ?*anyopaque) callconv(.c) ?*anyopaque {
     return alloc(gpa, len);
