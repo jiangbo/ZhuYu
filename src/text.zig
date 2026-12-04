@@ -11,6 +11,7 @@ const batch = @import("batch.zig");
 const window = @import("window.zig");
 
 const Image = graphics.Image;
+const Vertex = graphics.Vertex;
 const Vector2 = math.Vector2;
 const Rect = math.Rect;
 const Color = graphics.Color;
@@ -73,6 +74,13 @@ pub const Layout = struct {
 // 绘制文字，宽度超出 option.max 换行，高度不限。
 pub fn draw(text: String, position: Vector2, option: Option) void {
     _ = drawAt(text, position, option);
+}
+
+// 提交已排版的文字顶点，每个实例计为一个字形。
+pub fn drawVertices(image: Image, items: []const Vertex, opt: batch.VertexOption) void {
+    if (items.len == 0) return;
+    batch.drawVertices(image, items, opt);
+    assets.frameTextCount += items.len;
 }
 
 // 把文字画进矩形：宽度超出换行，高度超出停止，
@@ -153,8 +161,8 @@ fn layout(
                 .color = option.color,
                 .snap = snapGlyphs,
             });
+            assets.frameTextCount += 1;
         }
-        assets.frameTextCount += 1;
     }
 
     const size = Vector2.xy(maxWidth, line * height);

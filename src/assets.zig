@@ -525,9 +525,9 @@ pub const music = struct {
 
 const Content = fetch.Content;
 
-// 本帧处理的字符数和顶点数。
+// 本帧提交的字形数和顶点数。
 pub const FrameStats = struct {
-    text: usize = 0, // 进入绘制流程的字符数量，不含换行。
+    text: usize = 0, // 本帧提交的字形数。
     vertex: usize = 0, // 本帧已记录的顶点数量。
 };
 

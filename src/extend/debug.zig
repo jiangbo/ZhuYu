@@ -1,7 +1,6 @@
 const std = @import("std");
 const sk = @import("sokol");
 
-const core = @import("../internal/core.zig");
 const math = @import("../internal/math.zig");
 const assets = @import("../assets.zig");
 const audio = @import("../audio.zig");
@@ -13,7 +12,6 @@ const window = @import("../window.zig");
 
 const Color = graphics.Color;
 const Vector2 = math.Vector2;
-const Rect = math.Rect;
 
 // 是否启用调试面板绘制。
 pub var enabled: bool = false;
@@ -23,16 +21,30 @@ pub fn toggle(key: window.key.Code) void {
     if (window.key.released(key)) enabled = !enabled;
 }
 
+// 一行额外统计，三个字段均为单行文字。
 pub const Row = struct {
     label: []const u8,
     left: []const u8,
     right: []const u8 = "",
 };
 
-const Columns = struct {
-    label: std.Io.Writer,
-    left: std.Io.Writer,
-    right: std.Io.Writer,
+const Stat = enum {
+    backend,
+    timing,
+    window,
+    display,
+    texture,
+    draw,
+    commands,
+    memory,
+    objects,
+    mouse,
+    camera,
+    resources,
+    font,
+    glyphs,
+    audio,
+    volume,
 };
 
 // ZON 热重载暂时停用。
@@ -147,6 +159,18 @@ var start: u64 = 0;
 var frameTime: f64 = 0;
 var usedTime: f64 = 0;
 
+const textOption = text.Option{ .color = .rgba(219, 227, 230, 245) };
+var cache: struct {
+    width: f32 = undefined,
+    lineHeight: f32 = undefined,
+    leftX: f32 = undefined,
+    rightX: f32 = undefined,
+    valueOffset: f32 = undefined,
+    image: graphics.Image = undefined,
+    vertices: [512]graphics.Vertex = undefined,
+    count: usize = 0,
+} = .{};
+
 pub const Option = struct {
     position: Vector2 = .xy(10, 10), // 游戏画面左上角起算的逻辑坐标。
     extra: []const Row = &.{},
@@ -158,9 +182,11 @@ pub fn draw(option: Option) void {
     const time = sk.time.now();
     const frame = window.frameCount;
 
-    if (frame != last + 1) {
+    var refresh = frame != last + 1;
+    if (refresh) {
         start, fpsFrame = .{ time, frame };
     } else if (sk.time.diff(time, start) >= std.time.ns_per_s) {
+        refresh = true;
         fps = frame - fpsFrame;
         start, fpsFrame = .{ time, frame };
         frameTime = sk.app.frameDuration() * 1000;
@@ -169,61 +195,122 @@ pub fn draw(option: Option) void {
     }
     last = frame;
 
-    var labelBuffer: [1000]u8 = undefined;
-    var leftBuffer: [1000]u8 = undefined;
-    var rightBuffer: [1000]u8 = undefined;
-    var columns = Columns{
-        .label = .fixed(&labelBuffer),
-        .left = .fixed(&leftBuffer),
-        .right = .fixed(&rightBuffer),
-    };
+    const source = camera.useCustom(null);
+    const previous = camera.state;
+    const switchCamera = !camera.isWindow();
+    if (switchCamera) batch.useCamera(.window, false);
+    defer {
+        if (switchCamera) batch.useCamera(previous.camera, previous.snap);
+        _ = camera.useCustom(source);
+    }
+
+    const padding = Vector2.xy(10, 9);
+    const origin = option.position.add(padding);
+    refresh = refresh or cache.count == 0;
+    if (refresh) {
+        const labelWidth = text.measure("窗口", textOption).x;
+        const gap = 12;
+        cache.width = camera.state.size.x - option.position.x * 2;
+        const columnWidth = (cache.width - padding.x * 2 - labelWidth - gap * 2) / 2;
+        cache.leftX = labelWidth + gap;
+        cache.rightX = cache.leftX + columnWidth + gap;
+        cache.valueOffset = labelWidth + gap / 2;
+        cache.lineHeight = text.lineHeight(textOption);
+    }
+
+    const statsRows = @typeInfo(Stat).@"enum".field_names.len;
+    const rows: f32 = @floatFromInt(statsRows + option.extra.len);
+    const size = Vector2.xy(cache.width, rows * cache.lineHeight + padding.y * 2);
+    const stats = assets.frameStats();
+    const commandCount = batch.commands.items.len;
+    batch.drawRect(.init(option.position, size), .{ .color = .rgba(18, 23, 28, 140) });
+
+    if (refresh) {
+        const first = batch.vertexCount();
+        drawStats(stats, commandCount);
+        const count = batch.vertexCount() - first;
+        cache.count = 0;
+        if (count != 0 and count <= cache.vertices.len) {
+            cache.image = batch.captureVertices(first, cache.vertices[0..count]);
+            cache.count = count;
+        }
+        assets.vertex.transformFrom(first, 1, origin);
+    } else {
+        const vertices = cache.vertices[0..cache.count];
+        text.drawVertices(cache.image, vertices, .{ .offset = origin });
+    }
+
+    const mouse = origin.addY(statY(.mouse));
+    const left = mouse.addX(cache.leftX + cache.valueOffset);
+    const right = mouse.addX(cache.rightX + cache.valueOffset);
+    const raw = window.mouse.raw;
+    const pos = window.mouse.pos;
+    text.drawFmt("{d:.1}, {d:.1}", .{ raw.x, raw.y }, left, textOption);
+    text.drawFmt("{d:.1}, {d:.1}", .{ pos.x, pos.y }, right, textOption);
+
+    for (option.extra, statsRows..) |row, index| {
+        const y = @as(f32, @floatFromInt(index)) * cache.lineHeight;
+        const rowOrigin = origin.addY(y);
+        std.debug.assert(std.mem.indexOfScalar(u8, row.label, '\n') == null);
+        std.debug.assert(std.mem.indexOfScalar(u8, row.left, '\n') == null);
+        std.debug.assert(std.mem.indexOfScalar(u8, row.right, '\n') == null);
+        text.draw(row.label, rowOrigin, textOption);
+        text.draw(row.left, rowOrigin.addX(cache.leftX), textOption);
+        text.draw(row.right, rowOrigin.addX(cache.rightX), textOption);
+    }
+}
+
+fn statY(stat: Stat) f32 {
+    return @as(f32, @floatFromInt(@backingInt(stat))) * cache.lineHeight;
+}
+
+fn drawStats(stats: assets.FrameStats, commandCount: usize) void {
     const gfxStats = sk.gfx.queryStats();
     const frameStats = gfxStats.prev_frame;
     const textureCount = gfxStats.total.images.alive;
     // 获取当前持有的资源总量。
     const assetStats = assets.queryTotalStats();
-    const drawStats = assets.frameStats();
     // 左右列的格式串与参数成对排列，便于对应面板内容。
     // zig fmt: off
-    writeFormatLine(&columns, "后端",
-        "{s}", .{@tagName(graphics.queryBackend())},
-        "帧率 {}", .{fps});
-    writeFormatLine(&columns, "帧时",
-        "{d:.2} ms", .{frameTime},
-        "用时 {d:.2} ms", .{usedTime});
-    writeFormatLine(&columns, "窗口",
-        "{d:.0}x{d:.0}", .{ window.size.x, window.size.y },
-        "逻辑 {d:.0}x{d:.0}", .{ camera.size.x, camera.size.y });
+    drawStat(.backend, "渲染",
+        "后端", "{s}", .{@tagName(graphics.queryBackend())},
+        "帧率", "{}", .{fps});
+    drawStat(.timing, "帧时",
+        "总计", "{d:.2} ms", .{frameTime},
+        "用时", "{d:.2} ms", .{usedTime});
+    drawStat(.window, "窗口",
+        "像素", "{d:.0}x{d:.0}", .{ window.size.x, window.size.y },
+        "逻辑", "{d:.0}x{d:.0}", .{ camera.size.x, camera.size.y });
     // 显示触摸控件采用的界面倍率，与按钮相机使用同一计算。
-    writeFormatLine(&columns, "显示",
-        "界面 {d:.0}%", .{window.dpi() * 100},
-        "画面 {d:.0}%", .{window.viewRect.size.x / camera.size.x * 100});
+    drawStat(.display, "缩放",
+        "界面", "{d:.0}%", .{window.dpi() * 100},
+        "画面", "{d:.0}%", .{window.viewRect.size.x / camera.size.x * 100});
     // 按有效顶点数统计本帧上传的数据量。
-    const vertexBytes = drawStats.vertex * @sizeOf(graphics.Vertex);
-    writeFormatLine(&columns, "纹理",
-        "数量 {}", .{textureCount},
-        "显存 ≈{} KB", .{assetStats.textureBytes / 1024});
-    writeFormatLine(&columns, "绘制",
-        "批次 {}", .{frameStats.num_draw},
-        "顶点 {} KB", .{vertexBytes / 1024});
-    writeFormatLine(&columns, "命令",
-        "使用 {}/{}", .{batch.commands.items.len, batch.commands.capacity},
-        "最高 {}", .{batch.commandPeak});
-    writeFormatLine(&columns, "内存",
-        "使用 {} KB", .{assetStats.memoryUsed / 1024},
-        "最高 {} KB", .{assetStats.memoryPeak / 1024});
-    writeFormatLine(&columns, "对象",
-        "精灵 {}", .{drawStats.vertex},
-        "文字 {}", .{drawStats.text});
-    writeFormatLine(&columns, "鼠标",
-        "{d:.1}, {d:.1}", .{ window.mouse.raw.x, window.mouse.raw.y },
-        "{d:.1}, {d:.1}", .{ window.mouse.pos.x, window.mouse.pos.y });
-    writeFormatLine(&columns, "相机",
-        "{d:.1}, {d:.1}", .{ camera.main.position.x, camera.main.position.y },
-        "缩放 {d:.2}, {d:.2}", .{ camera.main.scale.x, camera.main.scale.y });
-    writeFormatLine(&columns, "资源",
-        "文件 {}", .{assetStats.file},
-        "图片 {}", .{assetStats.image});
+    const vertexBytes = stats.vertex * @sizeOf(graphics.Vertex);
+    drawStat(.texture, "纹理",
+        "数量", "{}", .{textureCount},
+        "显存", "≈{} KB", .{assetStats.textureBytes / 1024});
+    drawStat(.draw, "绘制",
+        "批次", "{}", .{frameStats.num_draw},
+        "顶点", "{} KB", .{vertexBytes / 1024});
+    drawStat(.commands, "命令",
+        "使用", "{}/{}", .{commandCount, batch.commands.capacity},
+        "最高", "{}", .{batch.commandPeak});
+    drawStat(.memory, "内存",
+        "使用", "{} KB", .{assetStats.memoryUsed / 1024},
+        "最高", "{} KB", .{assetStats.memoryPeak / 1024});
+    drawStat(.objects, "对象",
+        "精灵", "{}", .{stats.vertex},
+        "文字", "{}", .{stats.text});
+    drawStat(.mouse, "鼠标",
+        "像素", "", .{},
+        "逻辑", "", .{});
+    drawStat(.camera, "相机",
+        "位置", "{d:.1}, {d:.1}", .{ camera.main.position.x, camera.main.position.y },
+        "缩放", "{d:.2}, {d:.2}", .{ camera.main.scale.x, camera.main.scale.y });
+    drawStat(.resources, "资源",
+        "文件", "{}", .{assetStats.file},
+        "图片", "{}", .{assetStats.image});
     // 字号按字体类型显示，字库容量包含已经缓存的字形。
     const fontStats = assets.fontStats;
     // 字体名最多显示 18 字节，截断时避开 UTF-8 后续字节。
@@ -232,80 +319,37 @@ pub fn draw(option: Option) void {
         while (nameLen > 0 and fontStats.name[nameLen] & 0xc0 == 0x80)
             nameLen -= 1;
     }
-    writeFormatLine(&columns, "字体", "{s}", .{fontStats.name[0..nameLen]},
-        "字号 {d:.1} px", .{fontStats.size});
-    writeFormatLine(&columns, "字库",
-        "字形 {}", .{fontStats.count},
-        "容量 ≈{}", .{fontStats.capacity});
-    writeFormatLine(&columns, "音频",
-        "音乐 {}", .{assetStats.music},
-        "音效 {}", .{assetStats.sound});
-    writeFormatLine(&columns, "音量",
-        "音乐 {d:.0}%", .{audio.musicVolume.load(.acquire) * 100},
-        "音效 {d:.0}%", .{audio.soundVolume.load(.acquire) * 100});
+    drawStat(.font, "字体",
+        "名称", "{s}", .{fontStats.name[0..nameLen]},
+        "字号", "{d:.1} px", .{fontStats.size});
+    drawStat(.glyphs, "字库",
+        "数量", "{}", .{fontStats.count},
+        "容量", "≈{}", .{fontStats.capacity});
+    drawStat(.audio, "音频",
+        "音乐", "{}", .{assetStats.music},
+        "音效", "{}", .{assetStats.sound});
+    drawStat(.volume, "音量",
+        "音乐", "{d:.0}%", .{audio.musicVolume.load(.acquire) * 100},
+        "音效", "{d:.0}%", .{audio.soundVolume.load(.acquire) * 100});
     // zig fmt: on
-    for (option.extra) |row| writeRow(&columns, row);
-    const labels = labelBuffer[0 .. columns.label.end - 1];
-    const left = leftBuffer[0 .. columns.left.end - 1];
-    const right = rightBuffer[0 .. columns.right.end - 1];
-
-    const previous = camera.custom;
-    if (!camera.isWindow()) _ = camera.useCustom(.window);
-    defer _ = camera.useCustom(previous);
-
-    const textOption = text.Option{
-        .color = .rgba(219, 227, 230, 245),
-    };
-    const padding = Vector2.xy(10, 9);
-    const gap = 12;
-    const position = option.position;
-    const labelSize = text.measure(labels, textOption);
-    const panelSize = Vector2.xy(
-        camera.state.size.x - position.x * 2,
-        labelSize.y + padding.y * 2,
-    );
-    const labelWidth = labelSize.x;
-    const columnWidth = (panelSize.x - padding.x * 2 - labelWidth - gap * 2) / 2;
-    batch.drawRect(Rect.init(position, panelSize), .{
-        .color = .rgba(18, 23, 28, 140),
-    });
-
-    const contentPosition = position.add(padding);
-    text.draw(labels, contentPosition, textOption);
-    const leftPosition = contentPosition.addX(labelWidth + gap);
-    text.draw(left, leftPosition, textOption);
-    const rightPosition = leftPosition.addX(columnWidth + gap);
-    text.draw(right, rightPosition, textOption);
 }
 
-fn writeRow(columns: *Columns, row: Row) void {
-    writeLine(&columns.label, row.label);
-    writeLine(&columns.left, row.left);
-    writeLine(&columns.right, row.right);
-}
-
-fn writeFormatLine(
-    columns: *Columns,
+fn drawStat(
+    stat: Stat,
     label: []const u8,
+    leftLabel: []const u8,
     comptime leftFormat: []const u8,
     leftArgs: anytype,
+    rightLabel: []const u8,
     comptime rightFormat: []const u8,
     rightArgs: anytype,
 ) void {
-    var leftBuffer: [80]u8 = undefined;
-    var rightBuffer: [80]u8 = undefined;
-    const left = core.format(&leftBuffer, leftFormat, leftArgs);
-    const right = core.format(&rightBuffer, rightFormat, rightArgs);
-    writeLine(&columns.label, label);
-    writeLine(&columns.left, left);
-    writeLine(&columns.right, right);
-}
-
-fn writeLine(writer: *std.Io.Writer, value: []const u8) void {
-    writeAll(writer, value);
-    writeAll(writer, "\n");
-}
-
-fn writeAll(writer: *std.Io.Writer, value: []const u8) void {
-    writer.writeAll(value) catch @panic("debug text too long");
+    const row = Vector2.xy(0, statY(stat));
+    const left = row.addX(cache.leftX);
+    const right = row.addX(cache.rightX);
+    text.draw(label, row, textOption);
+    text.draw(leftLabel, left, textOption);
+    text.draw(rightLabel, right, textOption);
+    text.drawFmt(leftFormat, leftArgs, left.addX(cache.valueOffset), textOption);
+    text.drawFmt(rightFormat, rightArgs, right.addX(cache.valueOffset), textOption);
 }
