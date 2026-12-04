@@ -273,7 +273,7 @@ pub const static = if (options.font == .static) struct {
         static.size, static.lineHeight = .{ zon.size, zon.lineHeight };
         pages = zon.pages;
 
-        if (assets.getImage(assets.id(zon.images[0])) == null) {
+        if (assets.getImageById(assets.id(zon.images[0])) == null) {
             _ = assets.atlas.load(.{
                 .imagePaths = zon.images,
                 .size = zon.imageSize,
@@ -282,7 +282,7 @@ pub const static = if (options.font == .static) struct {
         }
 
         for (zon.images, 0..) |path, i| {
-            const image = assets.getImage(assets.id(path)).?;
+            const image = assets.getImageById(assets.id(path)).?;
             images[i] = image.withFilter(option.filter);
             std.debug.assert(images[i].view.id == images[0].view.id);
         }

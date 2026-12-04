@@ -118,7 +118,7 @@ pub const Button = struct {
             }),
         };
 
-        var image = assets.getImage(visual.image orelse return).?;
+        var image = assets.getImageById(visual.image orelse return).?;
         if (visual.source) |source| image = image.sub(source);
         if (self.patch) |patch| {
             return batch.drawNine(.init(image, patch), rect);
@@ -477,7 +477,7 @@ pub const Menu = struct {
             batch.drawRect(rect, .{ .color = color });
         }
 
-        var image = assets.getImage(self.panel.image orelse return).?;
+        var image = assets.getImageById(self.panel.image orelse return).?;
         if (self.panel.source) |source| image = image.sub(source);
         batch.drawImage(image, rect.min, .{ .size = rect.size });
     }

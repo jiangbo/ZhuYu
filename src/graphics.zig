@@ -256,7 +256,7 @@ pub const Animation = struct {
     pub fn initSource(source: Source) Animation {
         std.debug.assert(source.frames.len != 0);
         for (source.frames) |f| std.debug.assert(f.duration > 0);
-        const image = assets.getImage(source.imageId).?;
+        const image = assets.getImageById(source.imageId).?;
         return .{ .source = source, .image = image };
     }
 

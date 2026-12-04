@@ -6,7 +6,6 @@ pub const time = sokol.time;
 
 pub const window = @import("window.zig");
 pub const touch = @import("touch.zig");
-pub const assets = @import("assets.zig");
 pub const audio = @import("audio.zig");
 pub const graphics = @import("graphics.zig");
 pub const batch = @import("batch.zig");
@@ -14,9 +13,30 @@ pub const camera = @import("camera.zig");
 pub const text = @import("text.zig");
 pub const codec = @import("internal/codec.zig");
 pub const storage = platform.storage;
+const assetsMod = @import("assets.zig");
 const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
+
+pub const assets = struct {
+    pub const Pack = assetsMod.Pack;
+    pub const Id = assetsMod.Id;
+    pub const id = assetsMod.id;
+    pub const addPack = assetsMod.addPack;
+
+    pub const load = assetsMod.load;
+    pub const tryLoad = assetsMod.tryLoad;
+    pub const loadBytes = assetsMod.loadBytes;
+    pub const loadZlib = assetsMod.loadZlib;
+
+    pub const Icon = assetsMod.Icon;
+    pub const loadIcon = assetsMod.loadIcon;
+
+    pub const FrameStats = assetsMod.FrameStats;
+    pub const frameStats = assetsMod.frameStats;
+    pub const TotalStats = assetsMod.TotalStats;
+    pub const queryTotalStats = assetsMod.queryTotalStats;
+};
 
 pub const key = window.key;
 pub const mouse = window.mouse;
@@ -66,6 +86,8 @@ pub const Image = graphics.Image;
 pub const Vertex = graphics.Vertex;
 pub const NineImage = graphics.NineImage;
 pub const Atlas = graphics.Atlas;
+pub const ImageOption = assetsMod.ImageOption;
+pub const AtlasOption = assetsMod.atlas.Option;
 pub const Color = graphics.Color;
 pub const Animation = graphics.Animation;
 pub const Camera = camera.Camera;
@@ -101,9 +123,12 @@ pub const clamp = math.clamp;
 pub const percentInt = math.percentInt;
 pub const sinInt = math.sinInt;
 pub const ceilAway = math.ceilAway;
-pub const loadImage = assets.loadImage;
-pub const loadAtlas = assets.atlas.load;
-pub const getImage = assets.getImageByPath;
+pub const loadImage = assetsMod.loadImage;
+pub const loadAtlas = assetsMod.atlas.load;
+pub const getImage = assetsMod.getImage;
+pub const getImageById = assetsMod.getImageById;
+/// 绘制前设置已登记视图的流水线，传入 null 恢复默认值。
+pub const setViewPipeline = assetsMod.gpu.setViewPipeline;
 pub const localTime = platform.localTime;
 pub const panic = std.debug.panic;
 pub const oom = core.oom;
@@ -115,7 +140,7 @@ pub const readInt = core.readInt;
 
 /// 获取当前 Unix 时间戳；需要先调用 zhu.setup。
 pub fn timestamp() std.Io.Timestamp {
-    return std.Io.Timestamp.now(assets.io, .real);
+    return std.Io.Timestamp.now(assetsMod.io, .real);
 }
 
 /// 获取当前本地日期和时间；需要先调用 zhu.setup。
@@ -129,7 +154,7 @@ pub const SetupOption = struct {
 
 /// 配置引擎依赖；指定 storage 时同时初始化用户数据存储。
 pub fn setup(info: std.process.Init, option: SetupOption) void {
-    const gpa = assets.setup(info.io, info.gpa);
+    const gpa = assetsMod.setup(info.io, info.gpa);
     platform.setup(info, gpa, option.storage);
     window.key.mayNotHave = platform.mayNotHaveKeyboard();
 
@@ -142,7 +167,7 @@ test "compile zhu modules" {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(window);
     std.testing.refAllDecls(touch);
-    std.testing.refAllDecls(assets);
+    std.testing.refAllDecls(assetsMod);
     std.testing.refAllDecls(audio);
     std.testing.refAllDecls(graphics);
     std.testing.refAllDecls(batch);

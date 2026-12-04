@@ -89,11 +89,11 @@ pub const Map = struct {
         const tileSet, const localId = self.findTileRef(gid);
         if (tileSet.columns == 0) {
             const tile = tileSet.getTileByLocalId(localId).?;
-            const image = assets.getImage(tile.id) orelse return null;
+            const image = assets.getImageById(tile.id) orelse return null;
             return if (tile.imageRect) |rect| image.sub(rect) else image;
         }
         if (tileSet.image == 0) return null;
-        const image = assets.getImage(tileSet.image) orelse return null;
+        const image = assets.getImageById(tileSet.image) orelse return null;
         const offset = tileSet.tileOffset(localId);
         return image.sub(.init(offset, tileSet.tileSize));
     }

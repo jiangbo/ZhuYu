@@ -99,13 +99,13 @@ pub fn loadImage(path: Path, size: Vector2, option: ImageOption) Image {
 pub const Id = fetch.Id;
 pub const id = fetch.id;
 
-pub fn getImage(imageId: Id) ?graphics.Image {
-    if (builtin.is_test) return .empty;
-    return imageCache.get(imageId);
+pub fn getImage(comptime path: Path) ?graphics.Image {
+    return getImageById(id(path));
 }
 
-pub fn getImageByPath(comptime path: Path) ?graphics.Image {
-    return getImage(id(path));
+pub fn getImageById(imageId: Id) ?graphics.Image {
+    if (builtin.is_test) return .empty;
+    return imageCache.get(imageId);
 }
 
 pub fn putImage(imageId: Id, image: graphics.Image) void {
@@ -270,6 +270,10 @@ pub const gpu = struct {
     // 登记或更新视图流水线；流水线为空时使用默认图片流水线。
     pub fn putView(source: graphics.View, pipeline: ?graphics.Pipeline) void {
         views.put(gpa, source, pipeline) catch oom();
+    }
+
+    pub fn setViewPipeline(view: graphics.View, pipeline: ?graphics.Pipeline) void {
+        views.getPtr(view).?.* = pipeline;
     }
 
     pub fn getViewPipeline(source: graphics.View) ?graphics.Pipeline {
