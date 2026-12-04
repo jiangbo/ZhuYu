@@ -6,12 +6,6 @@ const system = @import("../text.zig").system;
 
 const Init = std.process.Init;
 
-var gpa: std.mem.Allocator = undefined;
-
-pub fn setup(gpa_: std.mem.Allocator) void {
-    gpa = gpa_;
-}
-
 // JNI 固定槽位，只声明本模块调用的方法，其余位置保留指针大小。
 const Jni = extern struct {
     beforeFindClass: [6]?*anyopaque,
@@ -367,7 +361,6 @@ pub const font = struct {
     var bitmapWidth: c_int = 0; // 当前位图宽度，包含透明边框。
     var bitmapHeight: c_int = 0; // 当前位图高度，包含透明边框。
     var rowBytes: usize = 0; // 系统位图实际行跨度，可能含对齐字节。
-    var alpha: []u8 = &.{}; // 接收位图覆盖率的复用缓冲区。
 
     // 方法及字段 ID 在初始化时查找，生成字形时直接调用。
     var setSize: *anyopaque = undefined;
@@ -555,8 +548,11 @@ pub const font = struct {
         if (width == 0 or height == 0) return char;
         const stride: usize = @intCast((width + 2) * 4);
         const len = stride * @as(usize, @intCast(height + 2));
-        const data = buffer.resize(len);
         grow(e, width + 2, height + 2);
+        const alphaLen = rowBytes * @as(usize, @intCast(bitmapHeight));
+        const pixelsBuffer = buffer.resize(len + alphaLen);
+        const data = pixelsBuffer[0..len];
+        const alpha = pixelsBuffer[len..];
         call(e, bitmap.?, eraseColor, &.{.{ .int = 0 }});
         call(e, canvas.?, drawText, &.{
             .{ .object = text },
@@ -564,10 +560,9 @@ pub const font = struct {
             .{ .float = @floatFromInt(1 - top) },
             .{ .object = paint },
         });
-        const bytes = object(e, jni.NewDirectByteBuffer(e, alpha.ptr, //
-            @intCast(rowBytes * @as(usize, @intCast(bitmapHeight)))));
-        call(e, bitmap.?, copyPixels, &.{.{ .object = bytes }});
-        @memset(data[0..len], 0);
+        const bytes = jni.NewDirectByteBuffer(e, alpha.ptr, @intCast(alpha.len));
+        call(e, bitmap.?, copyPixels, &.{.{ .object = object(e, bytes) }});
+        @memset(data, 0);
         for (0..@as(usize, @intCast(height))) |y| {
             for (0..@as(usize, @intCast(width))) |x| {
                 const offset = (y + 1) * stride + (x + 1) * 4;
@@ -596,13 +591,9 @@ pub const font = struct {
         const stride = jni.CallIntMethodA(e, bitmap, getRowBytes, null);
         check(e);
         rowBytes = @intCast(stride);
-        const len = rowBytes * @as(usize, @intCast(bitmapHeight));
-        if (alpha.len < len)
-            alpha = gpa.realloc(alpha, len) catch
-                @panic("android font: out of memory growing alpha buffer");
     }
 
-    // 释放所有全局引用及缓冲区，再按需解除线程关联。
+    // 释放所有全局引用，再按需解除线程关联。
     pub fn close() void {
         const e = environment();
         const jni = e.*;
@@ -611,7 +602,6 @@ pub const font = struct {
         for ([_]*anyopaque{
             paint, bounds, metrics, bitmapClass, canvasClass, config,
         }) |value| jni.DeleteGlobalRef(e, value);
-        gpa.free(alpha);
         if (attached) {
             if (vm.*.DetachCurrentThread(vm) != 0)
                 @panic("font JNI thread detach failed");

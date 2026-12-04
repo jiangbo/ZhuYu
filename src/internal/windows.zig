@@ -27,8 +27,6 @@ pub fn dataPath(_: Init, name: []const u8, buf: []u8) []const u8 {
     return buf[0 .. len + tail.len];
 }
 
-pub fn setup(_: std.mem.Allocator) void {}
-
 pub fn localTime(seconds: i64) DateTime {
     // FILETIME 从 1601 年开始，单位为 100 纳秒。
     const fileSeconds = @as(i128, seconds) + 11644473600;

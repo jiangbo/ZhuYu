@@ -7,8 +7,6 @@ const system = @import("../text.zig").system;
 
 const Allocator = std.mem.Allocator;
 
-pub fn setup(_: std.mem.Allocator) void {}
-
 // 应用名称作为浏览器存储键前缀，借用公共层持有的路径缓冲。
 pub fn dataPath(_: std.process.Init, name: []const u8, buf: []u8) []const u8 {
     storage.dataName = core.format(buf, "{s}", .{name});

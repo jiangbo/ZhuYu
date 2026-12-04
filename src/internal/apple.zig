@@ -14,8 +14,6 @@ pub fn dataPath(info: Init, name: []const u8, buf: []u8) []const u8 {
     return core.format(buf, "{s}/Library/Application Support/{s}", .{ home, name });
 }
 
-pub fn setup(_: std.mem.Allocator) void {}
-
 pub const font = struct {
     var base: *anyopaque = undefined; // 保存所选字体，字号变化时复制。
     var current: ?*anyopaque = null; // 当前像素字号的字体。

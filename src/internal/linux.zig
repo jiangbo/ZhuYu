@@ -17,8 +17,6 @@ pub fn dataPath(info: Init, name: []const u8, buf: []u8) []const u8 {
     return core.format(buf, "{s}/.local/share/{s}", .{ home, name });
 }
 
-pub fn setup(_: std.mem.Allocator) void {}
-
 // Linux 系统字体的单例状态，公共图集由 assets.glyph 管理。
 pub const font = struct {
     var library: FT_Library = null; // 当前后端独占的 FreeType 实例。

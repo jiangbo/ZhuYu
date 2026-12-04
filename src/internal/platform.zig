@@ -302,7 +302,6 @@ pub const DateTime = extern struct {
 /// 保存共用 IO，并按应用名称初始化用户数据存储。
 pub fn setup(info: Init, gpa: std.mem.Allocator, dir: ?[]const u8) void {
     io = info.io;
-    backend.setup(gpa);
     if (dir) |name| {
         storage.gpa = gpa;
         storage.dataPath = backend.dataPath(info, name, &storage.pathBuffer);
