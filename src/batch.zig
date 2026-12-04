@@ -68,7 +68,6 @@ pub var commandPeak: usize = 0;
 pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
 
-var vertexBuffer: sk.gfx.Buffer = .{}; // 上传后用于绘制的顶点缓冲。
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
 
@@ -149,7 +148,7 @@ pub fn addCustomCommand(ctx: ?*anyopaque, func: CustomFn) void {
 // 存在未结束的绘制命令时结束它，下一次绘制会创建新命令。
 pub fn endDrawCommand() void {
     if (Group.safety) Group.currentId +%= 1;
-    if (currentDraw()) |draw| draw.end = assets.gpu.vertexCount();
+    if (currentDraw()) |draw| draw.end = vertexCount();
 }
 
 fn currentDraw() ?*DrawCommand {
@@ -178,7 +177,7 @@ fn appendCommand(cmd: Command) void {
 fn ensureDraw(image: Image) *DrawCommand {
     if (currentDraw()) |draw| {
         if (same(draw.view, draw.filter, image)) return draw;
-        draw.end = assets.gpu.vertexCount();
+        draw.end = vertexCount();
     }
     var view = camera.state.camera;
     const area = camera.state.viewRect.size;
@@ -191,7 +190,7 @@ fn ensureDraw(image: Image) *DrawCommand {
     const pip = currentPipeline orelse
         assets.gpu.getViewPipeline(image.view) orelse defaultPipeline;
     appendCommand(.{ .draw = .{
-        .start = assets.gpu.vertexCount(),
+        .start = vertexCount(),
         .view = image.view,
         .pipeline = pip,
         .camera = view,
@@ -235,7 +234,7 @@ pub const Group = struct {
 
             self.view = image.view;
             self.filter = image.filter;
-            self.start = assets.gpu.vertexCount();
+            self.start = vertexCount();
         } else std.debug.assert(same(self.view, self.filter, image));
 
         const size = option.size orelse image.size;
@@ -247,7 +246,7 @@ pub const Group = struct {
             center = center.sub(t.source).mul(t.scale).add(t.target);
         }
 
-        assets.gpu.addVertex(.{
+        assets.vertex.append(&.{.{
             .position = center,
             .layer = image.layer,
             .filter = image.filter,
@@ -259,7 +258,7 @@ pub const Group = struct {
             .addColor = option.addColor,
             .skew = option.skew,
             .snap = option.snap orelse snap,
-        });
+        }});
     }
 
     // 偏移以组的源坐标为单位，只平移本组已写入的实例。
@@ -268,7 +267,7 @@ pub const Group = struct {
         const start = self.start orelse return;
         if (delta.equal(.zero)) return;
         const shift = if (self.transform) |t| delta.mul(t.scale) else delta;
-        assets.gpu.offsetLastVertices(assets.gpu.vertexCount() - start, shift);
+        assets.vertex.offsetFrom(start, shift);
     }
 };
 
@@ -283,11 +282,27 @@ pub fn groupCamera(source: ?camera.Camera) Group {
     return .{ .source = source, .id = Group.currentId };
 }
 
+pub fn vertexCount() u32 {
+    return @intCast(assets.vertex.count());
+}
+
+/// 复制当前命令中从 start 起的顶点，返回重放所需的视图和采样方式。
+/// start 取自本帧的 vertexCount，out 长度为 vertexCount() - start。
+pub fn captureVertices(start: u32, out: []Vertex) Image {
+    const end = vertexCount();
+    std.debug.assert(end > start and out.len == end - start);
+
+    const draw = currentDraw().?;
+    std.debug.assert(start >= draw.start);
+    assets.vertex.copy(start, out);
+    return .{ .view = draw.view, .filter = draw.filter };
+}
+
 // 直接提交调用方准备好的顶点，不修改其绘制设置。
 pub fn drawVertices(image: Image, items: []const Vertex) void {
     if (Group.safety) Group.currentId +%= 1;
     _ = ensureDraw(image);
-    assets.gpu.addVertices(items);
+    assets.vertex.append(items);
 }
 
 pub fn drawDebug(rect: math.Rect) void {
@@ -440,8 +455,9 @@ pub fn drawCamera(image: Image, pos: Vector2, cam: ?camera.Camera, opt: Option) 
 pub fn flush() void {
     endDrawCommand();
 
-    // 在渲染通道开始前提交图片和顶点，保存可能扩容后的缓冲句柄。
-    vertexBuffer = assets.gpu.upload(vertexBuffer);
+    // 在渲染通道开始前提交图片和顶点。
+    assets.gpu.uploadImageUpdates();
+    const buffer = assets.vertex.upload();
 
     var pipeline: sk.gfx.Pipeline = .{}; // 当前渲染通道已绑定的流水线。
     var activePass, var flipY = .{ false, false };
@@ -474,7 +490,7 @@ pub fn flush() void {
                 scissor = .init(pos, clip.size);
                 graphics.applyScissor(pos, clip.size);
             },
-            .draw => |draw| doDraw(draw, viewport.size, flipY, &pipeline),
+            .draw => |draw| doDraw(draw, buffer, viewport.size, flipY, &pipeline),
             .custom => |custom| {
                 custom.func(custom.ctx);
                 pipeline = .{};
@@ -498,7 +514,8 @@ pub fn endDraw() void {
 // 提交一个绘制批次，并更新当前流水线。
 fn doDraw(
     cmd: DrawCommand,
-    viewportSize: Vector2,
+    vertexBuffer: sk.gfx.Buffer,
+    viewport: Vector2,
     flipY: bool,
     pipeline: *sk.gfx.Pipeline,
 ) void {
@@ -511,7 +528,7 @@ fn doDraw(
     }
 
     // Sokol 将浮点视口截断为整数，对齐必须使用同样的实际像素尺寸。
-    const pixels = Vector2.xy(@trunc(viewportSize.x), @trunc(viewportSize.y));
+    const pixels = Vector2.xy(@trunc(viewport.x), @trunc(viewport.y));
     if (pixels.x <= 0 or pixels.y <= 0) return;
     const size = graphics.queryViewSize(cmd.view);
     const scale = cmd.camera.scale.mul(.xy(2, -2)).div(cmd.size);

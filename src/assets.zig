@@ -42,7 +42,7 @@ pub fn init(pack: ?Pack) void {
 // 开始本帧绘制，重置统计并清空顶点，保留暂存区容量。
 pub fn beginDraw() void {
     frameTextCount = 0;
-    gpu.vertices.clearRetainingCapacity();
+    vertex.list.clearRetainingCapacity();
     if (options.font != .static) glyph.offset = 0;
 }
 
@@ -58,6 +58,7 @@ pub fn deinit() void {
     music.deinit();
     if (options.font != .static) glyph.deinit();
     fetch.deinit();
+    vertex.list.deinit(gpa);
     gpu.deinit();
     sk.gfx.destroySampler(sampler.nearest);
     sk.gfx.destroySampler(sampler.linear);
@@ -127,12 +128,53 @@ pub const sampler = struct {
     }
 };
 
+pub const vertex = struct {
+    var list: std.ArrayList(graphics.Vertex) = .empty;
+    var buffer: sk.gfx.Buffer = .{};
+
+    pub fn count() usize {
+        return list.items.len;
+    }
+
+    pub fn append(items: []const graphics.Vertex) void {
+        list.appendSlice(gpa, items) catch oom();
+    }
+
+    // 从 start 起复制 out.len 个顶点。
+    pub fn copy(start: usize, out: []graphics.Vertex) void {
+        @memcpy(out, list.items[start..][0..out.len]);
+    }
+
+    // 平移从 start 到列表末尾的顶点。
+    pub fn offsetFrom(start: usize, delta: Vector2) void {
+        for (list.items[start..]) |*item| item.position = item.position.add(delta);
+    }
+
+    // 在渲染通道开始前上传顶点，返回可能扩容后的缓冲句柄。
+    pub fn upload() sk.gfx.Buffer {
+        if (list.items.len == 0) return buffer;
+        const data = sk.gfx.asRange(list.items);
+        if (sk.gfx.queryBufferSize(buffer) < data.size) {
+            gpu.destroyBuffer(buffer);
+            buffer = gpu.makeBuffer(.{
+                .size = list.capacity * @sizeOf(graphics.Vertex),
+                .usage = .{ .write_transient = true },
+                .label = "batch vertices",
+            });
+        }
+        sk.gfx.writeBufferTransient(.{
+            .src = .{ .data = data },
+            .dst = .{ .buffer = buffer },
+        });
+        return buffer;
+    }
+};
+
 pub const gpu = struct {
     // 统一持有缓冲句柄，提前销毁时移除，退出时释放剩余缓冲。
     var buffers: HashMap(sk.gfx.Buffer, void) = .empty;
     var views: HashMap(graphics.View, ?graphics.Pipeline) = .empty;
     var textureBytes: usize = 0; // 纹理存储估算。
-    var vertices: std.ArrayList(graphics.Vertex) = .empty; // 本帧顶点数据。
     var pipelines: std.ArrayListUnmanaged(sk.gfx.Pipeline) = .empty;
     var shaders: std.ArrayListUnmanaged(sk.gfx.Shader) = .empty;
     // 待提交的图像复制记录，源缓冲和目标图像必须保持有效直到提交。
@@ -173,50 +215,6 @@ pub const gpu = struct {
         const removed = buffers.remove(buffer);
         std.debug.assert(removed);
         sk.gfx.destroyBuffer(buffer);
-    }
-
-    pub fn vertexCount() u32 {
-        return @intCast(vertices.items.len);
-    }
-
-    // 追加单个顶点，容量不足时自动增长。
-    pub fn addVertex(value: graphics.Vertex) void {
-        vertices.append(gpa, value) catch oom();
-    }
-
-    // 追加一组顶点，容量不足时自动增长。
-    pub fn addVertices(values: []const graphics.Vertex) void {
-        vertices.appendSlice(gpa, values) catch oom();
-    }
-
-    pub fn offsetLastVertices(count: usize, delta: Vector2) void {
-        std.debug.assert(count <= vertices.items.len);
-        for (vertices.items[vertices.items.len - count ..]) |*vertex| {
-            vertex.position = vertex.position.add(delta);
-        }
-    }
-
-    // 在渲染通道开始前提交图片更新并上传顶点。
-    // 返回当前有效的缓冲句柄，未扩容时返回原句柄。
-    pub fn upload(buffer: sk.gfx.Buffer) sk.gfx.Buffer {
-        uploadImageUpdates();
-
-        if (vertices.items.len == 0) return buffer;
-        const data = sk.gfx.asRange(vertices.items);
-        var result = buffer;
-        if (sk.gfx.queryBufferSize(buffer) < data.size) {
-            destroyBuffer(buffer);
-            result = makeBuffer(.{
-                .size = vertices.capacity * @sizeOf(graphics.Vertex),
-                .usage = .{ .write_transient = true },
-                .label = "batch vertices",
-            });
-        }
-        sk.gfx.writeBufferTransient(.{
-            .src = .{ .data = data },
-            .dst = .{ .buffer = result },
-        });
-        return result;
     }
 
     // 执行排队的纹理复制，完成后源缓冲可交给 Sokol 销毁。
@@ -264,7 +262,6 @@ pub const gpu = struct {
 
     fn deinit() void {
         updates.deinit(gpa);
-        vertices.deinit(gpa);
         var bufferIt = buffers.keyIterator();
         while (bufferIt.next()) |buffer| sk.gfx.destroyBuffer(buffer.*);
         buffers.deinit(gpa);
@@ -520,7 +517,7 @@ pub const FrameStats = struct {
 };
 
 pub fn frameStats() FrameStats {
-    return .{ .text = frameTextCount, .vertex = gpu.vertexCount() };
+    return .{ .text = frameTextCount, .vertex = vertex.count() };
 }
 
 // 字体初始化或缓存变化时更新，读取统计不触发字形查询。
@@ -551,7 +548,7 @@ pub fn queryTotalStats() TotalStats {
         .sound = sound.cache.count(),
         .music = music.cache.count(),
         .textureBytes = gpu.textureBytes,
-        .vertexCapacity = gpu.vertices.capacity,
+        .vertexCapacity = vertex.list.capacity,
         .memoryUsed = counter.used.load(.monotonic),
         .memoryPeak = counter.max.load(.monotonic),
     };
@@ -559,6 +556,7 @@ pub fn queryTotalStats() TotalStats {
 
 // 动态字体的基准度量、字形缓存与图集上传。
 pub const glyph = if (options.font == .static) struct {} else struct {
+    pub var version: u64 = 0;
     pub var size: f32 = 18; // 字形度量对应的逻辑基准字号。
     pub var lineHeight: f32 = 18; // 默认逻辑行高为一个基准字号。
     pub const CreateGlyph = *const fn (u32, *Buffer) graphics.Glyph;
@@ -604,6 +602,7 @@ pub const glyph = if (options.font == .static) struct {} else struct {
         cache.clearRetainingCapacity();
         fontStats.count = 0;
         fontStats.capacity = estimateGlyphCount(cell);
+        version += 1;
     }
 
     fn deinit() void {
