@@ -30,6 +30,7 @@ pub fn setup(io_: std.Io, gpa_: std.mem.Allocator) std.mem.Allocator {
     io = io_;
     counter = core.Counter.init(gpa_);
     gpa = counter.?.allocator();
+    fetch.setup(io, gpa);
     return gpa;
 }
 
@@ -37,9 +38,17 @@ pub fn setup(io_: std.Io, gpa_: std.mem.Allocator) std.mem.Allocator {
 pub fn init(pack: ?Pack) std.mem.Allocator {
     std.debug.assert(counter != null);
     std.debug.assert(sampler.nearest.id == 0);
-    fetch.init(io, gpa, pack);
+    fetch.init(pack);
     sampler.init();
     return gpa;
+}
+
+/// 借用未压缩的包数据，直到资源模块销毁。
+/// setup 后可在主线程注册多个包。
+/// 同 ID 视为同一资源，保留已有条目。
+pub fn addPack(bytes: []const u8) error{InvalidAssetPack}!void {
+    std.debug.assert(counter != null);
+    return fetch.addPack(bytes);
 }
 
 // 开始本帧绘制，重置统计并清空顶点，保留暂存区容量。

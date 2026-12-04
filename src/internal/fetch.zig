@@ -14,6 +14,9 @@ const image = @import("image.zig");
 const vorbis = @import("vorbis.zig");
 const oom = @import("core.zig").oom;
 
+const packFooterSize = 12;
+const packTailSize = packFooterSize + @sizeOf(u32);
+
 pub const Id = u32;
 pub fn id(path: []const u8) Id {
     return std.hash.Fnv1a_32.hash(path);
@@ -43,6 +46,8 @@ pub const Option = struct {
 };
 const Handler = *const fn (u64, [:0]const u8, anyerror!Content) void;
 const LoadHandler = fn (u64, [:0]const u8, Content) void;
+const Record = union(enum) { raw: []const u8, used };
+
 const Request = struct {
     path: [:0]const u8,
     data: ?[]const u8 = null,
@@ -71,8 +76,8 @@ const Slot = struct {
 
 var gpa: std.mem.Allocator = undefined;
 var io: std.Io = undefined;
-// 仅主线程访问：切片表示待请求的借用数据，null 表示已经请求过。
-var records: std.AutoHashMapUnmanaged(Id, ?[]const u8) = .empty;
+// 仅主线程访问。
+var records: std.AutoHashMapUnmanaged(Id, Record) = .empty;
 var mapping: ?std.Io.File.MemoryMap = null;
 
 // 仅主线程访问的等待队列。
@@ -84,11 +89,14 @@ var packBytes: ?[]const u8 = null;
 var zlibBuffer: []u8 = &.{};
 var started: bool = false; // 仅主线程读写加载器生命周期。
 
-// 保存加载配置；append 模式映射包内数据，首次请求时启动后台线程。
-pub fn init(fileIo: std.Io, gpa_: std.mem.Allocator, pack_: ?Pack) void {
-    std.debug.assert(!started);
+pub fn setup(fileIo: std.Io, gpa_: std.mem.Allocator) void {
     io = fileIo;
     gpa = gpa_;
+}
+
+// 加载文件包或可执行文件末尾的资源包。
+pub fn init(pack_: ?Pack) void {
+    std.debug.assert(!started);
     if (options.append) {
         std.debug.assert(pack_ == null);
         return initExecutable() catch |err| {
@@ -96,6 +104,7 @@ pub fn init(fileIo: std.Io, gpa_: std.mem.Allocator, pack_: ?Pack) void {
         };
     }
     const cfg = pack_ orelse return;
+    if (records.contains(id(cfg.path))) @panic("duplicate pack path");
     tryLoad(cfg.path, 0, packLoaded, .{
         .kind = if (cfg.zlibSize != null) .zlib else .bytes,
         .free = false,
@@ -106,9 +115,16 @@ pub fn init(fileIo: std.Io, gpa_: std.mem.Allocator, pack_: ?Pack) void {
 fn packLoaded(_: u64, path: [:0]const u8, result: anyerror!Content) void {
     const content = result catch |err| loadFailed(path, err);
     const bytes = content.bytes;
-    initPack(bytes) catch |err| {
-        std.debug.panic("asset pack {s}: {}", .{ path, err });
-    };
+    const cfg = pack.?;
+    if (bytes.len < packTailSize or bytes.len != cfg.size) {
+        loadFailed(path, error.InvalidAssetPack);
+    }
+    const tail = bytes[bytes.len - packTailSize ..];
+    const crc = std.mem.readInt(u32, tail[0..4], .little);
+    const size = std.mem.readInt(u32, tail[8..12], .little);
+    const invalid = size != cfg.size or crc != cfg.crc;
+    if (invalid) loadFailed(path, error.InvalidAssetPack);
+    addPack(bytes) catch |err| loadFailed(path, err);
     packBytes = bytes;
 }
 
@@ -122,49 +138,46 @@ fn initExecutable() !void {
         .populate = false,
     });
     errdefer mapped.destroy(io);
-    try initPack(mapped.memory);
+    try addPack(mapped.memory);
     mapping = mapped;
 }
 
-// 借用有效资源包，调用方保留字节直到文件模块销毁。
-pub fn initPack(bytes: []const u8) error{InvalidAssetPack}!void {
-    const entrySize, const footerSize = .{ 12, 12 };
-    const tailSize = footerSize + @sizeOf(u32);
-    if (bytes.len < tailSize or !std.mem.endsWith(u8, bytes, "b0b0")) {
+pub fn addPack(bytes: []const u8) error{InvalidAssetPack}!void {
+    const entrySize = 12;
+    if (bytes.len < packTailSize or !std.mem.endsWith(u8, bytes, "b0b0")) {
         return error.InvalidAssetPack;
     }
-    const footerStart = bytes.len - footerSize;
-    const footer = bytes[footerStart..][0..footerSize];
+    const footer = bytes[bytes.len - packFooterSize ..];
     const fileCount = std.mem.readInt(u32, footer[0..4], .little);
     const size = std.mem.readInt(u32, footer[4..8], .little);
-    if (size < tailSize or size > bytes.len) return error.InvalidAssetPack;
-    if (fileCount > (size - tailSize) / entrySize) return error.InvalidAssetPack;
-    const crcStart = bytes.len - tailSize;
+    if (size < packTailSize or size > bytes.len) return error.InvalidAssetPack;
+    if (fileCount > (size - packTailSize) / entrySize) return error.InvalidAssetPack;
+    const crcStart = bytes.len - packTailSize;
     const indexStart = crcStart - fileCount * entrySize;
     const crc = std.mem.readInt(u32, bytes[crcStart..][0..4], .little);
     var checksum = std.hash.Crc32.init();
     checksum.update(bytes[indexStart..crcStart]);
     checksum.update(footer[0..8]);
     if (checksum.final() != crc) return error.InvalidAssetPack;
-    if (pack) |cfg| {
-        if (size != bytes.len or size != cfg.size or crc != cfg.crc) {
-            return error.InvalidAssetPack;
-        }
+    const data = bytes[bytes.len - size .. indexStart];
+    const entries = std.mem.bytesAsSlice([entrySize]u8, bytes[indexStart..crcStart]);
+    for (entries) |*entry| {
+        const offset = std.mem.readInt(u32, entry[4..8], .little);
+        const length = std.mem.readInt(u32, entry[8..12], .little);
+        if (@as(u64, offset) + length > data.len) return error.InvalidAssetPack;
     }
 
-    const start = bytes.len - size;
-    records.ensureUnusedCapacity(gpa, fileCount) catch oom();
-    for (0..fileCount) |i| {
-        const entry = bytes[indexStart + i * entrySize ..][0..entrySize];
+    var added: usize = 0;
+    for (entries) |*entry| {
         const hash = std.mem.readInt(u32, entry[0..4], .little);
-        const offset = start + std.mem.readInt(u32, entry[4..8], .little);
+        const record = records.getOrPut(gpa, hash) catch oom();
+        if (record.found_existing) continue;
+        const offset = std.mem.readInt(u32, entry[4..8], .little);
         const length = std.mem.readInt(u32, entry[8..12], .little);
-        const record = records.getOrPutAssumeCapacity(hash);
-        if (record.found_existing) {
-            std.debug.assert(record.value_ptr.* == null);
-        } else record.value_ptr.* = bytes[offset..][0..length];
+        record.value_ptr.* = .{ .raw = data[offset..][0..length] };
+        added += 1;
     }
-    std.log.info("loaded asset pack: {} files", .{fileCount});
+    std.log.info("asset pack added {} of {} entries", .{ added, fileCount });
 }
 
 pub fn count() usize {
@@ -190,10 +203,12 @@ pub fn tryLoad(path: []const u8, index: u64, handler: Handler, option: Option) v
     var data: ?[]const u8 = null;
     var packFile: ?Pack.File = null;
     if (entry.found_existing) {
-        data = entry.value_ptr.* orelse
-            std.debug.panic("asset already requested: {s}", .{path});
-    } else if (!options.append) packFile = findPackFile(fileId);
-    entry.value_ptr.* = null;
+        data = switch (entry.value_ptr.*) {
+            .raw => |raw| raw,
+            .used => std.debug.panic("already requested: {s}", .{path}),
+        };
+    } else packFile = findPackFile(fileId);
+    entry.value_ptr.* = .used;
     std.log.info("loading {s}", .{path});
     // 首次请求时启动加载器；Web 通过 JS 发起请求，不创建线程。
     if (!started) {
@@ -242,7 +257,7 @@ pub fn update() void {
             else |_| {
                 const fileId = id(path);
                 if (request.data) |data| {
-                    records.getPtr(fileId).?.* = data;
+                    records.getPtr(fileId).?.* = .{ .raw = data };
                 } else _ = records.remove(fileId);
             }
             request.handler(request.index, path, slot.result);
