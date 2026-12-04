@@ -8,8 +8,14 @@ const Vector2 = math.Vector2;
 pub const Camera = struct {
     position: Vector2 = .zero,
     scale: Vector2 = .one,
+    snap: bool = false, // 投影平移是否对齐到实际像素。
 
     pub const window: Camera = .{};
+
+    // 重置位置和缩放，保留 snap 设置。
+    pub fn reset(self: *Camera) void {
+        self.position, self.scale = .{ .zero, .one };
+    }
 
     // 将平台界面尺寸转换为渲染像素，供触摸控件布局和绘制共用。
     pub fn windowDpi() Camera {
@@ -48,44 +54,19 @@ pub const Camera = struct {
 // 当前绘制坐标状态，由 batch 在开始绘制、切换目标和视口时更新。
 pub const State = struct {
     camera: Camera, // 当前批次的基准相机，记录时保存快照。
-    snap: bool, // 当前批次是否将投影平移对齐到实际像素。
     size: Vector2, // 当前绘制的逻辑尺寸。
     viewRect: math.Rect, // 当前绘制使用的实际像素视口。
 };
 
 pub var state: State = undefined;
 
-fn current() Camera {
-    return custom orelse state.camera;
-}
-
-// 当前绘制相机使用窗口坐标。
-pub fn isWindow() bool {
-    return std.meta.eql(current(), Camera.window);
-}
-
-// 当前绘制相机每个坐标单位对应的目标像素数。
-pub fn queryPixelScale() Vector2 {
-    return current().pixelScale();
-}
-
-pub var custom: ?Camera = null; // null 表示直接使用批次坐标。
 pub var main: Camera = .window;
-// 主相机的默认投影取整设置，由 beginDraw 保存到当前绘制状态。
-pub var snap: bool = false;
 pub var size: Vector2 = undefined; // 默认游戏逻辑尺寸，不随窗口像素尺寸变化。
 pub var bound: Vector2 = undefined;
 
 pub fn init(cameraSize: Vector2) void {
-    main, custom = .{ .window, null };
+    main = .window;
     size, bound = .{ cameraSize, cameraSize };
-}
-
-// 替换绘制的源相机，返回调用前的设置供恢复。
-pub fn useCustom(value: ?Camera) ?Camera {
-    const previous = custom;
-    custom = value;
-    return previous;
 }
 
 pub fn toWindow(point: Vector2) Vector2 {

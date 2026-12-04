@@ -688,13 +688,13 @@ pub const Gamepad = struct {
         if (self.buttonsFrame != frame and self.stickFrame != frame) return null;
         const previous = camera.state;
         batch.useViewport(.init(.zero, window.size), window.size);
-        batch.useCamera(self.buttonCamera, false);
+        batch.useCamera(self.buttonCamera);
         return previous;
     }
 
     pub fn end(previous: camera.State) void {
         batch.useViewport(previous.viewRect, previous.size);
-        batch.useCamera(previous.camera, previous.snap);
+        batch.useCamera(previous.camera);
     }
 
     pub fn draw(self: *const Gamepad) void {

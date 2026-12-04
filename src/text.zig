@@ -116,7 +116,7 @@ fn layout(
 
     var next: ?usize = null;
     var count: usize = 0;
-    var group: batch.Group = if (render) batch.group() else undefined;
+    var group: batch.ImageGroup = if (render) batch.imageGroup() else undefined;
     var width: f32, var line: f32 = .{ 0, 1 };
     var maxWidth: f32 = 0;
     var iterator = Utf8View.initUnchecked(text).iterator();

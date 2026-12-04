@@ -195,14 +195,12 @@ pub fn draw(option: Option) void {
     }
     last = frame;
 
-    const source = camera.useCustom(null);
+    const source = batch.swapCamera(null);
+    defer _ = batch.swapCamera(source);
     const previous = camera.state;
-    const switchCamera = !camera.isWindow();
-    if (switchCamera) batch.useCamera(.window, false);
-    defer {
-        if (switchCamera) batch.useCamera(previous.camera, previous.snap);
-        _ = camera.useCustom(source);
-    }
+    const switchCamera = !batch.isWindow();
+    if (switchCamera) batch.useCamera(.window);
+    defer if (switchCamera) batch.useCamera(previous.camera);
 
     const padding = Vector2.xy(10, 9);
     const origin = option.position.add(padding);

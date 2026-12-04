@@ -67,6 +67,7 @@ pub var commandPeak: usize = 0;
 // 满时提供更大的列表，保留原有命令及顺序。缓冲区仍由调用方管理。
 pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
+var sourceCamera: ?camera.Camera = null;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
@@ -90,10 +91,11 @@ pub fn init(cmds: []Command, image: ?Image) void {
 pub fn beginDraw(color: Color, pass: RenderPass) void {
     // 必须先调用 batch.init 创建默认流水线。
     std.debug.assert(defaultPipeline.id != 0);
+    std.debug.assert(sourceCamera == null);
     assets.beginDraw();
     commands.clearRetainingCapacity();
     flushed = false;
-    camera.state.camera, camera.state.snap = .{ camera.main, camera.snap };
+    camera.state.camera = camera.main;
     useTarget(color, pass);
 }
 
@@ -112,11 +114,34 @@ pub fn usePipeline(pipeline: ?graphics.Pipeline) void {
     currentPipeline = pipeline;
 }
 
-// 没有自定义源相机时，切换后续批次的基准相机和投影取整设置。
-pub fn useCamera(view: camera.Camera, cameraSnap: bool) void {
-    std.debug.assert(camera.custom == null);
+// 切换后续批次的基准相机。调用前需清除临时源相机。
+pub fn useCamera(view: camera.Camera) void {
+    std.debug.assert(sourceCamera == null);
     endDrawCommand();
-    camera.state.camera, camera.state.snap = .{ view, cameraSnap };
+    camera.state.camera = view;
+}
+
+// 替换绘制的源相机，不切批。null 使用批次坐标。
+// 返回旧相机，供调用方恢复。
+pub fn swapCamera(view: ?camera.Camera) ?camera.Camera {
+    const previous = sourceCamera;
+    sourceCamera = view;
+    return previous;
+}
+
+fn currentCamera() camera.Camera {
+    return sourceCamera orelse camera.state.camera;
+}
+
+// 当前绘制坐标系是否为窗口坐标。
+pub fn isWindow() bool {
+    const view = currentCamera();
+    return view.position.equal(.zero) and view.scale.equal(.one);
+}
+
+// 当前绘制坐标系中每个单位对应的目标像素数。
+pub fn queryPixelScale() Vector2 {
+    return currentCamera().pixelScale();
 }
 
 // 设置目标像素区域和对应的逻辑尺寸，同时重置裁剪区域。
@@ -147,7 +172,7 @@ pub fn addCustomCommand(ctx: ?*anyopaque, func: CustomFn) void {
 
 // 存在未结束的绘制命令时结束它，下一次绘制会创建新命令。
 pub fn endDrawCommand() void {
-    if (Group.safety) Group.currentId +%= 1;
+    if (ImageGroup.safety) ImageGroup.currentId +%= 1;
     if (currentDraw()) |draw| draw.end = vertexCount();
 }
 
@@ -182,7 +207,7 @@ fn ensureDraw(image: Image) *DrawCommand {
     var view = camera.state.camera;
     const area = camera.state.viewRect.size;
     const pixels: Vector2 = .xy(@trunc(area.x), @trunc(area.y));
-    if (camera.state.snap and pixels.x > 0 and pixels.y > 0) {
+    if (view.snap and pixels.x > 0 and pixels.y > 0) {
         // 坐标转换与 GPU 投影共用同一份按实际视口像素对齐的相机。
         const scale = view.scale.mul(pixels.div(camera.state.size));
         view.position = view.position.mul(scale).round().div(scale);
@@ -210,7 +235,7 @@ const Transform = struct {
     target: Vector2,
 };
 
-pub const Group = struct {
+pub const ImageGroup = struct {
     view: graphics.View = undefined,
     filter: graphics.Filter = undefined,
     source: ?camera.Camera,
@@ -222,7 +247,7 @@ pub const Group = struct {
     const Id = if (safety) usize else void;
     var currentId: Id = if (safety) 0 else {};
 
-    pub fn draw(self: *Group, image: Image, pos: Vector2, option: Option) void {
+    pub fn draw(self: *ImageGroup, image: Image, pos: Vector2, option: Option) void {
         std.debug.assert(!flushed and (!safety or self.id == currentId));
         if (self.start == null) {
             const target = ensureDraw(image).camera;
@@ -262,7 +287,7 @@ pub const Group = struct {
     }
 
     // 偏移以组的源坐标为单位，只平移本组已写入的实例。
-    pub fn offset(self: *const Group, delta: Vector2) void {
+    pub fn offset(self: *const ImageGroup, delta: Vector2) void {
         std.debug.assert(!flushed and (!safety or self.id == currentId));
         const start = self.start orelse return;
         if (delta.equal(.zero)) return;
@@ -272,14 +297,14 @@ pub const Group = struct {
 };
 
 // 首张图片决定组的纹理和采样。开新组、组外提交或切批前先用完旧组。
-pub fn group() Group {
-    return groupCamera(camera.custom);
+pub fn imageGroup() ImageGroup {
+    return imageGroupCamera(sourceCamera);
 }
 
-pub fn groupCamera(source: ?camera.Camera) Group {
+pub fn imageGroupCamera(source: ?camera.Camera) ImageGroup {
     std.debug.assert(!flushed);
-    if (Group.safety) Group.currentId +%= 1;
-    return .{ .source = source, .id = Group.currentId };
+    if (ImageGroup.safety) ImageGroup.currentId +%= 1;
+    return .{ .source = source, .id = ImageGroup.currentId };
 }
 
 pub fn vertexCount() u32 {
@@ -305,7 +330,7 @@ pub const VertexOption = struct {
 
 // 在批次坐标中以原点为中心等比缩放，再平移。
 pub fn drawVertices(image: Image, items: []const Vertex, opt: VertexOption) void {
-    if (Group.safety) Group.currentId +%= 1;
+    if (ImageGroup.safety) ImageGroup.currentId +%= 1;
     _ = ensureDraw(image);
     const start = assets.vertex.count();
     assets.vertex.appendSlice(items);
@@ -435,7 +460,7 @@ pub fn drawNine(nine: graphics.NineImage, rect: math.Rect) void {
     const dstW = [_]f32{ left, centerW, right };
     const dstH = [_]f32{ top, centerH, bottom };
 
-    var pieces = group();
+    var pieces = imageGroup();
     for (0..3) |row| {
         for (0..3) |col| {
             const srcPos = Vector2.xy(srcX[col], srcY[row]);
@@ -450,12 +475,12 @@ pub fn drawNine(nine: graphics.NineImage, rect: math.Rect) void {
 
 // 使用当前源相机绘制图片，未设置时直接使用批次坐标。
 pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
-    drawCamera(image, pos, camera.custom, option);
+    drawCamera(image, pos, sourceCamera, option);
 }
 
 // 使用指定的源相机绘制图片，null 直接使用批次坐标。
 pub fn drawCamera(image: Image, pos: Vector2, cam: ?camera.Camera, opt: Option) void {
-    var single = groupCamera(cam);
+    var single = imageGroupCamera(cam);
     single.draw(image, pos, opt);
 }
 
