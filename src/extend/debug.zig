@@ -276,7 +276,7 @@ fn drawStats(stats: assets.FrameStats, commandCount: usize) void {
         "后端", "{s}", .{@tagName(graphics.queryBackend())},
         "帧率", "{}", .{fps});
     drawStat(.timing, "帧时",
-        "总计", "{d:.2} ms", .{frameTime},
+        "间隔", "{d:.2} ms", .{frameTime},
         "用时", "{d:.2} ms", .{usedTime});
     drawStat(.window, "窗口",
         "像素", "{d:.0}x{d:.0}", .{ window.size.x, window.size.y },
