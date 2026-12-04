@@ -1,7 +1,6 @@
 const std = @import("std");
 
 const math = @import("internal/math.zig");
-const key = @import("window.zig").key;
 
 const Vector2 = math.Vector2;
 
@@ -87,13 +86,6 @@ pub fn worldRect() math.Rect {
     return .init(main.position, size.div(main.scale));
 }
 
-pub fn control(distance: f32) void {
-    if (key.held(.UP)) main.position.y -= distance;
-    if (key.held(.DOWN)) main.position.y += distance;
-    if (key.held(.LEFT)) main.position.x -= distance;
-    if (key.held(.RIGHT)) main.position.x += distance;
-}
-
 pub fn clampBound() void {
     const space = bound.sub(size.div(main.scale));
     const min = space.min(.zero).scale(0.5);
@@ -127,13 +119,13 @@ pub fn smoothFollow(pos: Vector2, speed: f32, delta: f32) void {
 
     if (@abs(distance.x) < 1) main.position.x = target.x else {
         var moved = distance.x * smooth;
-        if (@abs(moved) < 1) moved = math.ceilAway(moved);
+        if (@abs(moved) < 1) moved = @floatFromInt(std.math.sign(moved));
         main.position.x += moved;
     }
 
     if (@abs(distance.y) < 1) main.position.y = target.y else {
         var moved = distance.y * smooth;
-        if (@abs(moved) < 1) moved = math.ceilAway(moved);
+        if (@abs(moved) < 1) moved = @floatFromInt(std.math.sign(moved));
         main.position.y += moved;
     }
     clampBound();

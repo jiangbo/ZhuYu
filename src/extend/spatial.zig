@@ -352,13 +352,8 @@ pub const SolidMask = struct {
         var iter = self.grid.indicesInRect(body.toRect());
         while (iter.next()) |index| {
             if (!self.bits.isSet(index)) continue;
-            switch (body) {
-                .rect => return true,
-                .circle => |circle| {
-                    const tile = self.grid.indexToRect(index);
-                    if (circle.separate(tile) != null) return true;
-                },
-            }
+            if (body == .rect) return true;
+            if (overlapsRect(body, self.grid.indexToRect(index))) return true;
         }
         return false;
     }
@@ -679,7 +674,7 @@ fn overlapsRect(body: Shape, rect: Rect) bool {
     if (rect.size.x <= 0 or rect.size.y <= 0) return false;
     return switch (body) {
         .rect => |r| r.intersect(rect),
-        .circle => |c| c.separate(rect) != null,
+        inline else => |shape| shape.separate(rect) != null,
     };
 }
 

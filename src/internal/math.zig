@@ -16,10 +16,6 @@ pub fn sinInt(T: type, angle: f32, min: T, max: T) T {
     return @intFromFloat(@round(result));
 }
 
-pub fn ceilAway(value: f32) f32 {
-    return if (value > 0) @ceil(value) else @floor(value);
-}
-
 /// 缓动进度，输入 t 为 0～1；back 系列允许输出超出此范围。
 /// In 由慢到快，Out 由快到慢，InOut 两端慢、中间快。
 pub const ease = struct {
@@ -135,7 +131,7 @@ pub const Vector2 = extern struct {
     }
 
     pub fn toVector3(self: Vector2, z: f32) Vector3 {
-        return .{ .x = self.x, .y = self.y, .z = z };
+        return .init(self.x, self.y, z);
     }
 
     pub fn add(self: Vector2, other: Vector2) Vector2 {
@@ -297,8 +293,8 @@ pub const Vector3 = extern struct {
 
     pub const zero = Vector3{ .x = 0, .y = 0, .z = 0 };
 
-    pub fn init(x: f32, y: f32) Vector3 {
-        return .{ .x = x, .y = y, .z = 1 };
+    pub fn init(x: f32, y: f32, z: f32) Vector3 {
+        return .{ .x = x, .y = y, .z = z };
     }
 };
 
@@ -309,10 +305,6 @@ pub const Rect = extern struct {
     pub const zero = Rect{ .min = .zero, .size = .zero };
 
     pub fn init(position: Vector2, sizeV: Vector2) Rect {
-        return Rect{ .min = position, .size = sizeV };
-    }
-
-    pub fn rect(position: Vector2, sizeV: Vector2) Rect {
         return Rect{ .min = position, .size = sizeV };
     }
 
@@ -391,7 +383,7 @@ pub const Rect = extern struct {
         const T = @TypeOf(other);
         if (T == Rect) return self.intersectRect(other);
         if (T == Circle) return self.intersectCircle(other);
-        if (T == AxisCapsule) return self.intersectCapsule(other);
+        if (T == AxisCapsule) return other.intersect(self);
         @compileError("unsupported Rect.intersect type");
     }
 
@@ -406,17 +398,13 @@ pub const Rect = extern struct {
         return closest.sub(circle.center).length2() <= circle.radius * circle.radius;
     }
 
-    fn intersectCapsule(self: Rect, capsule: AxisCapsule) bool {
-        const c1, const r1, const c2 = capsule.parts();
-        return self.intersect(r1) or self.intersect(c1) or
-            self.intersect(c2);
-    }
-
     /// 返回把 self 推出 other 的最短位移；不重叠或相切时返回 null。
     pub fn separate(self: Rect, other: anytype) ?Vector2 {
         const T = @TypeOf(other);
         if (T == Rect) return self.separateRect(other);
-        if (T == Circle) return if (other.separate(self)) |push| push.neg() else null;
+        if (T == Circle or T == AxisCapsule) {
+            return if (other.separate(self)) |push| push.neg() else null;
+        }
         @compileError("unsupported Rect.separate type");
     }
 
@@ -452,7 +440,7 @@ pub const Rect = extern struct {
             hit.rectPair = true;
             return hit;
         }
-        if (T == Circle) {
+        if (T == Circle or T == AxisCapsule) {
             // 交换移动方和目标后，位移和返回的法线都反向。
             const hit = other.sweep(self, delta.neg()) orelse return null;
             return .{ .fraction = hit.fraction, .normal = hit.normal.neg() };
@@ -503,6 +491,9 @@ pub const Circle = struct {
         const T = @TypeOf(other);
         if (T == Rect) return self.separateRect(other);
         if (T == Circle) return self.separateCircle(other);
+        if (T == AxisCapsule) {
+            return if (other.separate(self)) |push| push.neg() else null;
+        }
         @compileError("unsupported Circle.separate type");
     }
 
@@ -551,17 +542,21 @@ pub const Circle = struct {
     /// 允许沿边滑动和相切。重叠时允许朝最近的边界退开。
     pub fn sweep(self: Circle, other: anytype, delta: Vector2) ?Shape.Hit {
         const T = @TypeOf(other);
-        if (T == Rect) return castRoundRect(self, delta, other);
+        if (T == Rect) return castRoundRect(self, delta, other, false);
         if (T == Circle) {
             const target = Circle.init(other.center, self.radius + other.radius);
             return castCircle(self.center, delta, target, false);
+        }
+        if (T == AxisCapsule) {
+            const hit = other.sweep(self, delta.neg()) orelse return null;
+            return .{ .fraction = hit.fraction, .normal = hit.normal.neg() };
         }
         @compileError("unsupported Circle.sweep type");
     }
 };
 
 pub const AxisCapsule = struct {
-    const Parts = struct { Circle, Rect, Circle };
+    /// 胶囊的外接矩形。短边为直径，长边决定轴向。
     rect: Rect = .{},
 
     pub fn init(rect: Rect) AxisCapsule {
@@ -581,60 +576,57 @@ pub const AxisCapsule = struct {
     }
 
     pub fn contains(self: AxisCapsule, point: Vector2) bool {
-        const c1, const rect, const c2 = self.parts();
-        return rect.contains(point) or c1.contains(point) or
-            c2.contains(point);
+        const axis, const radius = self.spine();
+        return Circle.init(point, radius).intersect(axis);
     }
 
     pub fn intersect(self: AxisCapsule, other: anytype) bool {
-        const T = @TypeOf(other);
-        if (T == Rect) return other.intersectCapsule(self);
-        if (T == Circle) return self.intersectCircle(other);
-        if (T == AxisCapsule) return self.intersectCapsule(other);
-        @compileError("unsupported AxisCapsule.intersect type");
+        const circle, const target = self.circleAndRect(other);
+        return circle.intersect(target);
     }
 
-    fn intersectCircle(self: AxisCapsule, circle: Circle) bool {
-        const c1, const rect, const c2 = self.parts();
-        return circle.intersect(rect) or circle.intersect(c1) or
-            circle.intersect(c2);
+    pub fn separate(self: AxisCapsule, other: anytype) ?Vector2 {
+        const circle, const target = self.circleAndRect(other);
+        return circle.separate(target);
     }
 
-    fn intersectCapsule(self: AxisCapsule, other: AxisCapsule) bool {
-        const c1, const rect, const c2 = self.parts();
-        return other.intersect(rect) or other.intersect(c1) or
-            other.intersect(c2);
+    pub fn rayCast(self: AxisCapsule, start: Vector2, delta: Vector2) ?f32 {
+        const axis, const radius = self.spine();
+        const hit = castRoundRect(.init(start, radius), delta, axis, true) orelse
+            return null;
+        return hit.fraction;
     }
 
-    fn parts(self: AxisCapsule) Parts {
-        const rect = self.rect;
-        const radius = @min(rect.size.x, rect.size.y) * 0.5;
+    pub fn sweep(self: AxisCapsule, other: anytype, delta: Vector2) ?Shape.Hit {
+        const circle, const target = self.circleAndRect(other);
+        return circle.sweep(target, delta);
+    }
 
-        if (rect.size.x >= rect.size.y) {
-            const pos = rect.min.addX(radius);
-            const rectWidth = rect.size.x - radius * 2;
+    // 用零宽或零高的矩形表示胶囊轴线。宽高相等时轴线退化成一点。
+    fn spine(self: AxisCapsule) struct { Rect, f32 } {
+        const radius = @min(self.rect.size.x, self.rect.size.y) * 0.5;
+        return .{ self.rect.pad(.all(radius)), radius };
+    }
 
-            return .{
-                .init(pos.addY(radius), radius),
-                .init(pos, .xy(rectWidth, rect.size.y)),
-                .init(pos.addXY(rectWidth, radius), radius),
-            };
-        }
-
-        const pos = rect.min.addY(radius);
-        const rectHeight = rect.size.y - radius * 2;
-
-        return .{
-            .init(pos.addX(radius), radius),
-            .init(pos, .xy(rect.size.x, rectHeight)),
-            .init(pos.addXY(radius, rectHeight), radius),
+    // 将移动方的轴线长度扩到目标上，半径加到移动的圆上。
+    fn circleAndRect(self: AxisCapsule, other: anytype) struct { Circle, Rect } {
+        const axis, const radius = self.spine();
+        const target, const padding = switch (@TypeOf(other)) {
+            Rect => .{ other, @as(f32, 0) },
+            Circle => .{ Rect.init(other.center, .zero), other.radius },
+            AxisCapsule => other.spine(),
+            else => @compileError("unsupported AxisCapsule collision type"),
         };
+        const min = target.min.sub(axis.size.scale(0.5));
+        const circle = Circle.init(self.rect.center(), radius + padding);
+        return .{ circle, .init(min, target.size.add(axis.size)) };
     }
 };
 
 pub const Shape = union(enum) {
     rect: Rect,
     circle: Circle,
+    capsule: AxisCapsule,
 
     pub const Hit = struct {
         /// 首次接触占请求位移的比例，范围为 [0, 1]。
@@ -650,6 +642,7 @@ pub const Shape = union(enum) {
         return switch (self) {
             .rect => |rect| rect.center(),
             .circle => |circle| circle.center,
+            .capsule => |capsule| capsule.rect.center(),
         };
     }
 
@@ -798,15 +791,22 @@ fn castCircle(start: Vector2, offset: Vector2, circle: Circle, touch: bool) ?Sha
     return .{ .fraction = @floatCast(fraction), .normal = normal };
 }
 
-fn castRoundRect(circle: Circle, offset: Vector2, rect: Rect) ?Shape.Hit {
+fn castRoundRect(
+    circle: Circle,
+    offset: Vector2,
+    rect: Rect,
+    comptime touch: bool,
+) ?Shape.Hit {
     const start = circle.center;
     const min, const max = .{ rect.min, rect.max() };
     const radius = circle.radius;
-    if (radius == 0) return castRect(start, offset, min, max, false);
+    if (radius == 0) return castRect(start, offset, min, max, touch);
 
     const gap = start.sub(rect.closestPoint(start));
     const distance2 = gap.length2();
-    if (distance2 < radius * radius) {
+    const radius2 = radius * radius;
+    if (touch and distance2 <= radius2) return .{ .fraction = 0, .normal = .zero };
+    if (distance2 < radius2) {
         const pad = Vector2.all(radius);
         const normal = if (distance2 > 0)
             gap.scale(1 / @sqrt(distance2))
@@ -816,15 +816,15 @@ fn castRoundRect(circle: Circle, offset: Vector2, rect: Rect) ?Shape.Hit {
     }
 
     // 扩出的圆角矩形是两条矩形带与四个角圆的并集。
-    var first = castRect(start, offset, min.addX(-radius), max.addX(radius), false);
-    if (castRect(start, offset, min.addY(-radius), max.addY(radius), false)) |hit| {
+    var first = castRect(start, offset, min.addX(-radius), max.addX(radius), touch);
+    if (castRect(start, offset, min.addY(-radius), max.addY(radius), touch)) |hit| {
         if (first == null or hit.fraction < first.?.fraction) first = hit;
     }
 
     const corners = [_]Vector2{ min, .xy(min.x, max.y), .xy(max.x, min.y), max };
     for (corners) |corner| {
         const cap = Circle.init(corner, radius);
-        const hit = castCircle(start, offset, cap, false) orelse continue;
+        const hit = castCircle(start, offset, cap, touch) orelse continue;
         if (first == null or hit.fraction < first.?.fraction) first = hit;
     }
     const hit = first orelse return null;

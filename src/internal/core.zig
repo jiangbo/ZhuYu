@@ -23,17 +23,6 @@ pub fn toIndex(T: type, value: anytype) T {
     };
 }
 
-// 按内存布局重新解释值，调用方保证字段布局相符。
-pub fn reinterpret(comptime T: type, value: anytype) T {
-    const Value = @TypeOf(value);
-    if (@sizeOf(T) != @sizeOf(Value)) {
-        @compileError("types must have the same size");
-    }
-    // 本地副本满足两种类型的对齐，转换后返回值而非指针。
-    const source: Value align(@max(@alignOf(T), @alignOf(Value))) = value;
-    return @as(*const T, @ptrCast(&source)).*;
-}
-
 // 按小端字节序读取整数。
 pub fn readInt(comptime T: type, bytes: anytype) T {
     return std.mem.readInt(T, bytes, .little);

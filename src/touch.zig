@@ -771,6 +771,12 @@ pub const Gamepad = struct {
                 batch.drawRect(rect, .{ .color = border });
                 batch.drawRect(rect.pad(.all(1.5)), .{ .color = fill });
             },
+            .capsule => |capsule| {
+                const rect = capsule.rect;
+                if (down) batch.drawAxisCapsule(rect.pad(.all(-ring)), fill);
+                batch.drawAxisCapsule(rect, border);
+                batch.drawAxisCapsule(rect.pad(.all(1.5)), fill);
+            },
         }
     }
 };

@@ -83,7 +83,7 @@ pub const Button = struct {
         text: text.Option = .{},
     };
 
-    shape: math.Shape, // 命中和绘制共用的矩形或圆形区域。
+    shape: math.Shape, // 命中和绘制共用的区域。
     event: u16,
     // 缺省时沿用菜单设置，独立按钮缺省在松开时触发。
     trigger: ?Click.Trigger = null,
@@ -116,6 +116,7 @@ pub const Button = struct {
                 .anchor = .center,
                 .color = color,
             }),
+            .capsule => batch.drawAxisCapsule(rect, color),
         };
 
         var image = assets.getImageById(visual.image orelse return).?;

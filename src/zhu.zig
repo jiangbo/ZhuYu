@@ -5,7 +5,7 @@ pub const imgui = sokol.imgui;
 pub const time = sokol.time;
 
 pub const batch = batchMod;
-pub const camera = @import("camera.zig");
+pub const camera = cameraMod;
 pub const codec = @import("internal/codec.zig");
 pub const graphics = @import("graphics.zig");
 pub const storage = platform.storage;
@@ -16,8 +16,9 @@ pub const window = windowMod;
 const assetsMod = @import("assets.zig");
 const audioMod = @import("audio.zig");
 const batchMod = @import("batch.zig");
+const cameraMod = @import("camera.zig");
 const core = @import("internal/core.zig");
-const math = @import("internal/math.zig");
+const mathMod = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
 const windowMod = @import("window.zig");
 
@@ -107,16 +108,16 @@ pub const Camera = camera.Camera;
 
 pub const Timer = core.Timer;
 pub const DateTime = platform.DateTime;
-pub const ease = math.ease;
+pub const ease = mathMod.ease;
 pub const enums = core.enums;
-pub const Vector = math.Vector;
-pub const Vector2 = math.Vector2;
-pub const Vector3 = math.Vector3;
-pub const Vector4 = math.Vector4;
-pub const Rect = math.Rect;
-pub const Circle = math.Circle;
-pub const AxisCapsule = math.AxisCapsule;
-pub const Shape = math.Shape;
+pub const Vector = mathMod.Vector;
+pub const Vector2 = mathMod.Vector2;
+pub const Vector3 = mathMod.Vector3;
+pub const Vector4 = mathMod.Vector4;
+pub const Rect = mathMod.Rect;
+pub const Circle = mathMod.Circle;
+pub const AxisCapsule = mathMod.AxisCapsule;
+pub const Shape = mathMod.Shape;
 pub const random = core.random;
 pub const dateTimeBufferSize = platform.dateTimeBufferSize;
 
@@ -130,12 +131,11 @@ pub const android = struct {
     pub const panic = @import("internal/android.zig").panic;
 };
 
-pub const epsilon = math.epsilon;
+pub const epsilon = mathMod.epsilon;
 
-pub const clamp = math.clamp;
-pub const percentInt = math.percentInt;
-pub const sinInt = math.sinInt;
-pub const ceilAway = math.ceilAway;
+pub const clamp = mathMod.clamp;
+pub const percentInt = mathMod.percentInt;
+pub const sinInt = mathMod.sinInt;
 pub const loadImage = assetsMod.loadImage;
 pub const loadAtlas = assetsMod.atlas.load;
 pub const getImage = assetsMod.getImage;
@@ -148,7 +148,6 @@ pub const oom = core.oom;
 pub const format = core.format;
 pub const formatZ = core.formatZ;
 pub const toIndex = core.toIndex;
-pub const reinterpret = core.reinterpret;
 pub const readInt = core.readInt;
 
 /// 获取当前 Unix 时间戳；需要先调用 zhu.setup。
@@ -179,7 +178,6 @@ pub fn setup(info: std.process.Init, option: SetupOption) void {
 test "compile zhu modules" {
     std.testing.refAllDecls(@This());
 
-    std.testing.refAllDecls(camera);
     std.testing.refAllDecls(extend.bag);
     std.testing.refAllDecls(extend.debug);
     std.testing.refAllDecls(extend.midi);
@@ -193,6 +191,7 @@ test "compile zhu modules" {
     std.testing.refAllDecls(assetsMod);
     std.testing.refAllDecls(audioMod);
     std.testing.refAllDecls(batchMod);
-    std.testing.refAllDecls(math);
+    std.testing.refAllDecls(cameraMod);
+    std.testing.refAllDecls(mathMod);
     std.testing.refAllDecls(windowMod);
 }
