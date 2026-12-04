@@ -246,7 +246,7 @@ pub const Group = struct {
             center = center.sub(t.source).mul(t.scale).add(t.target);
         }
 
-        assets.vertex.append(&.{.{
+        assets.vertex.append(.{
             .position = center,
             .layer = image.layer,
             .filter = image.filter,
@@ -258,7 +258,7 @@ pub const Group = struct {
             .addColor = option.addColor,
             .skew = option.skew,
             .snap = option.snap orelse snap,
-        }});
+        });
     }
 
     // 偏移以组的源坐标为单位，只平移本组已写入的实例。
@@ -267,7 +267,7 @@ pub const Group = struct {
         const start = self.start orelse return;
         if (delta.equal(.zero)) return;
         const shift = if (self.transform) |t| delta.mul(t.scale) else delta;
-        assets.vertex.offsetFrom(start, shift);
+        assets.vertex.transformFrom(start, 1, shift);
     }
 };
 
@@ -298,11 +298,18 @@ pub fn captureVertices(start: u32, out: []Vertex) Image {
     return .{ .view = draw.view, .filter = draw.filter };
 }
 
-// 直接提交调用方准备好的顶点，不修改其绘制设置。
-pub fn drawVertices(image: Image, items: []const Vertex) void {
+pub const VertexOption = struct {
+    offset: Vector2 = .zero,
+    scale: f32 = 1,
+};
+
+// 在批次坐标中以原点为中心等比缩放，再平移。
+pub fn drawVertices(image: Image, items: []const Vertex, opt: VertexOption) void {
     if (Group.safety) Group.currentId +%= 1;
     _ = ensureDraw(image);
-    assets.vertex.append(items);
+    const start = assets.vertex.count();
+    assets.vertex.appendSlice(items);
+    assets.vertex.transformFrom(start, opt.scale, opt.offset);
 }
 
 pub fn drawDebug(rect: math.Rect) void {

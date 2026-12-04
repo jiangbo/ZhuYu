@@ -136,7 +136,11 @@ pub const vertex = struct {
         return list.items.len;
     }
 
-    pub fn append(items: []const graphics.Vertex) void {
+    pub fn append(item: graphics.Vertex) void {
+        list.append(gpa, item) catch oom();
+    }
+
+    pub fn appendSlice(items: []const graphics.Vertex) void {
         list.appendSlice(gpa, items) catch oom();
     }
 
@@ -145,9 +149,20 @@ pub const vertex = struct {
         @memcpy(out, list.items[start..][0..out.len]);
     }
 
-    // 平移从 start 到列表末尾的顶点。
-    pub fn offsetFrom(start: usize, delta: Vector2) void {
-        for (list.items[start..]) |*item| item.position = item.position.add(delta);
+    // 从原点等比缩放，再平移从 start 到列表末尾的顶点。
+    pub fn transformFrom(start: usize, scale: f32, offset: Vector2) void {
+        if (scale == 1) {
+            if (offset.equal(.zero)) return;
+            for (list.items[start..]) |*item| {
+                item.position = item.position.add(offset);
+            }
+            return;
+        }
+
+        for (list.items[start..]) |*item| {
+            item.position = item.position.scale(scale).add(offset);
+            item.size = item.size.scale(scale);
+        }
     }
 
     // 在渲染通道开始前上传顶点，返回可能扩容后的缓冲句柄。
