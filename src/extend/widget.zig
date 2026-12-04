@@ -116,7 +116,7 @@ pub const Button = struct {
                 .anchor = .center,
                 .color = color,
             }),
-            .capsule => batch.drawAxisCapsule(rect, color),
+            .capsule => |capsule| batch.drawCapsule(capsule, color),
         };
 
         var image = assets.getImageById(visual.image orelse return).?;

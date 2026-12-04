@@ -403,49 +403,27 @@ pub fn drawCircle(position: Vector2, option: Option) void {
     drawImage(circleImage, position, option);
 }
 
-pub fn drawAxisCapsule(rect: math.Rect, color: Color) void {
-    if (rect.size.x <= 0 or rect.size.y <= 0) return;
-
-    if (rect.size.x >= rect.size.y) {
-        const radius = rect.size.y * 0.5;
-        const half = circleImage.size.mul(.xy(0.5, 1));
-        const size = Vector2.xy(radius, rect.size.y);
-
-        var image = circleImage.sub(.init(.zero, half));
-        drawImage(image, rect.min, .{ .size = size, .color = color });
-
-        const middleRect = math.Rect.init(
-            rect.min.addX(radius),
-            .xy(rect.size.x - rect.size.y, rect.size.y),
-        );
-        if (middleRect.size.x > 0 and middleRect.size.y > 0) {
-            drawRect(middleRect, .{ .color = color });
-        }
-
-        image = circleImage.sub(.init(.xy(half.x, 0), half));
-        const pos = rect.min.addX(middleRect.size.x + radius);
-        drawImage(image, pos, .{ .size = size, .color = color });
+pub fn drawCapsule(capsule: math.AxisCapsule, color: Color) void {
+    const rect = capsule.rect;
+    const diameter = @min(rect.size.x, rect.size.y);
+    if (diameter <= 0) return;
+    if (rect.size.x == rect.size.y) {
+        drawCircle(rect.min, .{ .size = rect.size, .color = color });
         return;
     }
 
-    const radius = rect.size.x * 0.5;
-    const half = circleImage.size.mul(.xy(1, 0.5));
-    const size = Vector2.xy(rect.size.x, radius);
+    const axis: Vector2 = if (rect.size.x > rect.size.y) .xy(1, 0) else .xy(0, 1);
+    const halfAxis = axis.scale(0.5);
+    const sourceSize = circleImage.size.mul(Vector2.one.sub(halfAxis));
+    const capOffset = halfAxis.scale(diameter);
+    const capSize = Vector2.all(diameter).sub(capOffset);
+    const middleSize = rect.size.sub(axis.scale(diameter));
+    const option = Option{ .size = capSize, .color = color };
 
-    var image = circleImage.sub(.init(.zero, half));
-    drawImage(image, rect.min, .{ .size = size, .color = color });
-
-    const middleRect = math.Rect.init(
-        rect.min.addY(radius),
-        .xy(rect.size.x, rect.size.y - rect.size.x),
-    );
-    if (middleRect.size.x > 0 and middleRect.size.y > 0) {
-        drawRect(middleRect, .{ .color = color });
-    }
-
-    image = circleImage.sub(.init(.xy(0, half.y), half));
-    const pos = rect.min.addY(middleRect.size.y + radius);
-    drawImage(image, pos, .{ .size = size, .color = color });
+    drawImage(circleImage.sub(.init(.zero, sourceSize)), rect.min, option);
+    drawRect(.init(rect.min.add(capOffset), middleSize), .{ .color = color });
+    const end = rect.min.add(axis.mul(rect.size).sub(capOffset));
+    drawImage(circleImage.sub(.init(sourceSize.mul(axis), sourceSize)), end, option);
 }
 
 pub fn drawNine(nine: graphics.NineImage, rect: math.Rect) void {
