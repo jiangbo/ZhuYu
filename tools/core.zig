@@ -89,23 +89,22 @@ pub fn resourcePath(gpa: Allocator, path: []const u8) ![]const u8 {
     return result;
 }
 
-// 工具在缓存中共用字体类型和解码器，不修改引擎源码。
-pub fn createZhuModule(b: *Build, dep: *Dependency) *Build.Module {
-    const files = b.addWriteFiles();
-    _ = files.addCopyDirectory(dep.path("src"), "src", .{});
-    const entry = files.add("src/tools.zig",
-        \\pub const text = @import("text.zig").static;
-        \\pub const image = @import("internal/image.zig");
-    );
+pub fn addImageImport(dep: *Dependency, module: *Build.Module) void {
+    module.addAnonymousImport("image", .{
+        .root_source_file = dep.path("src/internal/image.zig"),
+    });
+}
+
+pub fn addTextImport(b: *Build, dep: *Dependency, module: *Build.Module) void {
     const config = b.addOptions();
     config.addOption(enum { static, system, custom }, "font", .static);
-    const module = b.createModule(.{
-        .root_source_file = entry,
+    const text = b.createModule(.{
+        .root_source_file = dep.path("src/text.zig"),
         .target = b.graph.host,
         .optimize = .safe,
     });
-    module.addOptions("options", config);
-    return module;
+    text.addOptions("options", config);
+    module.addImport("text", text);
 }
 
 pub const PngImage = struct {
@@ -118,7 +117,7 @@ pub const PngImage = struct {
 pub fn decodePng(io: std.Io, gpa: Allocator, dir: Dir, path: []const u8) !PngImage {
     const bytes = try dir.readFileAlloc(io, path, gpa, .unlimited);
     defer gpa.free(bytes);
-    const decoded = try @import("zhu").image.load(gpa, bytes);
+    const decoded = try @import("image").load(gpa, bytes);
     return .{
         .width = @intCast(decoded.width),
         .height = @intCast(decoded.height),

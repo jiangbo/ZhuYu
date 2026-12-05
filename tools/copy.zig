@@ -1,6 +1,6 @@
 const std = @import("std");
 const core = @import("core.zig");
-const image = @import("zhu").image;
+const image = @import("image");
 
 const Build = std.Build;
 const Dependency = Build.Dependency;
@@ -92,7 +92,7 @@ fn addFile(
                 .optimize = .safe,
             }),
         });
-        exe.root_module.addImport("zhu", core.createZhuModule(b, dep));
+        core.addImageImport(dep, exe.root_module);
         tool.* = exe;
     }
     const run = b.addRunArtifact(tool.*.?);

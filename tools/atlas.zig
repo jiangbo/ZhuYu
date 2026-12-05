@@ -58,7 +58,7 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
         }),
     });
     tool.root_module.addOptions("options", config);
-    tool.root_module.addImport("zhu", core.createZhuModule(b, dep));
+    core.addImageImport(dep, tool.root_module);
 
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));

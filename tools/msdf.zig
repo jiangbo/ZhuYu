@@ -1,5 +1,5 @@
 const std = @import("std");
-const text = @import("zhu").text;
+const text = @import("text").static;
 
 const core = @import("core.zig");
 
@@ -38,7 +38,7 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) !void {
     });
     const configModule = config.createModule();
     tool.root_module.addImport("options", configModule);
-    tool.root_module.addImport("zhu", core.createZhuModule(b, dep));
+    core.addTextImport(b, dep, tool.root_module);
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
     run.addFileInput(b.path(options.font));
@@ -118,7 +118,7 @@ fn buildSinglePage(ctx: *const Context, source: Source) ![]Page {
 // 更新最终图片目录，合并各页字形并写入引擎使用的字体描述。
 fn saveFont(ctx: *const Context, pages: []const Page) !void {
     const imageDir = try std.fs.path.join(ctx.gpa, &.{ "assets", ctx.options.images });
-    // 与 BMFont 共用字体目录，成功生成后移除之前的图片。
+    // 成功生成后移除字体目录中的旧图片。
     try ctx.cwd.deleteTree(ctx.io, imageDir);
     try ctx.cwd.createDirPath(ctx.io, imageDir);
     if (std.fs.path.dirname(ctx.options.output)) |dir| {

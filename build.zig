@@ -222,12 +222,6 @@ pub const setLibC = androidSdk.setLibC;
 // 从字体文件直接生成位图字体。
 pub const font = @import("tools/font.zig");
 
-// BMFont 的参数和生成流程由工具自身管理。
-pub const bmfont = @import("tools/bmfont.zig");
-
-// fontbm 原生跨平台运行，输出普通位图字体。
-pub const fontbm = @import("tools/fontbm.zig");
-
 // MSDF 的参数和生成流程由工具自身管理。
 pub const msdf = @import("tools/msdf.zig");
 

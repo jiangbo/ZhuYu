@@ -49,9 +49,9 @@ pub fn convert(
             .root_source_file = dep.path("tools/icon.zig"),
             .target = b.graph.host,
             .optimize = .safe,
-            .imports = &.{.{ .name = "zhu", .module = core.createZhuModule(b, dep) }},
         }),
     });
+    core.addImageImport(dep, tool.root_module);
     const run = b.addRunArtifact(tool);
     run.addArg(@tagName(format));
     run.addFileArg(png);
