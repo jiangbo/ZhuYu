@@ -138,7 +138,7 @@ pub fn main(init: std.process.Init) !void {
     }
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var encoder: ?std.compress.flate.Compress = if (compressed)
-        try .init(&writer.interface, &window, .zlib, .default)
+        try .init(&writer.interface, &window, .zlib, .best)
     else
         null;
     const bytes = if (encoder) |*v| &v.writer else &writer.interface;

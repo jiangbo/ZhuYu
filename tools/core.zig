@@ -170,14 +170,10 @@ pub fn encodePng(gpa: std.mem.Allocator, source: PngImage, bitmap: bool) ![]u8 {
 
     var compressed = try std.Io.Writer.Allocating.initCapacity(gpa, 4096);
     defer compressed.deinit();
-    const buffer = try gpa.alloc(u8, std.compress.flate.max_window_len);
+    const flate = std.compress.flate;
+    const buffer = try gpa.alloc(u8, flate.max_window_len);
     defer gpa.free(buffer);
-    var compressor = try std.compress.flate.Compress.init(
-        &compressed.writer,
-        buffer,
-        .zlib,
-        .default,
-    );
+    var compressor = try flate.Compress.init(&compressed.writer, buffer, .zlib, .best);
     try compressor.writer.writeAll(rows);
     try compressor.finish();
 

@@ -165,7 +165,7 @@ fn writeOutput(
         .zlib => {
             const flate = std.compress.flate;
             var window: [flate.max_window_len]u8 = undefined;
-            var compressor: flate.Compress = try .init(out, &window, .zlib, .default);
+            var compressor: flate.Compress = try .init(out, &window, .zlib, .best);
             try zhu.codec.encode(&compressor.writer, value);
             try compressor.finish();
         },
