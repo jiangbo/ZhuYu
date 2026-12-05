@@ -169,6 +169,7 @@ var cache: struct {
     image: graphics.Image = undefined,
     vertices: [512]graphics.Vertex = undefined,
     count: usize = 0,
+    textCount: ?struct { content: usize, panel: usize } = null,
 } = .{};
 
 pub const Option = struct {
@@ -185,6 +186,7 @@ pub fn draw(option: Option) void {
     var refresh = frame != last + 1;
     if (refresh) {
         start, fpsFrame = .{ time, frame };
+        cache.textCount = null;
     } else if (sk.time.diff(time, start) >= std.time.ns_per_s) {
         refresh = true;
         fps = frame - fpsFrame;
@@ -256,6 +258,9 @@ pub fn draw(option: Option) void {
         text.draw(row.left, rowOrigin.addX(cache.leftX), textOption);
         text.draw(row.right, rowOrigin.addX(cache.rightX), textOption);
     }
+    // 绘制结束后，两项字形数来自同一帧，供下次刷新使用。
+    const panel = assets.frameTextCount - stats.text;
+    cache.textCount = .{ .content = stats.text, .panel = panel };
 }
 
 fn statY(stat: Stat) f32 {
@@ -268,6 +273,11 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
     const textureCount = gfxStats.total.images.alive;
     // 获取当前持有的资源总量。
     const assetStats = assets.queryTotalStats();
+    var textBuffer: [64]u8 = undefined;
+    const textCount = if (cache.textCount) |count|
+        std.fmt.bufPrint(&textBuffer, "{} (+{})", .{ count.content, count.panel })
+    else
+        std.fmt.bufPrint(&textBuffer, "{}", .{stats.text});
     // 左右列的格式串与参数成对排列，便于对应面板内容。
     // zig fmt: off
     drawStat(.backend, "渲染",
@@ -299,7 +309,7 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
         "最高", "{} KB", .{assetStats.memoryPeak / 1024});
     drawStat(.objects, "对象",
         "精灵", "{}", .{stats.vertex - stats.text},
-        "文字", "{}", .{stats.text});
+        "文字", "{s}", .{textCount catch unreachable});
     drawStat(.mouse, "鼠标",
         "像素", "", .{},
         "逻辑", "", .{});
