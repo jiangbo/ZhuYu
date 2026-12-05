@@ -46,8 +46,8 @@ pub const PackageOptions = struct {
     app: App.Info,
 };
 
-// 组装可从 Finder 启动的 .app。发布签名单独处理。
-pub fn addPackage(b: *Build, options: PackageOptions) !*Build.Step {
+// 组装可从 Finder 启动的 .app。
+pub fn addBundle(b: *Build, options: PackageOptions) !App.Bundle {
     const exe = options.exe;
     const target = exe.rootModuleTarget();
     std.debug.assert(target.os.tag == .macos);
@@ -96,10 +96,11 @@ pub fn addPackage(b: *Build, options: PackageOptions) !*Build.Step {
         minimum.patch,
         iconEntry,
     }));
-    const install = b.addInstallDirectory(.{
-        .source_dir = files.getDirectory(),
-        .install_dir = .prefix,
-        .install_subdir = b.fmt("app/macos/{s}.app", .{exe.name}),
-    });
-    return &install.step;
+    return .{
+        .directory = files.getDirectory(),
+        .name = exe.name,
+        .suffix = ".app",
+        .executable = executable,
+        .outputDir = "app/macos",
+    };
 }

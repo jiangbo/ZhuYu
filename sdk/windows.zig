@@ -52,17 +52,3 @@ pub fn addIcon(b: *Build, module: *Build.Module, icon: Build.LazyPath) void {
     const dir = files.getDirectory();
     module.addWin32ResourceFile(.{ .file = rc, .include_paths = &.{dir} });
 }
-
-// 组装可以直接运行的程序和资源目录。
-pub fn addPackage(b: *Build, exe: *Compile, assets: ?Build.LazyPath) *Build.Step {
-    std.debug.assert(exe.rootModuleTarget().os.tag == .windows);
-    const files = b.addWriteFiles();
-    _ = files.addCopyFile(exe.getEmittedBin(), b.fmt("{s}.exe", .{exe.name}));
-    if (assets) |dir| _ = files.addCopyDirectory(dir, "assets", .{});
-    const install = b.addInstallDirectory(.{
-        .source_dir = files.getDirectory(),
-        .install_dir = .prefix,
-        .install_subdir = b.fmt("pkg/windows/{s}", .{exe.name}),
-    });
-    return &install.step;
-}

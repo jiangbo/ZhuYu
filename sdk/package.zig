@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const AppInfo = @import("app.zig").Info;
+const App = @import("app.zig");
 const android = @import("android.zig");
 const ios = @import("ios.zig");
 const macos = @import("macos.zig");
@@ -16,6 +16,7 @@ pub const Options = struct {
     bundleId: []const u8,
     label: []const u8,
     assets: ?Build.LazyPath = null, // 外部资产目录，省略时不安装或打包资产。
+    zip: bool = true, // 将原生目录包归档为 ZIP。
     icon: ?Build.LazyPath = null, // 方形 PNG，由构建工具转换成目标格式。
     iconIndexed: bool = false, // 图标量化需要 pngquant，Windows 除外。
     macosIconMax: icons.MacosIconSize = .px1024,
@@ -58,7 +59,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
         });
     } else null;
 
-    const app: AppInfo = .{
+    const app: App.Info = .{
         .id = options.bundleId,
         .label = options.label,
         .versionCode = options.versionCode,
@@ -89,13 +90,26 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
     }
     b.installArtifact(exe);
 
-    const pkg: ?*Build.Step = try switch (target.os.tag) {
-        .windows => windows.addPackage(b, exe, assets),
-        .macos => macos.addPackage(b, .{ .exe = exe, .assets = assets, .app = app }),
-        .ios => ios.addPackage(b, .{ .exe = exe, .assets = assets, .app = app }),
+    const bundle: ?App.Bundle = switch (target.os.tag) {
+        .windows => App.addExecutableBundle(b, exe, assets, "pkg/windows"),
+        .linux => App.addExecutableBundle(b, exe, assets, "pkg/linux"),
+        .macos => try macos.addBundle(b, .{ .exe = exe, .assets = assets, .app = app }),
+        .ios => try ios.addBundle(b, .{ .exe = exe, .assets = assets, .app = app }),
         else => null,
     };
-    if (pkg) |step| b.step("pkg", "Package the app").dependOn(step);
+    if (bundle) |contents| {
+        const step = if (options.zip)
+            App.addArchive(b, dep, contents)
+        else
+            &b.addInstallDirectory(.{
+                .source_dir = contents.directory,
+                .install_dir = .prefix,
+                .install_subdir = b.pathJoin(&.{
+                    contents.outputDir, contents.rootName(b),
+                }),
+            }).step;
+        b.step("pkg", "Package the app").dependOn(step);
+    }
     if (target.os.tag == .ios) return;
 
     if (assets) |dir| {

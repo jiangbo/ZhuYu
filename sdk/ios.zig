@@ -55,8 +55,8 @@ pub const PackageOptions = struct {
     orientation: enum { landscape, portrait, unspecified } = .landscape,
 };
 
-// 直接用 Zig 生成 .app 目录，不依赖 Xcode 工程。
-pub fn addPackage(b: *Build, options: PackageOptions) !*Build.Step {
+// 直接组装 .app，不依赖 Xcode 工程。
+pub fn addBundle(b: *Build, options: PackageOptions) !App.Bundle {
     const exe = options.exe;
     const target = exe.rootModuleTarget();
     std.debug.assert(target.os.tag == .ios);
@@ -131,10 +131,11 @@ pub fn addPackage(b: *Build, options: PackageOptions) !*Build.Step {
         else
             "",
     }));
-    const install = b.addInstallDirectory(.{
-        .source_dir = files.getDirectory(),
-        .install_dir = .prefix,
-        .install_subdir = b.fmt("app/{s}.app", .{exe.name}),
-    });
-    return &install.step;
+    return .{
+        .directory = files.getDirectory(),
+        .name = exe.name,
+        .suffix = ".app",
+        .executable = exe.name,
+        .outputDir = "app",
+    };
 }
