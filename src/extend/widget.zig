@@ -158,7 +158,7 @@ pub const ClickButton = struct {
 
 // 用按下时的位置命中，避免从区域外滑进来的触点触发按钮。
 fn capturePress(area: anytype) ?touch.Capture {
-    for (touch.points, 0..) |slot, index| {
+    for (touch.points(), 0..) |slot, index| {
         const point = slot orelse continue;
         if (!point.canCapture()) continue;
         const contains = area.contains(point.startPos());
@@ -380,7 +380,7 @@ pub const Menu = struct {
             const press = &(self.touchPress orelse break :active);
             const shape = self.buttons[index].shape.offset(self.position);
             const state = pressState(press, shape) orelse break :active;
-            if (touch.moved or mouseMoved) self.selected = index;
+            if (window.anyMoved()) self.selected = index;
             if (state == .held) return null;
 
             self.pressed, self.touchPress = .{ null, null };

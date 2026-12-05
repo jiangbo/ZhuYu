@@ -52,7 +52,7 @@ pub const Capture = struct {
     frame: u64, // 上次认领或成功读取的帧。
 
     fn get(self: Capture) ?*const Point {
-        const point = &(points[self.index] orelse return null);
+        const point = &(slots[self.index] orelse return null);
         // 跳过更新可能漏掉新触点的 began，旧跟踪无法确认槽位归属。
         if (!point.captured or window.frameCount -% self.frame > 1) return null;
         if (point.began and window.frameCount != self.frame) return null;
@@ -85,9 +85,14 @@ pub const State = struct {
 };
 
 // 真实触点之后是鼠标左键，结束的触点保留到帧末。
-pub var points: [mouseIndex + 1]?Point = @splat(null);
+var slots: [mouseIndex + 1]?Point = @splat(null);
 // 本帧有触点按下、移动，或逻辑位置因视口变化而改变。
-pub var moved: bool = false;
+var moved: bool = false;
+
+/// 返回只读触点槽位，索引可传给 capture。
+pub fn points() []const ?Point {
+    return &slots;
+}
 
 pub const gesture = struct {
     pub const Kind = enum { tap, doubleTap, hold, drag, swipe, pinch };
@@ -149,11 +154,11 @@ pub const gesture = struct {
         }
 
         var first: ?usize = null;
-        for (points[0..mouseIndex], 0..) |slot, index| {
+        for (slots[0..mouseIndex], 0..) |slot, index| {
             const point = slot orelse continue;
             if (point.captured or point.state != .held) continue;
             if (first) |other| {
-                const earlier = points[other].?;
+                const earlier = slots[other].?;
                 // 至少有一根手指在本帧按下才建立新手势。
                 if (!point.began and !earlier.began) continue;
                 pinchTrack = .{ .active = .{
@@ -195,7 +200,7 @@ pub const gesture = struct {
         if (gesture.enabled.subsetOf(.initOne(.pinch))) return;
         clearSingle();
         if (track) |*session| tracked: {
-            const point = points[session.index] orelse break :tracked;
+            const point = slots[session.index] orelse break :tracked;
             if (point.startTime != session.startTime or point.state == .cancelled) {
                 break :tracked;
             }
@@ -208,7 +213,7 @@ pub const gesture = struct {
             lastTap = null;
         }
 
-        for (points, 0..) |slot, index| {
+        for (slots, 0..) |slot, index| {
             const point = slot orelse continue;
             if (!point.canCapture()) continue;
             track = .{ .index = index, .startTime = point.startTime };
@@ -281,20 +286,20 @@ pub const gesture = struct {
 
 /// 认领本帧按下的触点，优先级由调用方的更新顺序决定。
 pub fn capture(index: usize) ?Capture {
-    if (index >= points.len) return null;
-    const point = &(points[index] orelse return null);
+    if (index >= slots.len) return null;
+    const point = &(slots[index] orelse return null);
     if (!point.canCapture()) return null;
     return claim(index);
 }
 
 fn claim(index: usize) Capture {
-    points[index].?.captured = true;
+    slots[index].?.captured = true;
     return .{ .index = index, .frame = window.frameCount };
 }
 
 // 根据系统触点 ID 查找真实触点，不搜索鼠标槽位。
 fn find(id: usize) ?*Point {
-    for (points[0..mouseIndex]) |*slot| {
+    for (slots[0..mouseIndex]) |*slot| {
         const point = &(slot.* orelse continue);
         if (point.id == id and point.state == .held) return point;
     }
@@ -303,7 +308,7 @@ fn find(id: usize) ?*Point {
 
 // 查询任意触摸或鼠标左键是否释放，包含黑边。
 pub fn anyReleased() bool {
-    for (points) |slot| {
+    for (slots) |slot| {
         const point = slot orelse continue;
         if (point.state == .ended) return true;
     }
@@ -313,7 +318,7 @@ pub fn anyReleased() bool {
 // 按游戏逻辑坐标查询区域内未捕获的触摸和鼠标左键。
 pub fn query(area: anytype) State {
     var result: State = .{};
-    for (points) |slot| {
+    for (slots) |slot| {
         const point = slot orelse continue;
         if (point.captured or !area.contains(point.pos)) continue;
         result.held = result.held or point.state == .held;
@@ -323,120 +328,123 @@ pub fn query(area: anytype) State {
     return result;
 }
 
-pub const windowFn = struct {
-    pub fn handleEvent(ev: *const window.Event) void {
-        switch (ev.type) {
-            .MOUSE_MOVE => {
-                if (points[mouseIndex]) |*point| {
-                    if (point.state != .held) return;
-                    point.move(.xy(ev.mouse_x, ev.mouse_y));
-                    moved = true;
-                }
-            },
-            .MOUSE_DOWN, .MOUSE_UP => {
-                if (ev.mouse_button != .LEFT) return;
+pub fn handleWindowEvent(ev: *const window.Event) void {
+    switch (ev.type) {
+        .MOUSE_MOVE => {
+            if (slots[mouseIndex]) |*point| {
+                if (point.state != .held) return;
+                point.move(.xy(ev.mouse_x, ev.mouse_y));
+                moved = true;
+            }
+        },
+        .MOUSE_DOWN, .MOUSE_UP => {
+            if (ev.mouse_button != .LEFT) return;
 
-                // 鼠标左键固定使用最后一个槽位，结束后同样保留到帧末。
-                const raw: Vector = .xy(ev.mouse_x, ev.mouse_y);
-                if (ev.type == .MOUSE_DOWN) {
-                    points[mouseIndex] = .{
-                        .id = 0,
+            // 鼠标左键固定使用最后一个槽位，结束后同样保留到帧末。
+            const raw: Vector = .xy(ev.mouse_x, ev.mouse_y);
+            if (ev.type == .MOUSE_DOWN) {
+                slots[mouseIndex] = .{
+                    .id = 0,
+                    .start = raw,
+                    .raw = raw,
+                    .startTime = sk.time.now(),
+                };
+            } else {
+                const point = &(slots[mouseIndex] orelse return);
+                if (point.state != .held) return;
+                point.move(raw);
+                point.endTime = sk.time.now();
+                point.state = .ended;
+            }
+            moved = true;
+        },
+        .TOUCHES_BEGAN, .TOUCHES_MOVED, .TOUCHES_ENDED, .TOUCHES_CANCELLED => {
+            if (!hasTouch) return;
+            const time = sk.time.now();
+            for (ev.touches[0..@intCast(ev.num_touches)]) |point| {
+                if (!point.changed) continue;
+                const raw: Vector = .xy(point.pos_x, point.pos_y);
+                if (ev.type == .TOUCHES_BEGAN) {
+                    // 真实触点不使用鼠标槽位，ID 不作为数组索引。
+                    const index = for (slots[0..mouseIndex], 0..) |slot, i| {
+                        if (slot == null) break i;
+                    } else continue;
+                    window.press.pressed = true;
+                    moved = true;
+                    slots[index] = .{
+                        .id = point.identifier,
                         .start = raw,
                         .raw = raw,
-                        .startTime = sk.time.now(),
+                        .startTime = time,
                     };
-                } else {
-                    const point = &(points[mouseIndex] orelse return);
-                    if (point.state != .held) return;
-                    point.move(raw);
-                    point.endTime = sk.time.now();
-                    point.state = .ended;
+                    continue;
                 }
+
+                const saved = find(point.identifier) orelse continue;
+                saved.move(raw);
                 moved = true;
-            },
-            .TOUCHES_BEGAN, .TOUCHES_MOVED, .TOUCHES_ENDED, .TOUCHES_CANCELLED => {
-                if (!hasTouch) return;
-                const time = sk.time.now();
-                for (ev.touches[0..@intCast(ev.num_touches)]) |point| {
-                    if (!point.changed) continue;
-                    const raw: Vector = .xy(point.pos_x, point.pos_y);
-                    if (ev.type == .TOUCHES_BEGAN) {
-                        // 真实触点不使用鼠标槽位，ID 不作为数组索引。
-                        const index = for (points[0..mouseIndex], 0..) |slot, i| {
-                            if (slot == null) break i;
-                        } else continue;
-                        window.press.pressed = true;
-                        moved = true;
-                        points[index] = .{
-                            .id = point.identifier,
-                            .start = raw,
-                            .raw = raw,
-                            .startTime = time,
-                        };
-                        continue;
-                    }
-
-                    const saved = find(point.identifier) orelse continue;
-                    saved.move(raw);
-                    moved = true;
-                    switch (ev.type) {
-                        .TOUCHES_MOVED => {},
-                        .TOUCHES_ENDED => {
-                            window.press.released = true;
-                            saved.endTime = time;
-                            saved.state = .ended;
-                        },
-                        .TOUCHES_CANCELLED => {
-                            window.press.cancelled = true;
-                            saved.state = .cancelled;
-                        },
-                        else => unreachable,
-                    }
+                switch (ev.type) {
+                    .TOUCHES_MOVED => {},
+                    .TOUCHES_ENDED => {
+                        window.press.released = true;
+                        saved.endTime = time;
+                        saved.state = .ended;
+                    },
+                    .TOUCHES_CANCELLED => {
+                        window.press.cancelled = true;
+                        saved.state = .cancelled;
+                    },
+                    else => unreachable,
                 }
-            },
-            else => {},
-        }
-    }
-
-    pub fn beginInput() void {
-        if (moved) {
-            const origin, const scale = .{ window.viewRect.min, window.scale };
-            for (&points) |*slot| {
-                if (slot.*) |*point| point.pos = point.raw.sub(origin).div(scale);
             }
-        }
-        // 已认领的两指使用最新坐标，游戏当帧就能读到倍率。
-        if (hasTouch and gesture.enabled.contains(.pinch)) {
-            gesture.pinch = gesture.updatePinch();
+        },
+        else => {},
+    }
+}
+
+pub fn anyMoved() bool {
+    return moved;
+}
+
+pub fn beginInput(resized: bool) void {
+    moved = moved or resized;
+    if (moved) {
+        const origin, const scale = .{ window.viewRect.min, window.scale };
+        for (&slots) |*slot| {
+            if (slot.*) |*point| point.pos = point.raw.sub(origin).div(scale);
         }
     }
+    // 已认领的两指使用最新坐标，游戏当帧就能读到倍率。
+    if (hasTouch and gesture.enabled.contains(.pinch)) {
+        gesture.pinch = gesture.updatePinch();
+    }
+}
 
-    pub fn endInput() void {
-        moved = false;
-        if (hasTouch and gesture.enabled.contains(.pinch)) {
-            // 游戏内的 UI 和手柄先认领，双指手势使用剩余触点。
-            gesture.capturePinch();
-            gesture.pinch = null;
-        }
-        gesture.updateSingle();
+pub fn endInput() void {
+    moved = false;
+    if (hasTouch and gesture.enabled.contains(.pinch)) {
+        // 游戏内的 UI 和手柄先认领，双指手势使用剩余触点。
+        gesture.capturePinch();
+        gesture.pinch = null;
+    }
+    gesture.updateSingle();
 
-        // 帧末清理结束的触点，其余触点保留位置并清除本帧变化。
-        for (&points) |*slot| {
-            if (slot.*) |*point| {
-                point.began = false;
-                if (point.state != .held) slot.* = null;
-            }
+    // 帧末清理结束的触点，其余触点保留位置并清除本帧变化。
+    for (&slots) |*slot| {
+        if (slot.*) |*point| {
+            point.began = false;
+            if (point.state != .held) slot.* = null;
         }
     }
+}
 
-    pub fn resetInput() void {
-        points = @splat(null);
-        moved = false;
-        gesture.clearSingle();
-        gesture.track, gesture.lastTap = .{ null, null };
-        if (hasTouch) gesture.resetPinch(window.frameCount);
-    }
-};
+pub fn resetInput() void {
+    slots = @splat(null);
+    moved = false;
+    gesture.clearSingle();
+    gesture.track, gesture.lastTap = .{ null, null };
+    if (hasTouch) gesture.resetPinch(window.frameCount);
+}
 
 /// 可在方向按钮和摇杆之间切换的触屏手柄。配置和交互状态由实例持有。
 pub const Gamepad = struct {
@@ -501,7 +509,7 @@ pub const Gamepad = struct {
     buttonsFrame: ?u64 = null,
     stickFrame: ?u64 = null,
     buttonCamera: camera.Camera = .window,
-    buttonTouches: [points.len]?Capture = @splat(null),
+    buttonTouches: [slots.len]?Capture = @splat(null),
     heldButtons: std.EnumSet(Button) = .empty,
 
     /// 引擎初始化后创建实例。平台可能没有实体键盘时默认启用。
@@ -609,7 +617,7 @@ pub const Gamepad = struct {
     }
 
     fn captureButton(self: *const Gamepad, index: usize) ?Capture {
-        const point = points[index] orelse return null;
+        const point = slots[index] orelse return null;
         if (!point.canCapture()) return null;
         const start = self.buttonCamera.toWorld(point.start);
         for (std.enums.values(Button)) |role| {
@@ -662,7 +670,7 @@ pub const Gamepad = struct {
             self.stick.active = null;
         }
 
-        for (points, 0..) |slot, index| {
+        for (slots, 0..) |slot, index| {
             const point = slot orelse continue;
             if (!point.canCapture() or point.state != .held) continue;
             const area = self.stick.area orelse blk: {

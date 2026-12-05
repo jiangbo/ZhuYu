@@ -110,7 +110,7 @@ fn beginFrame() f32 {
     assets.update();
     if (resized) computeViewRect();
     if (anyMoved()) mouse.pos = mouse.raw.sub(viewRect.min).div(scale);
-    touch.windowFn.beginInput();
+    touch.beginInput(resized);
     return @floatCast(sk.app.frameDuration());
 }
 
@@ -132,10 +132,10 @@ pub var resized: bool = false;
 
 // 默认窗口和输入处理；应用覆盖 event 后可按需转发。
 pub fn handleEvent(ev: *const Event) void {
-    touch.windowFn.handleEvent(ev);
+    touch.handleWindowEvent(ev);
     switch (ev.type) {
         .RESIZED => {
-            resized, mouse.moved, touch.moved = .{ true, true, true };
+            resized, mouse.moved = .{ true, true };
         },
         .KEY_DOWN, .KEY_UP => {
             // 键盘编号保持 Sokol 原值。
@@ -277,7 +277,7 @@ pub var press: Press = .{};
 
 // 本帧是否有鼠标或触点移动。
 pub fn anyMoved() bool {
-    return mouse.moved or touch.moved;
+    return mouse.moved or touch.anyMoved();
 }
 
 // 本帧是否有按压变化、鼠标移动或触点移动。
@@ -292,7 +292,7 @@ fn endInput() void {
     mouse.scrollY = 0;
     press = .{};
     mouse.moved = false;
-    touch.windowFn.endInput();
+    touch.endInput();
 
     // 根据本帧提交的虚拟键，生成下一帧的按下和释放边沿。
     const changes = key.virtualState.xorWith(key.virtualNext);
@@ -311,7 +311,7 @@ pub const testing = if (builtin.is_test) struct {
 } else struct {};
 
 pub fn resetInput() void {
-    touch.windowFn.resetInput();
+    touch.resetInput();
     key.state = .empty;
     key.pressedState = .empty;
     key.releasedState = .empty;

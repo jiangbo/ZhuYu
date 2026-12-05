@@ -10,7 +10,6 @@ pub const codec = @import("internal/codec.zig");
 pub const graphics = @import("graphics.zig");
 pub const storage = platform.storage;
 pub const text = @import("text.zig");
-pub const touch = @import("touch.zig");
 pub const window = windowMod;
 
 const assetsMod = @import("assets.zig");
@@ -20,6 +19,7 @@ const cameraMod = @import("camera.zig");
 const core = @import("internal/core.zig");
 const mathMod = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
+const touchMod = @import("touch.zig");
 const windowMod = @import("window.zig");
 
 pub const assets = struct {
@@ -45,6 +45,19 @@ pub const assets = struct {
 pub const key = window.key;
 pub const mouse = window.mouse;
 pub const action = window.action;
+
+pub const touch = struct {
+    pub const Point = touchMod.Point;
+    pub const Capture = touchMod.Capture;
+    pub const State = touchMod.State;
+    pub const points = touchMod.points;
+    pub const capture = touchMod.capture;
+    pub const query = touchMod.query;
+    pub const anyReleased = touchMod.anyReleased;
+
+    pub const gesture = touchMod.gesture;
+    pub const Gamepad = touchMod.Gamepad;
+};
 
 pub const audio = struct {
     pub const InitOption = audioMod.InitOption;
@@ -187,7 +200,7 @@ test "compile zhu modules" {
     std.testing.refAllDecls(graphics);
     std.testing.refAllDecls(storage);
     std.testing.refAllDecls(text);
-    std.testing.refAllDecls(touch);
+    std.testing.refAllDecls(touchMod);
     std.testing.refAllDecls(assetsMod);
     std.testing.refAllDecls(audioMod);
     std.testing.refAllDecls(batchMod);
