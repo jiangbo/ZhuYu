@@ -6,20 +6,28 @@ pub const Options = struct {
     assets: []const u8 = "assets", // 相对于游戏项目的资源目录。
     include: []const []const u8 = &.{}, // 相对于 assets，为空时包含全部。
     exclude: []const []const u8 = &.{}, // 相对于 assets；文件精确匹配，目录以 / 结尾。
-    output: []const u8 = "assets.pack", // 相对于 assets 的资源包输出路径。
+    output: ?[]const u8 = null, // 相对 assets，默认 assets.pack 或 assets.zpk。
     metadata: ?[]const u8 = null, // 相对于项目根目录的 ZON 索引路径。
-    zlib: bool = false,
+    zpk: bool = false,
 };
 
 // 注册 pack 命令，并返回可供其他构建步骤使用的资源包。
 pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) Build.LazyPath {
-    std.debug.assert(!std.fs.path.isAbsolute(options.output));
-    const dest = b.pathResolve(&.{ options.assets, options.output });
+    const rawName = "assets.pack";
+    const zpkName = "assets.zpk";
+    const outputName = options.output orelse if (options.zpk) zpkName else rawName;
+    std.debug.assert(!std.fs.path.isAbsolute(outputName));
+    const dest = b.pathResolve(&.{ options.assets, outputName });
     const name = std.fs.path.basename(dest);
     const outputPath = relativeAssetPath(b, options.assets, dest);
+    const defaultOutput = std.mem.eql(u8, outputPath, rawName) or
+        std.mem.eql(u8, outputPath, zpkName);
     var exclude: std.ArrayList([]const u8) = .empty;
     exclude.appendSlice(b.allocator, options.exclude) catch @panic("OOM");
-    exclude.append(b.allocator, outputPath) catch @panic("OOM");
+    if (defaultOutput) {
+        // 切换打包格式时排除两种默认产物。
+        exclude.appendSlice(b.allocator, &.{ rawName, zpkName }) catch @panic("OOM");
+    } else exclude.append(b.allocator, outputPath) catch @panic("OOM");
     if (options.metadata) |metadata| {
         const indexPath = relativeAssetPath(b, options.assets, metadata);
         exclude.append(b.allocator, indexPath) catch @panic("OOM");
@@ -48,7 +56,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) Build.LazyPa
         update.addCopyFileToSource(index, metadata);
     } else pack.addArg("");
     pack.addArg(outputPath);
-    pack.addArg(if (options.zlib) "true" else "false");
+    pack.addArg(if (options.zpk) "true" else "false");
 
     b.step("pack", "Pack assets").dependOn(&update.step);
     return output;
@@ -65,7 +73,7 @@ fn relativeAssetPath(b: *std.Build, assets: []const u8, path: []const u8) []cons
 const Metadata = struct {
     path: []const u8,
     size: u32,
-    zlibSize: ?u32,
+    zpkSize: ?u32,
     crc: u32,
     files: []const File,
 
@@ -124,6 +132,10 @@ pub fn main(init: std.process.Init) !void {
     defer output.close(io);
     var buffer: [64 * 1024]u8 = undefined;
     var writer = output.writer(io, &buffer);
+    if (compressed) {
+        try writer.interface.writeAll("ZPK0");
+        try writer.interface.writeInt(u32, 0, .little);
+    }
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var encoder: ?std.compress.flate.Compress = if (compressed)
         try .init(&writer.interface, &window, .zlib, .default)
@@ -131,7 +143,7 @@ pub fn main(init: std.process.Init) !void {
         null;
     const bytes = if (encoder) |*v| &v.writer else &writer.interface;
 
-    var archiveSize: u32 = 0; // 只计算资源包，不包含原始程序。
+    var archiveSize: u32 = 0; // 解压后的资源包大小。
     for (entries.items) |*entry| {
         entry.offset = archiveSize;
 
@@ -165,6 +177,7 @@ pub fn main(init: std.process.Init) !void {
     try bytes.writeAll("b0b0");
     if (encoder) |*value| try value.finish();
     try writer.flush();
+    if (compressed) try output.writePositionalAll(io, sizes[4..8], 4);
     std.log.info("packed {} files into {s}", .{ entries.items.len, args[2] });
 
     if (metadata) {
@@ -184,7 +197,7 @@ pub fn main(init: std.process.Init) !void {
         const config: Metadata = .{
             .path = args[4],
             .size = archiveSize,
-            .zlibSize = if (compressed) @intCast(try output.length(io)) else null,
+            .zpkSize = if (compressed) @intCast(try output.length(io)) else null,
             .crc = checksum,
             .files = files,
         };

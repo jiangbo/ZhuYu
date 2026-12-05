@@ -248,7 +248,7 @@ pub const storage = struct {
         };
     }
 
-    /// 文件头为 ZHYU 标识和 u32 小端版本号，末尾为 CRC32。
+    /// 文件头为 ZSV0 标识和小端 u32 游戏存档版本，末尾为 CRC32。
     pub fn writeSave(path: []const u8, version: u32, value: anytype) !void {
         if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
         var output = Writer.Allocating.init(gpa);

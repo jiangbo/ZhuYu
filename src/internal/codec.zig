@@ -8,16 +8,16 @@ const Writer = std.Io.Writer;
 const Allocator = std.mem.Allocator;
 const DecodeError = Reader.Error || Allocator.Error || error{InvalidData};
 
-/// 写入 ZHYU 标识、u32 小端版本号和编码数据，不刷新流。
+/// 写入 ZSV0 标识、小端 u32 游戏存档版本和编码数据。
 pub fn encodeVersion(w: *Writer, version: u32, value: anytype) Writer.Error!void {
-    try w.writeAll("ZHYU");
+    try w.writeAll("ZSV0");
     try w.writeInt(u32, version, .little);
     try encode(w, value);
 }
 
 /// 读取并验证版本头，随后由调用方选择类型调用 decode。
 pub fn readVersion(r: *Reader) (Reader.Error || error{InvalidData})!u32 {
-    if (!std.mem.eql(u8, try r.take(4), "ZHYU")) return error.InvalidData;
+    if (!std.mem.eql(u8, try r.take(4), "ZSV0")) return error.InvalidData;
     return r.takeInt(u32, .little);
 }
 

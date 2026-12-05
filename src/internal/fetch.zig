@@ -25,7 +25,7 @@ pub fn id(path: []const u8) Id {
 pub const Pack = struct {
     path: []const u8,
     size: u32,
-    zlibSize: ?u32 = null,
+    zpkSize: ?u32 = null, // 压缩文件大小，包含 ZPK0 包头。
     crc: u32,
     files: []const File,
 
@@ -37,7 +37,7 @@ pub const Content = union(enum) {
     image: image.Image,
     sound: vorbis.Sound,
 };
-pub const Kind = enum { bytes, zlib, image, sound };
+pub const Kind = enum { bytes, zlib, zpk, image, sound };
 pub const Option = struct {
     kind: Kind = .bytes,
     // 成功回调结束后释放自己拥有的结果；false 时由接收方负责释放。
@@ -46,7 +46,7 @@ pub const Option = struct {
 };
 const Handler = *const fn (u64, [:0]const u8, anyerror!Content) void;
 const LoadHandler = fn (u64, [:0]const u8, Content) void;
-const Record = union(enum) { raw: []const u8, used };
+const Record = union(enum) { bytes: []const u8, used };
 
 const Request = struct {
     path: [:0]const u8,
@@ -107,7 +107,7 @@ pub fn init(pack_: ?Pack) void {
     const cfg = pack_ orelse return;
     if (records.contains(id(cfg.path))) @panic("duplicate pack path");
     tryLoad(cfg.path, 0, packLoaded, .{
-        .kind = if (cfg.zlibSize != null) .zlib else .bytes,
+        .kind = if (cfg.zpkSize != null) .zpk else .bytes,
         .free = false,
     });
     pack = cfg;
@@ -116,8 +116,7 @@ pub fn init(pack_: ?Pack) void {
 fn packLoaded(_: u64, path: [:0]const u8, result: anyerror!Content) void {
     const content = result catch |err| loadFailed(path, err);
     const bytes = content.bytes;
-    const cfg = pack.?;
-    addOwnedPack(bytes, cfg.size, cfg.crc) catch |err| loadFailed(path, err);
+    addOwnedPack(bytes, pack.?) catch |err| loadFailed(path, err);
     packBytes = bytes;
 }
 
@@ -135,28 +134,23 @@ fn initExecutable() !void {
     mapping = mapped;
 }
 
-pub fn addZlibPack(bytes: []const u8, size: u32) !void {
-    if (size < packTailSize) return error.InvalidAssetPack;
+pub fn addZpk(bytes: []const u8) !void {
     const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
     defer gpa.free(window);
-    const raw = inflateZlib(bytes, window, size) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidAssetPack,
-    };
-    try addOwnedPack(raw, size, null);
+    const raw = try inflateZpk(bytes, window, null);
+    try addOwnedPack(raw, null);
 }
 
 // 接管 fetch 分配的整包缓冲区。校验失败时立即释放。
-fn addOwnedPack(bytes: []const u8, size: u32, crc: ?u32) !void {
+fn addOwnedPack(bytes: []const u8, config: ?Pack) !void {
     errdefer gpa.free(bytes);
-    if (bytes.len != size or bytes.len < packTailSize) return error.InvalidAssetPack;
+    if (bytes.len < packTailSize) return error.InvalidAssetPack;
     const tail = bytes[bytes.len - packTailSize ..];
     const storedSize = std.mem.readInt(u32, tail[8..12], .little);
-    if (storedSize != size) return error.InvalidAssetPack;
-    if (crc) |expected| {
-        if (std.mem.readInt(u32, tail[0..4], .little) != expected) {
-            return error.InvalidAssetPack;
-        }
+    if (storedSize != bytes.len) return error.InvalidAssetPack;
+    if (config) |cfg| {
+        const crc = std.mem.readInt(u32, tail[0..4], .little);
+        if (storedSize != cfg.size or crc != cfg.crc) return error.InvalidAssetPack;
     }
     try ownedPacks.ensureUnusedCapacity(gpa, 1);
     try addPack(bytes);
@@ -195,7 +189,7 @@ pub fn addPack(bytes: []const u8) error{InvalidAssetPack}!void {
         if (record.found_existing) continue;
         const offset = std.mem.readInt(u32, entry[4..8], .little);
         const length = std.mem.readInt(u32, entry[8..12], .little);
-        record.value_ptr.* = .{ .raw = data[offset..][0..length] };
+        record.value_ptr.* = .{ .bytes = data[offset..][0..length] };
         added += 1;
     }
     std.log.info("asset pack added {} of {} entries", .{ added, fileCount });
@@ -225,7 +219,7 @@ pub fn tryLoad(path: []const u8, index: u64, handler: Handler, option: Option) v
     var packFile: ?Pack.File = null;
     if (entry.found_existing) {
         data = switch (entry.value_ptr.*) {
-            .raw => |raw| raw,
+            .bytes => |bytes| bytes,
             .used => std.debug.panic("already requested: {s}", .{path}),
         };
     } else packFile = findPackFile(fileId);
@@ -278,7 +272,7 @@ pub fn update() void {
             else |_| {
                 const fileId = id(path);
                 if (request.data) |data| {
-                    records.getPtr(fileId).?.* = .{ .raw = data };
+                    records.getPtr(fileId).?.* = .{ .bytes = data };
                 } else _ = records.remove(fileId);
             }
             request.handler(request.index, path, slot.result);
@@ -376,22 +370,35 @@ fn decode(slot: *Slot, data: []const u8) !Content {
     if (needsDecode) slot.needsFree = true;
     return switch (slot.request.option.kind) {
         .bytes => .{ .bytes = data },
-        .zlib => .{ .bytes = try decodeZlib(data, slot.request) },
+        .zlib, .zpk => |kind| .{ .bytes = try decodeZlib(data, kind) },
         .image => .{ .image = try image.loadIcon(gpa, data) },
         .sound => .{ .sound = try vorbis.Sound.init(gpa, data) },
     };
 }
 
-fn decodeZlib(data: []const u8, request: Request) ![]const u8 {
-    const cfg = if (request.handler == packLoaded) pack else null;
-    if (cfg) |p| {
-        if (data.len != p.zlibSize.?) return error.InvalidAssetPack;
-    }
-
+fn decodeZlib(data: []const u8, kind: Kind) ![]const u8 {
     if (zlibBuffer.len == 0) {
         zlibBuffer = try gpa.alloc(u8, std.compress.flate.max_window_len);
     }
-    return inflateZlib(data, zlibBuffer, if (cfg) |p| p.size else null);
+    if (kind == .zlib) return inflateZlib(data, zlibBuffer, null);
+
+    const cfg = pack.?;
+    if (data.len != cfg.zpkSize.?) return error.InvalidAssetPack;
+    return inflateZpk(data, zlibBuffer, cfg.size);
+}
+
+fn inflateZpk(data: []const u8, window: []u8, expectedSize: ?u32) ![]const u8 {
+    if (data.len < 8 or !std.mem.eql(u8, data[0..4], "ZPK0")) {
+        return error.InvalidAssetPack;
+    }
+    const size = std.mem.readInt(u32, data[4..8], .little);
+    if (size < packTailSize or size != (expectedSize orelse size)) {
+        return error.InvalidAssetPack;
+    }
+    return inflateZlib(data[8..], window, size) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidAssetPack,
+    };
 }
 
 fn inflateZlib(data: []const u8, window: []u8, size: ?u32) ![]const u8 {
