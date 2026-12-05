@@ -228,13 +228,40 @@ fn packApk(
     return pack.addOutputFileArg("unsigned.apk");
 }
 
-// 创建或复用调试密钥，对已完成组包和对齐的 APK 签名。
+// 对已完成组包和对齐的 APK 签名。
 fn signApk(b: *Build, options: struct {
     name: []const u8,
     signer: Build.LazyPath,
     source: Build.LazyPath,
     apk: Build.LazyPath,
 }) !Build.LazyPath {
+    const env = b.graph.environ_map;
+    const releaseKey: []const u8 = env.get("ANDROID_KEYSTORE") orelse "";
+    const storePass: []const u8 = env.get("ANDROID_STORE_PASSWORD") orelse "";
+    const keyPass: []const u8 = env.get("ANDROID_KEY_PASSWORD") orelse "";
+    if (releaseKey.len == 0 and (storePass.len != 0 or keyPass.len != 0)) {
+        std.log.err("ANDROID_KEYSTORE is required for APK release signing", .{});
+        return error.MissingAndroidKeystore;
+    }
+
+    const sign = b.addSystemCommand(&.{
+        "java", "-Dfile.encoding=UTF-8", "--class-path",
+    });
+    sign.addFileArg(options.signer);
+    sign.addFileArg(options.source);
+    sign.addFileArg(options.apk);
+    const apk = sign.addOutputFileArg(b.fmt("{s}.apk", .{options.name}));
+    if (releaseKey.len != 0) {
+        sign.addFileArg(.{ .cwd_relative = releaseKey });
+        sign.addArg("release");
+        sign.has_side_effects = true;
+    } else {
+        sign.addFileArg(try debugKey(b, sign));
+    }
+    return apk;
+}
+
+fn debugKey(b: *Build, sign: *Build.Step.Run) !Build.LazyPath {
     // 调试密钥可在构建之外创建或删除，每次重新计算生成步骤。
     b.graph.poisonCache();
     const windows = b.graph.host.result.os.tag == .windows;
@@ -243,7 +270,6 @@ fn signApk(b: *Build, options: struct {
     const key: Build.LazyPath = .{ .cwd_relative = b.pathJoin(&.{
         home, ".android", "debug.keystore",
     }) };
-    var keyStep: ?*Build.Step = null;
     std.Io.Dir.cwd().access(b.graph.io, key.cwd_relative, .{}) catch |err| {
         if (err != error.FileNotFound) return err;
         try std.Io.Dir.cwd().createDirPath(b.graph.io, b.pathJoin(&.{
@@ -262,18 +288,9 @@ fn signApk(b: *Build, options: struct {
             "-dname",     "CN=ZhuYu Debug,O=ZhuYu",
         });
         keytool.has_side_effects = true;
-        keyStep = &keytool.step;
+        sign.step.dependOn(&keytool.step);
     };
-    const sign = b.addSystemCommand(&.{
-        "java", "-Dfile.encoding=UTF-8", "--class-path",
-    });
-    sign.addFileArg(options.signer);
-    sign.addFileArg(options.source);
-    sign.addFileArg(options.apk);
-    const apk = sign.addOutputFileArg(b.fmt("{s}.apk", .{options.name}));
-    sign.addFileArg(key);
-    if (keyStep) |step| sign.step.dependOn(step);
-    return apk;
+    return key;
 }
 
 // Manifest 固定模板，应用属性与版本在生成时填入。
