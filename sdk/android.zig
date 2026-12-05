@@ -134,7 +134,7 @@ pub const PackageOptions = struct {
     app: App.Info,
     filename: []const u8,
     orientation: enum { landscape, portrait, unspecified } = .landscape,
-    iconColor: []const u8 = "#FFFFFF", // 自适应图标的背景颜色。
+    iconColor: []const u8,
 };
 
 // APK 打包工具在宿主运行，需要 JDK 11 或以上。

@@ -4,6 +4,15 @@ const core = @import("core.zig");
 const Build = std.Build;
 const Writer = std.Io.Writer;
 pub const Format = enum { windows, android, macos, ios };
+pub const defaultBackground = "#FFEEBB";
+
+pub fn parseBackground(value: []const u8) ![3]u8 {
+    if (value.len != 7 or value[0] != '#') return error.InvalidIconBackground;
+    var rgb: [3]u8 = undefined;
+    _ = std.fmt.hexToBytes(&rgb, value[1..]) catch return error.InvalidIconBackground;
+    return rgb;
+}
+
 pub const MacosIconSize = enum(u32) {
     px128 = 128,
     px256 = 256,
@@ -40,6 +49,8 @@ pub fn convert(
         format: Format,
         indexed: bool = false,
         macosMax: MacosIconSize = .px1024,
+        androidInset: bool = false,
+        background: []const u8 = defaultBackground,
     },
 ) Build.LazyPath {
     const format = options.format;
@@ -55,7 +66,12 @@ pub fn convert(
     const run = b.addRunArtifact(tool);
     run.addArg(@tagName(format));
     run.addFileArg(png);
-    if (format == .macos) run.addArg(@tagName(options.macosMax));
+    switch (format) {
+        .windows => {},
+        .android => if (options.androidInset) run.addArg("--inset"),
+        .macos => run.addArg(@tagName(options.macosMax)),
+        .ios => run.addArg(options.background),
+    }
     // Windows ICO 中的 PNG 必须使用 32 位 RGBA。
     if (options.indexed and format != .windows) run.addArg("--indexed");
     return run.addOutputFileArg(switch (format) {
@@ -72,6 +88,8 @@ pub fn main(init: std.process.Init) !void {
     std.debug.assert(args.len >= 4);
     const format = std.meta.stringToEnum(Format, args[1]).?;
     var flags = args[3 .. args.len - 1];
+    var androidInset = false;
+    var background: ?[3]u8 = null;
     const sizes: []const u32 = switch (format) {
         .windows => &.{ 16, 32, 48, 256 },
         .macos => sizes: {
@@ -81,8 +99,17 @@ pub fn main(init: std.process.Init) !void {
             flags = flags[1..];
             break :sizes macosSizes[0 .. last + 1];
         },
-        .android => &.{432},
-        .ios => &.{180},
+        .android => sizes: {
+            androidInset = flags.len != 0 and std.mem.eql(u8, flags[0], "--inset");
+            if (androidInset) flags = flags[1..];
+            break :sizes &.{432};
+        },
+        .ios => sizes: {
+            std.debug.assert(flags.len != 0);
+            background = try parseBackground(flags[0]);
+            flags = flags[1..];
+            break :sizes &.{180};
+        },
     };
     const indexed = flags.len != 0;
     std.debug.assert(!indexed or (format != .windows and flags.len == 1 and
@@ -96,8 +123,11 @@ pub fn main(init: std.process.Init) !void {
     const images = try gpa.alloc([]const u8, sizes.len);
     var optimize = true;
     for (sizes, images) |size, *png| {
-        const rgba = try resize(gpa, image, size);
+        // Android 432 px 前景的中央安全区是 264 px。
+        const inset = if (androidInset) (size - 264) / 2 else 0;
+        const rgba = try resize(gpa, image, size, inset);
         defer gpa.free(rgba);
+        if (background) |rgb| fillBackground(rgba, rgb);
         const frame = core.PngImage{ .width = size, .height = size, .pixels = rgba };
         var bytes = try core.encodePng(gpa, frame, false);
         if (indexed) bytes = try core.quantizePng(io, gpa, directory, bytes, .{});
@@ -128,15 +158,18 @@ pub fn main(init: std.process.Init) !void {
 }
 
 // 缩小时平均像素，透明像素按 Alpha 加权，避免图标边缘出现色边。
-fn resize(gpa: std.mem.Allocator, image: core.PngImage, size: usize) ![]u8 {
+fn resize(gpa: std.mem.Allocator, image: core.PngImage, size: usize, pad: usize) ![]u8 {
     const width: usize = image.width;
     const pixels = try gpa.alloc(u8, size * size * 4);
-    for (0..size) |y| {
-        const top = y * width / size;
-        const bottom = @max(top + 1, (y + 1) * width / size);
-        for (0..size) |x| {
-            const left = x * width / size;
-            const right = @max(left + 1, (x + 1) * width / size);
+    const inner = size - 2 * pad;
+    if (pad != 0) @memset(pixels, 0);
+    for (0..inner) |y| {
+        const top = y * width / inner;
+        const bottom = @max(top + 1, (y + 1) * width / inner);
+        const outRow = (y + pad) * size + pad;
+        for (0..inner) |x| {
+            const left = x * width / inner;
+            const right = @max(left + 1, (x + 1) * width / inner);
             var sum: [4]u64 = @splat(0);
             for (top..bottom) |row| {
                 for (left..right) |col| {
@@ -146,12 +179,23 @@ fn resize(gpa: std.mem.Allocator, image: core.PngImage, size: usize) ![]u8 {
                     sum[3] += alpha;
                 }
             }
-            const dest = pixels[(y * size + x) * 4 ..][0..4];
+            const dest = pixels[(outRow + x) * 4 ..][0..4];
             for (0..3) |i| dest[i] = @intCast(sum[i] / @max(sum[3], 1));
             dest[3] = @intCast(sum[3] / ((bottom - top) * (right - left)));
         }
     }
     return pixels;
+}
+
+fn fillBackground(rgba: []u8, background: [3]u8) void {
+    for (std.mem.bytesAsSlice([4]u8, rgba)) |*pixel| {
+        const alpha: u16 = pixel[3];
+        for (pixel[0..3], background) |*channel, base| {
+            const value = @as(u16, channel.*) * alpha + @as(u16, base) * (255 - alpha);
+            channel.* = @intCast((value + 127) / 255);
+        }
+        pixel[3] = 255;
+    }
 }
 
 fn writeIco(writer: *Writer, sizes: []const u32, images: []const []const u8) !void {

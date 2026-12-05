@@ -19,6 +19,8 @@ pub const Options = struct {
     zip: bool = true, // 将目录包归档为 ZIP。
     versionInZipName: bool = true, // 有版本时将它写进 ZIP 文件名。
     icon: ?Build.LazyPath = null, // 方形 PNG，由构建工具转换成目标格式。
+    androidIcon: ?Build.LazyPath = null, // 已留白的 Android 前景。
+    iconBackground: []const u8 = icons.defaultBackground, // Android 和 iOS 背景。
     iconIndexed: bool = false, // 图标量化需要 pngquant，Windows 除外。
     macosIconMax: icons.MacosIconSize = .px1024,
     versionCode: ?u32 = null, // 空值从 versionName 计算。
@@ -61,12 +63,19 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
         .linux => if (isAndroid) .android else null,
         else => null,
     };
-    const icon = if (options.icon) |png| icon: {
+    const png = if (isAndroid and options.androidIcon != null)
+        options.androidIcon
+    else
+        options.icon;
+    const icon = if (png) |input| icon: {
         const format = iconFormat orelse break :icon null;
-        break :icon icons.convert(b, dep, png, .{
+        if (isAndroid) _ = try icons.parseBackground(options.iconBackground);
+        break :icon icons.convert(b, dep, input, .{
             .format = format,
             .indexed = options.iconIndexed,
             .macosMax = options.macosIconMax,
+            .androidInset = isAndroid and options.androidIcon == null,
+            .background = options.iconBackground,
         });
     } else null;
 
@@ -88,6 +97,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
                 .assets = assets,
                 .app = info,
                 .filename = b.fmt("{s}-{s}.apk", .{ options.name, info.versionName }),
+                .iconColor = options.iconBackground,
             });
             pkg.?.dependOn(step);
         }
