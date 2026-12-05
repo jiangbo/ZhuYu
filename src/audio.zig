@@ -8,6 +8,7 @@ const Allocator = std.mem.Allocator;
 
 var mutex: std.Io.Mutex = .init;
 var paused: std.atomic.Value(bool) = .init(false);
+var suspended: std.atomic.Value(bool) = .init(false);
 
 pub const InitOption = struct {
     sampleRate: i32 = 0, // 0 使用后端默认采样率。
@@ -43,6 +44,11 @@ pub fn deinit() void {
 /// 暂停或恢复内置混音，保留音乐和音效的播放位置。
 pub fn setPaused(value: bool) void {
     paused.store(value, .release);
+}
+
+// 内置混音的挂起状态独立于游戏手动暂停。
+pub fn setSuspended(value: bool) void {
+    suspended.store(value, .release);
 }
 
 pub fn setVolume(volume: f32) void {
@@ -407,7 +413,7 @@ export fn audioCallback(b: [*c]f32, frames: i32, channels: i32) void {
     const len = @as(usize, @intCast(frames * channels));
     const buffer = b[0..len];
     @memset(buffer, 0);
-    if (paused.load(.acquire)) return;
+    if (paused.load(.acquire) or suspended.load(.acquire)) return;
 
     mutex.lockUncancelable(assets.io);
     defer mutex.unlock(assets.io);

@@ -79,7 +79,16 @@ fn Handler(pack: ?assets.Pack, callbacks: Callbacks) type {
         }
 
         fn event(raw: ?*const Event) callconv(.c) void {
-            if (raw) |ev| callbacks.event(ev);
+            const ev = raw orelse return;
+            if (platform.isMobile) switch (ev.type) {
+                .SUSPENDED => {
+                    audio.setSuspended(true);
+                    resetInput();
+                },
+                .RESUMED => audio.setSuspended(false),
+                else => {},
+            };
+            callbacks.event(ev);
         }
 
         fn frame() callconv(.c) void {
