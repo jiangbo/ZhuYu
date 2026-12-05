@@ -41,7 +41,7 @@ pub const Callbacks = struct {
 
 pub var size: Vector = .zero; // 实际窗口渲染像素尺寸，包含黑边，随窗口变化。
 // 默认游戏画面在窗口中的像素区域，由缩放模式计算，不随绘制切换而改变。
-pub var viewRect: math.Rect = undefined;
+pub var viewRect: math.Rect = .zero;
 pub var scale: Vector = .one; // 默认游戏画面从逻辑坐标到窗口像素的比例。
 var scaleEnum: ScaleEnum = undefined;
 var alignment: Vector = undefined;
@@ -109,14 +109,12 @@ fn beginFrame() f32 {
     frameCount +%= 1;
     assets.update();
     if (resized) computeViewRect();
-    if (anyMoved()) mouse.pos = mouse.raw.sub(viewRect.min).div(scale);
-    touch.beginInput(resized);
+    updateInput();
     return @floatCast(sk.app.frameDuration());
 }
 
 fn endFrame(start: u64) void {
-    endInput();
-    resized = false;
+    finishInput();
     frameCost = sk.time.since(start);
 }
 
@@ -285,8 +283,13 @@ pub fn inputChanged() bool {
     return press.changed() or anyMoved();
 }
 
+fn updateInput() void {
+    if (anyMoved()) mouse.pos = mouse.raw.sub(viewRect.min).div(scale);
+    touch.beginInput(resized);
+}
+
 // 帧末清除本帧变化，并更新下一帧的虚拟按键。
-fn endInput() void {
+fn finishInput() void {
     key.pressedState = .empty;
     key.releasedState = .empty;
     mouse.scrollY = 0;
@@ -303,11 +306,19 @@ fn endInput() void {
     }
     key.virtualState = key.virtualNext;
     key.virtualNext = .empty;
+    resized = false;
 }
 
 pub const testing = if (builtin.is_test) struct {
+    pub const init = sk.time.setup;
     pub const setKey = key.set;
-    pub const finishInput = endInput;
+
+    pub fn beginInput() void {
+        frameCount +%= 1;
+        updateInput();
+    }
+
+    pub const endInput = finishInput;
 } else struct {};
 
 pub fn resetInput() void {
