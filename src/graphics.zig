@@ -105,12 +105,11 @@ pub const Vertex = extern struct {
     // 加色规则见 batch.Option；自己的 Alpha 控制强度，不受 color.a 控制。
     addColor: Color = .all(0),
     skew: Vector2 = .zero, // 斜切弧度，x 改变 Y 轴，y 改变 X 轴方向。
+    comptime {
+        // 编译时检查实例大小，防止字段变更破坏布局约定。
+        std.debug.assert(@sizeOf(Vertex) == 64);
+    }
 };
-
-comptime {
-    // 编译时检查实例大小，防止字段变更破坏布局约定。
-    std.debug.assert(@sizeOf(Vertex) == 64);
-}
 
 pub fn queryViewSize(view: View) Vector2 {
     const image = sk.gfx.queryViewImage(view);
@@ -120,19 +119,13 @@ pub fn queryViewSize(view: View) Vector2 {
     };
 }
 
-pub const Frame = struct {
-    offset: Vector2, // 图集中的偏移位置
-    duration: f32 = 0.1, // 持续时间，单位秒
-    extend: u32 = 0, // 自由扩展
-};
-
 /// 配置使用整数或枚举扩展值，转换时该值必须能用 u16 表示。
 /// frames 始终借用原切片，调用方负责保持其有效。
-pub fn SourceT(comptime T: type) type {
+fn SourceT(comptime T: type) type {
     return struct {
         imageId: ImageId,
         size: Vector2, // 单帧尺寸
-        frames: []const Frame,
+        frames: []const Animation.Frame,
         loop: bool = true, // 是否循环播放
         // 整数默认 0，枚举默认第一个声明的值。
         extend: T = switch (@typeInfo(T)) {
@@ -153,17 +146,17 @@ pub fn SourceT(comptime T: type) type {
     };
 }
 
-pub fn SliceSource(T: type) type {
+fn SliceSource(T: type) type {
     return []const SourceT(T);
 }
 
 /// 按枚举名称配置动画源，可直接从 ZON 导入，省略的动作默认为 null。
-pub fn EnumSource(T: type) type {
+fn EnumSource(T: type) type {
     const Source = ?Animation.Source;
     return std.enums.EnumFieldStruct(T, Source, @as(Source, null));
 }
 
-pub fn Sources(T: type) type {
+fn Sources(T: type) type {
     return struct {
         sources: SliceSource(T),
 
@@ -224,17 +217,26 @@ pub fn Sources(T: type) type {
     };
 }
 
-pub fn EnumAnimation(comptime T: type) type {
-    return std.EnumArray(T, Animation);
-}
+const graphics = @This();
 pub const Animation = struct {
-    comptime {
-        std.debug.assert(@sizeOf(@This()) <= 64);
-    }
+    pub const Frame = struct {
+        offset: Vector2, // 图集中的偏移位置
+        duration: f32 = 0.1, // 持续时间，单位秒
+        extend: u32 = 0, // 自由扩展
+    };
 
     pub const Frames = []const Frame;
     pub const Step = enum { start, next, loop, end };
-    pub const Source = SourceT(u16);
+    pub const Source = graphics.SourceT(u16);
+    pub const SourceT = graphics.SourceT;
+    pub const SliceSource = graphics.SliceSource;
+    pub const EnumSource = graphics.EnumSource;
+    pub const Sources = graphics.Sources;
+
+    pub const framesX = graphics.frame.x;
+    pub const reverseFrames = graphics.frame.reverse;
+    pub const pingPong = graphics.frame.pingPong;
+    pub const pingPongX = graphics.frame.pingPongX;
 
     // 负号表示首帧事件尚未取出；其绝对值仍是累计时间。
     elapsed: f32 = -0.0,
@@ -244,20 +246,20 @@ pub const Animation = struct {
     image: Image,
 
     pub fn init(image: Image, size: Vector2, frames: Frames) Animation {
-        std.debug.assert(frames.len != 0);
-        for (frames) |f| std.debug.assert(f.duration > 0);
         const id = std.math.maxInt(u32);
-        return .{
-            .source = .{ .imageId = id, .frames = frames, .size = size },
-            .image = image,
-        };
+        return create(.{ .imageId = id, .frames = frames, .size = size }, image);
     }
 
     pub fn initSource(source: Source) Animation {
+        return create(source, null);
+    }
+
+    fn create(source: Source, image: ?Image) Animation {
+        comptime std.debug.assert(@sizeOf(Animation) <= 64);
         std.debug.assert(source.frames.len != 0);
         for (source.frames) |f| std.debug.assert(f.duration > 0);
-        const image = assets.getImageById(source.imageId).?;
-        return .{ .source = source, .image = image };
+        const img = image orelse assets.getImageById(source.imageId).?;
+        return .{ .source = source, .image = img };
     }
 
     pub fn initFinished(source: Source) Animation {
@@ -358,8 +360,10 @@ pub const Animation = struct {
     }
 };
 
-pub const frame = struct {
-    pub fn x(comptime count: u8, size: Vector2, d: f32) [count]Frame {
+const frame = struct {
+    const Frame = Animation.Frame;
+
+    fn x(comptime count: u8, size: Vector2, d: f32) [count]Frame {
         var result: [count]Frame = undefined;
         for (&result, 0..) |*item, i| {
             const index: f32 = @floatFromInt(i);
@@ -369,7 +373,7 @@ pub const frame = struct {
     }
 
     /// 倒序复制完整帧；输入非空，输出容量至少为输入长度，不能重叠。
-    pub fn reverse(frames: []const Frame, buffer: []Frame) []Frame {
+    fn reverse(frames: []const Frame, buffer: []Frame) []Frame {
         std.debug.assert(frames.len > 0 and buffer.len >= frames.len);
         const result = buffer[0..frames.len];
         @memcpy(result, frames);
@@ -378,7 +382,7 @@ pub const frame = struct {
     }
 
     /// 生成不重复端点的往返序列；输入非空，输出容量需足够，不能重叠。
-    pub fn pingPong(frames: []const Frame, buffer: []Frame) []Frame {
+    fn pingPong(frames: []const Frame, buffer: []Frame) []Frame {
         const len = pingPongLen(frames.len);
         std.debug.assert(buffer.len >= len);
         const result = buffer[0..len];
@@ -394,7 +398,7 @@ pub const frame = struct {
         return if (len == 1) 1 else len * 2 - 2;
     }
 
-    pub fn pingPongX(comptime n: u8, size: Vector2, d: f32) [pingPongLen(n)]Frame {
+    fn pingPongX(comptime n: u8, size: Vector2, d: f32) [pingPongLen(n)]Frame {
         const frames = x(n, size, d);
         var result: [pingPongLen(n)]Frame = undefined;
         _ = pingPong(&frames, &result);
@@ -528,49 +532,6 @@ pub const RenderPass = struct {
         return camera.size;
     }
 };
-
-// 最近一次窗口目标 beginPass 的经过时间，离屏目标不计入。
-// 包含交换链查询、开始渲染通道、清屏和设置视口，以及这些调用中的驱动等待。
-// 不包含后续绘制、endPass 和 commit，也不是 GPU 的执行时间。
-pub var beginPassCost: u64 = 0;
-pub fn beginPass(color: Color, renderPass: RenderPass) math.Rect {
-    const start = sk.time.now();
-    defer if (renderPass.target == null) {
-        beginPassCost = sk.time.since(start);
-    };
-    var action = sk.gfx.PassAction{};
-    action.colors[0] = .{
-        .load_action = .CLEAR,
-        .clear_value = color.toFloat(),
-    };
-
-    if (renderPass.target) |target| {
-        var pass = target.pass;
-        pass.action = action;
-        sk.gfx.beginPass(pass);
-    } else {
-        const chain = sk.glue.swapchain();
-        sk.gfx.beginPass(.{ .action = action, .swapchain = chain });
-    }
-
-    const view = renderPass.queryViewport();
-    applyViewport(view.min, view.size);
-    applyScissor(view.min, view.size);
-    return view;
-}
-
-// 设置以渲染目标左上角为原点的像素视口。
-pub fn applyViewport(position: Vector2, size: Vector2) void {
-    sk.gfx.applyViewportf(position.x, position.y, size.x, size.y, true);
-}
-
-// 设置以渲染目标左上角为原点的像素裁剪区域。
-pub fn applyScissor(position: Vector2, size: Vector2) void {
-    sk.gfx.applyScissorRectf(position.x, position.y, size.x, size.y, true);
-}
-
-pub const endPass = sk.gfx.endPass;
-pub const commit = sk.gfx.commit;
 
 // RGBA 通道使用 0～255，计算时转为浮点，保存时舍入。
 pub const Color = extern struct {

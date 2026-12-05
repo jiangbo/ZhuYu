@@ -191,7 +191,7 @@ pub fn draw(option: Option) void {
         start, fpsFrame = .{ time, frame };
         frameTime = sk.app.frameDuration() * 1000;
         // 自身用时直接扣掉窗口 beginPass 的耗时，其余位置的等待仍会保留。
-        usedTime = sk.time.ms(window.frameCost - graphics.beginPassCost);
+        usedTime = sk.time.ms(window.frameCost - batch.queryBeginPassCost());
     }
     last = frame;
 

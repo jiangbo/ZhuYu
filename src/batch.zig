@@ -71,6 +71,7 @@ var sourceCamera: ?camera.Camera = null;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
+var beginPassCost: u64 = 0;
 
 pub const Stats = struct { used: usize, capacity: usize, peak: usize };
 
@@ -81,6 +82,12 @@ pub fn commandStats() Stats {
         .capacity = commands.capacity,
         .peak = commandPeak,
     };
+}
+
+/// 返回最近一次开始窗口 pass 的 CPU 耗时，单位为计时器刻度。
+/// 包含查询交换链、开启 pass、清屏、设置视口和裁剪的调用耗时。
+pub fn queryBeginPassCost() u64 {
+    return beginPassCost;
 }
 
 // 命令缓冲区由调用方持有，使用期间必须保持有效。
@@ -487,19 +494,19 @@ pub fn flush() void {
     for (commands.items) |cmd| {
         switch (cmd) {
             .target => |target| {
-                if (activePass) graphics.endPass();
+                if (activePass) sk.gfx.endPass();
                 flipY = target.pass.target != null and
                     !sk.gfx.queryFeatures().origin_top_left;
-                viewport = graphics.beginPass(target.color, target.pass);
+                viewport = beginPass(target.color, target.pass);
                 scissor = viewport;
                 pipeline = .{};
                 activePass = true;
             },
             .viewport => |view| {
                 viewport, scissor = .{ view, view };
-                graphics.applyViewport(view.min, view.size);
+                applyViewport(view);
                 // 切换视口时恢复完整裁剪，避免沿用旧视口的局部裁剪。
-                graphics.applyScissor(view.min, view.size);
+                applyScissor(view);
             },
             .scissor => |clip| {
                 var pos = clip.min;
@@ -509,14 +516,14 @@ pub fn flush() void {
                     pos.y = viewport.min.y + gap;
                 }
                 scissor = .init(pos, clip.size);
-                graphics.applyScissor(pos, clip.size);
+                applyScissor(scissor);
             },
             .draw => |draw| doDraw(draw, buffer, viewport.size, flipY, &pipeline),
             .custom => |custom| {
                 custom.func(custom.ctx);
                 pipeline = .{};
-                graphics.applyViewport(viewport.min, viewport.size);
-                graphics.applyScissor(scissor.min, scissor.size);
+                applyViewport(viewport);
+                applyScissor(scissor);
             },
         }
     }
@@ -527,9 +534,46 @@ pub fn endDraw() void {
     std.debug.assert(commands.items.len != 0);
 
     if (!flushed) flush();
-    graphics.endPass();
-    graphics.commit();
+    sk.gfx.endPass();
+    sk.gfx.commit();
     commandPeak = @max(commandPeak, commands.items.len);
+}
+
+fn beginPass(color: Color, renderPass: RenderPass) math.Rect {
+    const start = sk.time.now();
+    defer if (renderPass.target == null) {
+        beginPassCost = sk.time.since(start);
+    };
+    var action = sk.gfx.PassAction{};
+    action.colors[0] = .{
+        .load_action = .CLEAR,
+        .clear_value = color.toFloat(),
+    };
+
+    if (renderPass.target) |target| {
+        var pass = target.pass;
+        pass.action = action;
+        sk.gfx.beginPass(pass);
+    } else {
+        const chain = sk.glue.swapchain();
+        sk.gfx.beginPass(.{ .action = action, .swapchain = chain });
+    }
+
+    const view = renderPass.queryViewport();
+    applyViewport(view);
+    applyScissor(view);
+    return view;
+}
+
+// 视口和裁剪区域都使用目标左上角为原点的像素坐标。
+fn applyViewport(rect: math.Rect) void {
+    const pos, const size = .{ rect.min, rect.size };
+    sk.gfx.applyViewportf(pos.x, pos.y, size.x, size.y, true);
+}
+
+fn applyScissor(rect: math.Rect) void {
+    const pos, const size = .{ rect.min, rect.size };
+    sk.gfx.applyScissorRectf(pos.x, pos.y, size.x, size.y, true);
 }
 
 // 提交一个绘制批次，并更新当前流水线。

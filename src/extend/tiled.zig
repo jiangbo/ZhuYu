@@ -313,7 +313,7 @@ pub const Tile = struct {
     imageRect: ?Rect = null, // 图片集合瓦片在源图片中的裁剪区域。
     objectGroup: ?ObjectGroup = null,
     properties: []const Property,
-    animation: []const graphics.Frame = &.{},
+    animation: []const graphics.Animation.Frame = &.{},
 
     pub fn hasProperty(self: Tile, name: []const u8) bool {
         for (self.properties) |property| {

@@ -275,8 +275,8 @@ const Convert = struct {
         self: Convert,
         frames: []const JsonFrame,
         set: tiled.TileSet,
-    ) ![]zhu.graphics.Frame {
-        const result = try self.gpa.alloc(zhu.graphics.Frame, frames.len);
+    ) ![]zhu.Animation.Frame {
+        const result = try self.gpa.alloc(zhu.Animation.Frame, frames.len);
         for (result, frames) |*frame, old| frame.* = .{
             .offset = set.tileOffset(old.tileid),
             .duration = @as(f32, @floatFromInt(old.duration)) / 1000.0,

@@ -7,7 +7,6 @@ pub const time = sokol.time;
 pub const batch = batchMod;
 pub const camera = cameraMod;
 pub const codec = @import("internal/codec.zig");
-pub const graphics = @import("graphics.zig");
 pub const storage = platform.storage;
 pub const text = @import("text.zig");
 pub const window = windowMod;
@@ -17,6 +16,7 @@ const audioMod = @import("audio.zig");
 const batchMod = @import("batch.zig");
 const cameraMod = @import("camera.zig");
 const core = @import("internal/core.zig");
+const graphicsMod = @import("graphics.zig");
 const mathMod = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
 const touchMod = @import("touch.zig");
@@ -109,15 +109,32 @@ pub const extend = struct {
 // 常用扩展模块，保留 extend 下的完整分类。
 pub const widget = extend.widget;
 
-pub const Image = graphics.Image;
-pub const Vertex = graphics.Vertex;
-pub const NineImage = graphics.NineImage;
-pub const Atlas = graphics.Atlas;
+pub const Image = graphicsMod.Image;
+pub const Vertex = graphicsMod.Vertex;
+pub const NineImage = graphicsMod.NineImage;
+pub const Atlas = graphicsMod.Atlas;
 pub const ImageOption = assetsMod.ImageOption;
 pub const AtlasOption = assetsMod.atlas.Option;
-pub const Color = graphics.Color;
-pub const Animation = graphics.Animation;
+pub const Color = graphicsMod.Color;
+pub const Animation = graphicsMod.Animation;
 pub const Camera = camera.Camera;
+
+pub const graphics = struct {
+    pub const View = graphicsMod.View;
+    pub const Pipeline = graphicsMod.Pipeline;
+    pub const ShaderDesc = graphicsMod.ShaderDesc;
+    pub const BlendState = graphicsMod.BlendState;
+
+    pub const RenderPass = graphicsMod.RenderPass;
+    pub const RenderTarget = graphicsMod.RenderTarget;
+    pub const Filter = graphicsMod.Filter;
+    pub const createRenderTarget = graphicsMod.createRenderTarget;
+    pub const queryViewSize = graphicsMod.queryViewSize;
+
+    pub const Blend = graphicsMod.Blend;
+    pub const createQuadPipeline = graphicsMod.createQuadPipeline;
+    pub const createPipeline = graphicsMod.createPipeline;
+};
 
 pub const Timer = core.Timer;
 pub const DateTime = platform.DateTime;
@@ -197,7 +214,7 @@ test "compile zhu modules" {
     std.testing.refAllDecls(extend.spatial);
     std.testing.refAllDecls(extend.tiled);
     std.testing.refAllDecls(extend.widget);
-    std.testing.refAllDecls(graphics);
+    std.testing.refAllDecls(graphicsMod);
     std.testing.refAllDecls(storage);
     std.testing.refAllDecls(text);
     std.testing.refAllDecls(touchMod);
