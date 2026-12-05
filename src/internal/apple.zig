@@ -2,7 +2,7 @@
 const std = @import("std");
 
 const core = @import("core.zig");
-const system = @import("../text.zig").system;
+const platform = @import("platform.zig");
 
 const Init = std.process.Init;
 
@@ -15,13 +15,18 @@ pub fn dataPath(info: Init, name: []const u8, buf: []u8) []const u8 {
 }
 
 pub const font = struct {
+    const Char = platform.font.Char;
+    const Buffer = platform.font.Buffer;
+    const Metrics = platform.font.Metrics;
+    const Option = platform.font.Option;
+
     var base: *anyopaque = undefined; // 保存所选字体，字号变化时复制。
     var current: ?*anyopaque = null; // 当前像素字号的字体。
     var colorSpace: ?*anyopaque = null; // 复用设备 RGB 色彩空间。
 
     // 通用名称映射到系统字体，自定义名称交给 CoreText 解析。
     // 返回完整名称的字节数，缓冲不足时返回零。
-    pub fn open(option: system.Option, nameBuffer: []u8) usize {
+    pub fn open(option: Option, nameBuffer: []u8) usize {
         if (std.mem.eql(u8, option.family, "sans-serif")) {
             const language = string("zh-Hans");
             defer CFRelease(language);
@@ -61,7 +66,7 @@ pub const font = struct {
     }
 
     // 字号变化只替换当前字体，原始字体保留到关闭。
-    pub fn resize(size: f32) system.Metrics {
+    pub fn resize(size: f32) Metrics {
         if (current) |value| CFRelease(value);
         const value = CTFontCreateCopyWithAttributes(base, //
             size, null, null) orelse @panic("font size unavailable");
@@ -84,7 +89,7 @@ pub const font = struct {
     }
 
     // 单码位使用 CTLine，交给系统处理代理对和字体回退。
-    pub fn pixels(code: u32, buffer: *system.Buffer) system.Char {
+    pub fn pixels(code: u32, buffer: *Buffer) Char {
         var utf8: [4]u8 = undefined;
         const count = std.unicode.utf8Encode(@intCast(code), &utf8) //
             catch @panic("invalid font code point");
@@ -122,7 +127,7 @@ pub const font = struct {
             @ceil(bounds.origin.x + bounds.size.width) - left,
         );
         const height: usize = @intFromFloat(top - bottom);
-        const char = system.Char{
+        const char = Char{
             .rect = .{
                 .min = .xy(@floatCast(left), @floatCast(-top)),
                 .size = .xy(@floatFromInt(width), @floatFromInt(height)),

@@ -1,7 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const sk = @import("sokol");
-const options = @import("options");
 
 const platform = @import("internal/platform.zig");
 const core = @import("internal/core.zig");
@@ -9,7 +8,6 @@ const math = @import("internal/math.zig");
 const assets = @import("assets.zig");
 const audio = @import("audio.zig");
 const camera = @import("camera.zig");
-const text = @import("text.zig");
 const touch = @import("touch.zig");
 
 const Vector = math.Vector;
@@ -113,9 +111,7 @@ fn beginFrame() f32 {
     if (resized) computeViewRect();
     if (anyMoved()) mouse.pos = mouse.raw.sub(viewRect.min).div(scale);
     touch.windowFn.beginInput();
-    const delta: f32 = @floatCast(sk.app.frameDuration());
-    if (options.font == .system) text.system.update(delta);
-    return delta;
+    return @floatCast(sk.app.frameDuration());
 }
 
 fn endFrame(start: u64) void {

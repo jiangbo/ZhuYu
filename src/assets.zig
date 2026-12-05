@@ -30,6 +30,7 @@ pub fn setup(io_: std.Io, gpa_: std.mem.Allocator) std.mem.Allocator {
     io = io_;
     counter = core.Counter.init(gpa_);
     gpa = counter.?.allocator();
+    if (options.font != .static) glyph.buffer = .{ .allocator = gpa };
     fetch.setup(io, gpa);
     return gpa;
 }
@@ -588,6 +589,9 @@ pub fn queryTotalStats() TotalStats {
 
 // 动态字体的基准度量、字形缓存与图集上传。
 pub const glyph = if (options.font == .static) struct {} else struct {
+    const platform = @import("internal/platform.zig");
+    const Buffer = platform.font.Buffer;
+
     pub var version: u64 = 0;
     pub var size: f32 = 18; // 字形度量对应的逻辑基准字号。
     pub var lineHeight: f32 = 18; // 默认逻辑行高为一个基准字号。
@@ -598,22 +602,12 @@ pub const glyph = if (options.font == .static) struct {} else struct {
     var atlasImage: Image = .empty;
     var cache: HashMap(u32, graphics.Glyph) = .empty;
     var upload: sk.gfx.Buffer = .{};
-    var buffer: Buffer = .{};
+    var buffer: Buffer = undefined;
     var offset: usize = 0;
     var layer: i32 = 0;
     var x: i32 = 1;
     var y: i32 = 1;
     var rowHeight: i32 = 0;
-
-    // 像素缓冲由资产模块持有，来源可以按实际字形尺寸扩容并填充。
-    pub const Buffer = struct {
-        data: []u8 = &.{},
-        pub fn resize(self: *Buffer, len: usize) []u8 {
-            if (self.data.len >= len) return self.data[0..len];
-            self.data = gpa.realloc(self.data, len) catch oom();
-            return self.data;
-        }
-    };
 
     // 绑定图集并初始化字形缓存。
     pub fn init(atlas_: Image, fontSize: f32, source: CreateGlyph) void {

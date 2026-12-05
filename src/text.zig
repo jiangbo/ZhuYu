@@ -2,7 +2,6 @@ const std = @import("std");
 const options = @import("options");
 const sk = @import("sokol");
 
-const platform = @import("internal/platform.zig");
 const assets = @import("assets.zig");
 const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
@@ -255,11 +254,10 @@ pub const static = if (options.font == .static) struct {
     pub const Char = struct { id: u32, rect: Rect, offset: Vector2, advance: f32 };
     const Entry = struct { page: usize, char: *const Char };
 
-    pub var size: f32 = undefined;
-    pub var lineHeight: f32 = undefined;
+    var size: f32 = undefined;
+    var lineHeight: f32 = undefined;
     var pages: []const Page = &.{};
-    pub const maxPages = 8;
-    var images: [maxPages]Image = undefined;
+    var images: [8]Image = undefined;
     var invalidGlyph: Entry = undefined;
     var ascii: [128]graphics.Glyph = undefined;
 
@@ -342,28 +340,28 @@ pub const static = if (options.font == .static) struct {
     }
 } else struct {};
 
-// 系统字体来源，平台对象和窗口缩放策略仅在系统模式存在。
+// 系统字体的缩放和字形缓存仅在系统字体模式下更新。
 pub const system = if (options.font == .system) struct {
-    pub const Buffer = assets.glyph.Buffer;
-    pub const Option = struct {
-        family: [:0]const u8 = "sans-serif",
-        weight: enum { normal, bold } = .normal, // 普通或加粗字重。
-        size: f32 = 18, // 逻辑字号，生成时按当前视口像素比例放大。
-        resizeDelay: f32 = 0.4, // 窗口停止变化后等待多少秒再刷新字形。
-    };
-
-    // 平台接口使用像素度量，公共层统一换算为逻辑单位。
-    pub const Metrics = extern struct { ascent: f32, descent: f32, height: f32 };
-    // 单个码位的字形度量；矩形相对基线，使用像素单位，不含透明边框。
-    pub const Char = extern struct { rect: Rect, advance: f32 };
+    const platform = @import("internal/platform.zig");
 
     const backend = platform.backend.font;
+    const Buffer = platform.font.Buffer;
+    const Metrics = platform.font.Metrics;
+
+    pub const Option = struct {
+        family: [:0]const u8 = "sans-serif",
+        weight: platform.font.Weight = .normal,
+        size: f32 = 18, // 逻辑字号。
+        pixelScale: ?f32 = null, // 字形生成比例，为 null 时跟随默认游戏画面。
+        resizeDelay: f32 = 0.4, // 目标像素字号稳定后等待多少秒再刷新字形。
+    };
+
     var nameBuffer: [1024]u8 = undefined; // 持有平台查询到的 UTF-8 名称。
     var opened: bool = false; // 系统字体是否已经初始化。
     var option: system.Option = undefined; // 保存初始化配置。
-    var resizeWait: ?f32 = null; // 没有等待中的缩放时为 null。
+    var pending: ?struct { size: f32, wait: f32 } = null;
     var pixelSize: f32 = 0; // 当前字形生成字号。
-    var metrics: system.Metrics = undefined; // 基线和行高度量。
+    var metrics: Metrics = undefined; // 基线和行高度量。
 
     // 初始化所选平台的系统字体和度量，不提前生成字形像素。
     // 公共像素缓冲和字形缓存由 assets.glyph 管理，平台内部内存由平台管理。
@@ -371,36 +369,44 @@ pub const system = if (options.font == .system) struct {
     pub fn init(atlas: Image, config: system.Option) void {
         std.debug.assert(pixelSize == 0);
         std.debug.assert(config.resizeDelay >= 0);
+        if (config.pixelScale) |scale| std.debug.assert(scale > 0);
         // 名称由平台填入；没有取得名称时显示请求的字体族。
-        const len = backend.open(config, &nameBuffer);
+        const len = backend.open(.{
+            .family = config.family,
+            .weight = config.weight,
+            .size = config.size,
+        }, &nameBuffer);
         opened = true;
         option = config;
         assets.glyph.init(atlas, config.size, createGlyph);
         assets.fontStats.name = if (len > 0) nameBuffer[0..len] else config.family;
-        resize();
+        resize(targetSize());
     }
 
-    // 每帧在游戏绘制前更新，连续缩放时重新开始等待。
+    /// 每帧在首次测量或绘制文字前调用，delta 为本帧经过的秒数。
+    /// 可跳过更新，恢复时读取配置比例或默认游戏画面的当前缩放。
     pub fn update(delta: f32) void {
-        if (!opened) return;
-        if (window.resized) resizeWait = option.resizeDelay;
-        if (resizeWait) |wait| {
-            if (wait <= 0 or (!window.resized and wait <= delta)) {
-                resizeWait = null;
-                resize();
-            } else if (!window.resized) {
-                resizeWait = wait - delta;
-            }
+        std.debug.assert(opened and delta >= 0);
+        const size = targetSize();
+        if (size != pixelSize) {
+            if (pending == null or pending.?.size != size) {
+                pending = .{ .size = size, .wait = option.resizeDelay };
+            } else pending.?.wait -= delta;
+
+            if (pending.?.wait <= 0) resize(size) else return;
         }
+        pending = null;
     }
 
-    // 仅在像素字号变化时清除旧字形并更新字体度量。
-    pub fn resize() void {
-        std.debug.assert(opened);
+    fn targetSize() f32 {
         // 生成字号不低于逻辑字号，缩放倍率不超过 1 时复用字形缓存。
-        const size = @max(option.size, option.size * window.scale.maxAxis());
+        const scale = option.pixelScale orelse window.scale.maxAxis();
+        return @max(option.size, option.size * scale);
+    }
+
+    // 像素字号变化后清除旧字形并更新字体度量。
+    fn resize(size: f32) void {
         std.debug.assert(size >= 1 and size <= 256);
-        if (size == pixelSize) return;
 
         // 按字号预留常用容量，实际字形超出时再按需扩容。
         const side = @ceil(size) + 2; // 只有像素缓冲区尺寸需要整数。
@@ -421,7 +427,7 @@ pub const system = if (options.font == .system) struct {
     }
 
     // 图集保留实际像素，绘制区域和前进距离归一到逻辑基准字号。
-    pub fn createGlyph(code: u32, buffer: *system.Buffer) graphics.Glyph {
+    fn createGlyph(code: u32, buffer: *Buffer) graphics.Glyph {
         std.debug.assert(opened);
         const char = backend.pixels(code, buffer);
         const factor = option.size / pixelSize;

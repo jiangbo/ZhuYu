@@ -29,6 +29,29 @@ pub const backend = switch (builtin.os.tag) {
     else => struct {},
 };
 
+// 各平台字体后端共用的配置、像素度量和缓冲。
+pub const font = struct {
+    const Rect = @import("math.zig").Rect;
+
+    pub const Weight = enum { normal, bold };
+    pub const Option = struct { family: [:0]const u8, weight: Weight, size: f32 };
+
+    pub const Metrics = extern struct { ascent: f32, descent: f32, height: f32 };
+    // 矩形相对基线，使用像素单位，不含透明边框。
+    pub const Char = extern struct { rect: Rect, advance: f32 };
+
+    pub const Buffer = struct {
+        allocator: std.mem.Allocator,
+        data: []u8 = &.{},
+
+        pub fn resize(self: *Buffer, len: usize) []u8 {
+            if (self.data.len >= len) return self.data[0..len];
+            self.data = self.allocator.realloc(self.data, len) catch core.oom();
+            return self.data;
+        }
+    };
+};
+
 /// 读取原生资源文件；Android 使用 APK 资源，其他平台使用传入目录。
 /// 返回的缓冲区由调用者释放，Web 不支持同步文件读取。
 pub fn readFile(gpa: std.mem.Allocator, dir: ?Io.Dir, path: [:0]const u8) ![]u8 {

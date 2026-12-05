@@ -2,7 +2,7 @@ const std = @import("std");
 const root = @import("root");
 const sk = @import("sokol");
 
-const system = @import("../text.zig").system;
+const platform = @import("platform.zig");
 
 const Init = std.process.Init;
 
@@ -341,6 +341,11 @@ fn panicMessage(message: []const u8, _: ?usize) noreturn {
 
 // Android 系统字体和平台入口共用 JNI 声明。
 pub const font = struct {
+    const Char = platform.font.Char;
+    const Buffer = platform.font.Buffer;
+    const Metrics = platform.font.Metrics;
+    const Option = platform.font.Option;
+
     // JavaVM 可以跨线程使用，JNIEnv 只在所属线程内使用。
     const Vm = *const extern struct {
         beforeAttach: [4]?*anyopaque,
@@ -379,7 +384,7 @@ pub const font = struct {
 
     // 打开系统字体，在游戏线程取得 JNI 环境，所有持久对象使用全局引用。
     // 返回写入的名称字节数，旧系统无法查询时返回零。
-    pub fn open(option: system.Option, nameBuffer: []u8) usize {
+    pub fn open(option: Option, nameBuffer: []u8) usize {
         const activity: *const Activity =
             @ptrCast(@alignCast(sk.app.androidGetNativeActivity().?));
         vm = @ptrCast(@alignCast(activity.vm.?));
@@ -494,7 +499,7 @@ pub const font = struct {
     }
 
     // Android 的 ascent 为负，公共层统一使用正的基线上方距离。
-    pub fn resize(size: f32) system.Metrics {
+    pub fn resize(size: f32) Metrics {
         const e = environment();
         call(e, paint, setSize, &.{.{ .float = size }});
         const height = e.*.CallFloatMethodA(e, paint, //
@@ -512,7 +517,7 @@ pub const font = struct {
     }
 
     // 单个码位编码成 UTF-16，位图覆盖率转换为白色 RGBA。
-    pub fn pixels(code: u32, buffer: *system.Buffer) system.Char {
+    pub fn pixels(code: u32, buffer: *Buffer) Char {
         const e = environment();
         begin(e);
         defer end(e);
@@ -538,7 +543,7 @@ pub const font = struct {
         const advance = jni.CallFloatMethodA(e, paint, //
             measureText, &.{.{ .object = text }});
         check(e);
-        const char = system.Char{
+        const char = Char{
             .rect = .{
                 .min = .xy(@floatFromInt(left), @floatFromInt(top)),
                 .size = .xy(@floatFromInt(width), @floatFromInt(height)),

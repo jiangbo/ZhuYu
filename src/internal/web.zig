@@ -2,9 +2,9 @@
 const std = @import("std");
 
 const core = @import("core.zig");
-const DateTime = @import("platform.zig").DateTime;
-const system = @import("../text.zig").system;
+const platform = @import("platform.zig");
 
+const DateTime = platform.DateTime;
 const Allocator = std.mem.Allocator;
 
 // 应用名称作为浏览器存储键前缀，借用公共层持有的路径缓冲。
@@ -24,9 +24,14 @@ pub fn localTime(seconds: i64) DateTime {
 
 // 浏览器系统字体接口，画布状态由嵌入的 JavaScript 持有。
 pub const font = struct {
+    const Char = platform.font.Char;
+    const Buffer = platform.font.Buffer;
+    const Metrics = platform.font.Metrics;
+    const Option = platform.font.Option;
+
     // 打开浏览器字体，宿主创建失败时直接终止。
     // 浏览器无法查询实际名称，返回零，由公共层使用 family。
-    pub fn open(option: system.Option, nameBuffer: []u8) usize {
+    pub fn open(option: Option, nameBuffer: []u8) usize {
         _ = nameBuffer;
         const weight: u32 = switch (option.weight) {
             .normal => 400,
@@ -43,15 +48,15 @@ pub const font = struct {
     }
 
     // 设置像素字号并读取字体度量，后续像素生成沿用此字号。
-    pub fn resize(size: f32) system.Metrics {
-        var result: system.Metrics = undefined;
+    pub fn resize(size: f32) Metrics {
+        var result: Metrics = undefined;
         zhu_font_metrics(size, &result);
         return result;
     }
 
     // 缓冲不足时扩容，再次调用只拷贝已经生成的像素。
-    pub fn pixels(code: u32, buffer: *system.Buffer) system.Char {
-        var char: system.Char = undefined;
+    pub fn pixels(code: u32, buffer: *Buffer) Char {
+        var char: Char = undefined;
         const data = buffer.data;
         if (zhu_font_pixels(code, &char, data.ptr, @intCast(data.len)) != 0) {
             const size = char.rect.size;
@@ -141,8 +146,8 @@ pub extern "env" fn zhu_coarse_pointer() c_int;
 // 打开、关闭浏览器字体，并读取像素度量和字形数据。
 pub extern "env" fn zhu_font_open([*:0]const u8, u32) c_int;
 pub extern "env" fn zhu_font_close() void;
-pub extern "env" fn zhu_font_metrics(f32, *system.Metrics) void;
-pub extern "env" fn zhu_font_pixels(u32, *system.Char, [*]u8, u32) c_int;
+pub extern "env" fn zhu_font_metrics(f32, *font.Metrics) void;
+pub extern "env" fn zhu_font_pixels(u32, *font.Char, [*]u8, u32) c_int;
 
 // 浏览器请求的发起与取消；请求状态和缓冲区由加载器持有。
 pub extern fn zhu_fetch_start(lane: c_int, path: [*:0]const u8) void;

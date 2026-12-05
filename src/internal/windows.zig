@@ -2,9 +2,9 @@
 const std = @import("std");
 
 const core = @import("core.zig");
-const system = @import("../text.zig").system;
-const DateTime = @import("platform.zig").DateTime;
+const platform = @import("platform.zig");
 
+const DateTime = platform.DateTime;
 const Init = std.process.Init;
 const assert = std.debug.assert;
 
@@ -63,6 +63,11 @@ fn releaseObject(object: *anyopaque) void {
 
 // Windows 系统字体的单例状态，位图容量在内部按需扩展。
 pub const font = struct {
+    const Buffer = platform.font.Buffer;
+    const Metrics = platform.font.Metrics;
+    const Option = platform.font.Option;
+    const Char = platform.font.Char;
+
     var factory: *IDWriteFactory = undefined; // DirectWrite 工厂。
     var fonts: *IDWriteFontCollection = undefined; // 系统字体集合。
     var bitmap: *IDWriteBitmapRenderTarget1 = undefined; // 灰度绘制目标。
@@ -84,7 +89,7 @@ pub const font = struct {
 
     // 按名称和字重选择字体，并创建可复用的灰度位图目标。
     // 返回完整名称的字节数，缓冲不足时返回零。
-    pub fn open(option: system.Option, nameBuffer: []u8) usize {
+    pub fn open(option: Option, nameBuffer: []u8) usize {
         init();
 
         // 通用名称映射到 Windows 的中文字体，最后才选择西文字体。
@@ -107,7 +112,7 @@ pub const font = struct {
     }
 
     // 设计单位按当前像素字号换算，基线上下距离均返回正值。
-    pub fn resize(size: f32) system.Metrics {
+    pub fn resize(size: f32) Metrics {
         fontSize = size;
         const fontMetrics = metrics;
         const factor = size / @as(f32, @floatFromInt(fontMetrics.designUnitsPerEm));
@@ -122,12 +127,12 @@ pub const font = struct {
     }
 
     // 按测量结果准备缓冲，生成带透明边框的白色 RGBA。
-    pub fn pixels(code: u32, buffer: *system.Buffer) system.Char {
+    pub fn pixels(code: u32, buffer: *Buffer) Char {
         const glyph = measureGlyph(code, fontSize);
         const rect = glyph.rect;
         const width: u32 = @intCast(rect.right - rect.left);
         const height: u32 = @intCast(rect.bottom - rect.top);
-        const char = system.Char{
+        const char = Char{
             .rect = .{
                 .min = .xy(@floatFromInt(rect.left), @floatFromInt(rect.top)),
                 .size = .xy(@floatFromInt(width), @floatFromInt(height)),
