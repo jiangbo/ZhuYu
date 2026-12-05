@@ -109,10 +109,6 @@ pub fn getImageById(imageId: Id) ?graphics.Image {
     return imageCache.get(imageId);
 }
 
-pub fn putImage(imageId: Id, image: graphics.Image) void {
-    imageCache.put(gpa, imageId, image) catch oom();
-}
-
 pub const sampler = struct {
     pub var nearest: sk.gfx.Sampler = .{}; // 最近邻采样器
     pub var linear: sk.gfx.Sampler = .{}; // 线性采样器

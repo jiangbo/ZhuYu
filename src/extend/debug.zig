@@ -191,14 +191,14 @@ pub fn draw(option: Option) void {
         start, fpsFrame = .{ time, frame };
         frameTime = sk.app.frameDuration() * 1000;
         // 自身用时直接扣掉窗口 beginPass 的耗时，其余位置的等待仍会保留。
-        usedTime = sk.time.ms(window.frameCost - batch.queryBeginPassCost());
+        usedTime = sk.time.ms(window.frameCost -| batch.beginPassCost);
     }
     last = frame;
 
     const source = batch.swapCamera(null);
     defer _ = batch.swapCamera(source);
     const previous = batch.queryViewState();
-    const switchCamera = !batch.isWindow();
+    const switchCamera = !batch.isWindowCamera();
     if (switchCamera) batch.useCamera(.window);
     defer if (switchCamera) batch.useCamera(previous.camera);
 

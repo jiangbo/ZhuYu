@@ -78,7 +78,9 @@ var sourceCamera: ?camera.Camera = null;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
-var beginPassCost: u64 = 0;
+/// 最近一次开始窗口 pass 的 CPU 耗时，单位为计时器刻度。
+/// 包含查询交换链、开启 pass、清屏、设置视口和裁剪的调用耗时。
+pub var beginPassCost: u64 = 0;
 
 pub const Stats = struct { used: usize, capacity: usize, peak: usize };
 
@@ -89,12 +91,6 @@ pub fn commandStats() Stats {
         .capacity = commands.capacity,
         .peak = commandPeak,
     };
-}
-
-/// 返回最近一次开始窗口 pass 的 CPU 耗时，单位为计时器刻度。
-/// 包含查询交换链、开启 pass、清屏、设置视口和裁剪的调用耗时。
-pub fn queryBeginPassCost() u64 {
-    return beginPassCost;
 }
 
 // 命令缓冲区由调用方持有，使用期间必须保持有效。
@@ -173,8 +169,8 @@ fn currentCamera() camera.Camera {
     return sourceCamera orelse viewState.camera;
 }
 
-// 当前绘制坐标系是否为窗口坐标。
-pub fn isWindow() bool {
+// 当前绘制相机的位置是否为零、缩放是否为一。
+pub fn isWindowCamera() bool {
     const view = currentCamera();
     return view.position.equal(.zero) and view.scale.equal(.one);
 }

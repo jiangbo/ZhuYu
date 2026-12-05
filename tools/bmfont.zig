@@ -255,7 +255,7 @@ fn encodeFontPng(gpa: std.mem.Allocator, source: core.PngImage) ![]u8 {
 }
 
 // 二进制字段按 BMFont v3 的块顺序读取，内存由进程 arena 管理。
-pub fn parse(gpa: std.mem.Allocator, data: []const u8) Font {
+fn parse(gpa: std.mem.Allocator, data: []const u8) Font {
     arena = gpa;
     var reader: std.Io.Reader = .fixed(data);
     doParse(&reader) catch unreachable;
@@ -405,7 +405,7 @@ fn writeZon(io: std.Io, name: []const u8, value: text.Font) !void {
 }
 
 // BMFont 二进制输入格式，输出类型直接使用 text 模块。
-pub const Font = struct {
+const Font = struct {
     info: Info,
     common: Common,
     pages: []const []const u8,
@@ -413,7 +413,7 @@ pub const Font = struct {
     kerningPairs: []const KerningPair,
 };
 
-pub const Info = struct {
+const Info = struct {
     fontSize: i16,
     bitField: u8,
     charSet: u8,
@@ -429,7 +429,7 @@ pub const Info = struct {
     name: []const u8,
 };
 
-pub const Common = struct {
+const Common = struct {
     lineHeight: u16,
     base: u16,
     scaleW: u16,
@@ -442,7 +442,7 @@ pub const Common = struct {
     blueChnl: u8,
 };
 
-pub const Char = struct {
+const Char = struct {
     id: u32,
     x: u16,
     y: u16,
@@ -455,4 +455,4 @@ pub const Char = struct {
     chnl: u8,
 };
 
-pub const KerningPair = struct { first: u32, second: u32, amount: i16 };
+const KerningPair = struct { first: u32, second: u32, amount: i16 };
