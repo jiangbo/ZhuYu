@@ -18,12 +18,12 @@ import java.util.zip.ZipEntry;
 
 // 仅处理引擎生成的资源，APK 生成和对齐全部使用 Java 库。
 public class Apk {
-    // 参数依次为资源目录、动态库、ABI、assets、两种压缩开关和输出路径。
+    // 参数依次为资源目录、动态库、ABI、两个压缩开关和输出路径。
     public static void main(String[] args) throws Exception {
         File root = new File(args[0]);
         XMLDocument manifest = XMLDocument.load(new File(root, "AndroidManifest.xml"));
-        boolean compressLib = Boolean.parseBoolean(args[4]);
-        boolean compressAssets = Boolean.parseBoolean(args[5]);
+        boolean compressLib = Boolean.parseBoolean(args[3]);
+        boolean compressAssets = Boolean.parseBoolean(args[4]);
         try (ApkModule apk = new ApkModule()) {
             TableBlock table = new TableBlock();
             apk.setTableBlock(table);
@@ -52,14 +52,17 @@ public class Apk {
             // 原生库和 assets 分别使用游戏选择的压缩方式。
             File lib = new File(args[1]);
             addFile(apk, lib, "lib/" + args[2] + "/" + lib.getName(), compressLib);
-            Path assets = new File(args[3]).toPath();
-            try (Stream<Path> paths = Files.walk(assets)) {
-                Iterator<Path> files = paths.filter(Files::isRegularFile)
-                    .sorted().iterator();
-                while (files.hasNext()) {
-                    Path file = files.next();
-                    String path = assets.relativize(file).toString().replace('\\', '/');
-                    addFile(apk, file.toFile(), "assets/" + path, compressAssets);
+            Path assets = root.toPath().resolve("assets");
+            if (!Files.notExists(assets)) {
+                try (Stream<Path> paths = Files.walk(assets)) {
+                    Iterator<Path> files = paths.filter(Files::isRegularFile)
+                        .sorted().iterator();
+                    while (files.hasNext()) {
+                        Path file = files.next();
+                        String path = assets.relativize(file).toString();
+                        path = path.replace('\\', '/');
+                        addFile(apk, file.toFile(), "assets/" + path, compressAssets);
+                    }
                 }
             }
             apk.setExtractNativeLibs(compressLib);
@@ -69,7 +72,7 @@ public class Apk {
             ZipAligner aligner = new ZipAligner();
             aligner.setDefaultAlignment(4);
             aligner.setFileAlignment(ZipAligner.PREDICATE_NATIVE_LIBS, 16384);
-            ApkFileWriter writer = apk.createApkFileWriter(new File(args[6]));
+            ApkFileWriter writer = apk.createApkFileWriter(new File(args[5]));
             writer.setZipAligner(aligner);
             writer.write();
         }

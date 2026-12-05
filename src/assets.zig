@@ -44,12 +44,18 @@ pub fn init(pack: ?Pack) std.mem.Allocator {
     return gpa;
 }
 
-/// 借用未压缩的包数据，直到资源模块销毁。
+pub const PackFormat = union(enum) { raw, zlib: u32 };
+
 /// setup 后可在主线程注册多个包。
+/// raw 借用输入，直到资源模块销毁。
+/// zlib 参数为解压后的包大小，返回后可释放输入。
 /// 同 ID 视为同一资源，保留已有条目。
-pub fn addPack(bytes: []const u8) error{InvalidAssetPack}!void {
+pub fn addPack(bytes: []const u8, format: PackFormat) !void {
     std.debug.assert(counter != null);
-    return fetch.addPack(bytes);
+    return switch (format) {
+        .raw => fetch.addPack(bytes),
+        .zlib => |size| fetch.addZlibPack(bytes, size),
+    };
 }
 
 // 开始本帧绘制，重置统计并清空顶点，保留暂存区容量。

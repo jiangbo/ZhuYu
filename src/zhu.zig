@@ -24,6 +24,7 @@ const windowMod = @import("window.zig");
 
 pub const assets = struct {
     pub const Pack = assetsMod.Pack;
+    pub const PackFormat = assetsMod.PackFormat;
     pub const Id = assetsMod.Id;
     pub const id = assetsMod.id;
     pub const addPack = assetsMod.addPack;

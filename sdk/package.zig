@@ -15,7 +15,7 @@ pub const Options = struct {
     name: []const u8,
     bundleId: []const u8,
     label: []const u8,
-    assets: Build.LazyPath,
+    assets: ?Build.LazyPath = null, // 外部资产目录，省略时不安装或打包资产。
     icon: ?Build.LazyPath = null, // 方形 PNG，由构建工具转换成目标格式。
     iconIndexed: bool = false, // 图标量化需要 pngquant，Windows 除外。
     macosIconMax: icons.MacosIconSize = .px1024,
@@ -98,12 +98,14 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
     if (pkg) |step| b.step("pkg", "Package the app").dependOn(step);
     if (target.os.tag == .ios) return;
 
-    const installAssets = b.addInstallDirectory(.{
-        .source_dir = assets,
-        .install_dir = .bin,
-        .install_subdir = "assets",
-    });
-    b.getInstallStep().dependOn(&installAssets.step);
+    if (assets) |dir| {
+        const installAssets = b.addInstallDirectory(.{
+            .source_dir = dir,
+            .install_dir = .bin,
+            .install_subdir = "assets",
+        });
+        b.getInstallStep().dependOn(&installAssets.step);
+    }
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
     run.setCwd(.{ .relative = .{ .base = .install_bin } });

@@ -50,7 +50,7 @@ fn libcFile(
 
 pub const PackageOptions = struct {
     exe: *Build.Step.Compile,
-    assets: Build.LazyPath,
+    assets: ?Build.LazyPath = null,
     app: App.Info,
     orientation: enum { landscape, portrait, unspecified } = .landscape,
 };
@@ -65,7 +65,7 @@ pub fn addPackage(b: *Build, options: PackageOptions) !*Build.Step {
     const label = try App.xmlText(b, app.label);
     const files = b.addWriteFiles();
     _ = files.addCopyFile(exe.getEmittedBin(), exe.name);
-    _ = files.addCopyDirectory(options.assets, "assets", .{});
+    if (options.assets) |dir| _ = files.addCopyDirectory(dir, "assets", .{});
     if (app.icon) |icon| _ = files.addCopyFile(icon, "Icon.png");
 
     // 最低版本取自编译目标，SDK 版本和流水线环境不改变此值。

@@ -42,7 +42,7 @@ fn libcFile(b: *std.Build, dependency: *std.Build.Dependency) !std.Build.LazyPat
 
 pub const PackageOptions = struct {
     exe: *Build.Step.Compile,
-    assets: Build.LazyPath,
+    assets: ?Build.LazyPath = null,
     app: App.Info,
 };
 
@@ -62,7 +62,9 @@ pub fn addPackage(b: *Build, options: PackageOptions) !*Build.Step {
     const files = b.addWriteFiles();
     const executable = b.fmt("Contents/MacOS/{s}", .{exe.name});
     _ = files.addCopyFile(exe.getEmittedBin(), executable);
-    _ = files.addCopyDirectory(options.assets, "Contents/Resources/assets", .{});
+    if (options.assets) |dir| {
+        _ = files.addCopyDirectory(dir, "Contents/Resources/assets", .{});
+    }
     if (app.icon) |icon| _ = files.addCopyFile(icon, "Contents/Resources/Icon.icns");
     _ = files.add("Contents/Info.plist", b.fmt(
         \\<?xml version="1.0" encoding="UTF-8"?>

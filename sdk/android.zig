@@ -128,7 +128,7 @@ pub fn setLibC(
 pub const PackageOptions = struct {
     lib: *Build.Step.Compile,
     targetSdk: u32 = 36, // 适配版本独立于动态库目标指定的最低 API。
-    assets: Build.LazyPath,
+    assets: ?Build.LazyPath = null,
     compressLib: bool = true, // 压缩动态库，由系统在安装时解压。
     compressAssets: bool = true, // 压缩游戏资源，由系统在读取时解压。
     app: App.Info,
@@ -196,7 +196,7 @@ fn createResources(b: *Build, options: PackageOptions) !*WriteFile {
     }
 
     // 同时追踪资源文件及目录变化，避免缓存遗漏新增或删除的 assets。
-    _ = xml.addCopyDirectory(options.assets, "assets", .{});
+    if (options.assets) |dir| _ = xml.addCopyDirectory(dir, "assets", .{});
     return xml;
 }
 
@@ -223,7 +223,6 @@ fn packApk(
     pack.addDirectoryArg(resources.getDirectory());
     pack.addArtifactArg(options.lib);
     pack.addArg(abi);
-    pack.addDirectoryArg(resources.getDirectory().path(b, "assets"));
     pack.addArg(if (options.compressLib) "true" else "false");
     pack.addArg(if (options.compressAssets) "true" else "false");
     return pack.addOutputFileArg("unsigned.apk");

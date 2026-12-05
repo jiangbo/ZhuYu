@@ -54,11 +54,11 @@ pub fn addIcon(b: *Build, module: *Build.Module, icon: Build.LazyPath) void {
 }
 
 // 组装可以直接运行的程序和资源目录。
-pub fn addPackage(b: *Build, exe: *Compile, assets: Build.LazyPath) *Build.Step {
+pub fn addPackage(b: *Build, exe: *Compile, assets: ?Build.LazyPath) *Build.Step {
     std.debug.assert(exe.rootModuleTarget().os.tag == .windows);
     const files = b.addWriteFiles();
     _ = files.addCopyFile(exe.getEmittedBin(), b.fmt("{s}.exe", .{exe.name}));
-    _ = files.addCopyDirectory(assets, "assets", .{});
+    if (assets) |dir| _ = files.addCopyDirectory(dir, "assets", .{});
     const install = b.addInstallDirectory(.{
         .source_dir = files.getDirectory(),
         .install_dir = .prefix,

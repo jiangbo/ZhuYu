@@ -78,6 +78,7 @@ var gpa: std.mem.Allocator = undefined;
 var io: std.Io = undefined;
 // 仅主线程访问。
 var records: std.AutoHashMapUnmanaged(Id, Record) = .empty;
+var ownedPacks: std.ArrayList([]const u8) = .empty;
 var mapping: ?std.Io.File.MemoryMap = null;
 
 // 仅主线程访问的等待队列。
@@ -85,7 +86,7 @@ var queue: std.ArrayList(Request) = .empty;
 // 原生端 2 个槽位控内存；Web 端 4 路下载，交付时再解码。
 var slots: [if (platform.isWeb) 4 else 2]Slot = @splat(.{});
 var pack: ?Pack = null;
-var packBytes: ?[]const u8 = null;
+var packBytes: ?[]const u8 = null; // 等待文件包就绪的请求借用此切片。
 var zlibBuffer: []u8 = &.{};
 var started: bool = false; // 仅主线程读写加载器生命周期。
 
@@ -116,15 +117,7 @@ fn packLoaded(_: u64, path: [:0]const u8, result: anyerror!Content) void {
     const content = result catch |err| loadFailed(path, err);
     const bytes = content.bytes;
     const cfg = pack.?;
-    if (bytes.len < packTailSize or bytes.len != cfg.size) {
-        loadFailed(path, error.InvalidAssetPack);
-    }
-    const tail = bytes[bytes.len - packTailSize ..];
-    const crc = std.mem.readInt(u32, tail[0..4], .little);
-    const size = std.mem.readInt(u32, tail[8..12], .little);
-    const invalid = size != cfg.size or crc != cfg.crc;
-    if (invalid) loadFailed(path, error.InvalidAssetPack);
-    addPack(bytes) catch |err| loadFailed(path, err);
+    addOwnedPack(bytes, cfg.size, cfg.crc) catch |err| loadFailed(path, err);
     packBytes = bytes;
 }
 
@@ -140,6 +133,34 @@ fn initExecutable() !void {
     errdefer mapped.destroy(io);
     try addPack(mapped.memory);
     mapping = mapped;
+}
+
+pub fn addZlibPack(bytes: []const u8, size: u32) !void {
+    if (size < packTailSize) return error.InvalidAssetPack;
+    const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
+    defer gpa.free(window);
+    const raw = inflateZlib(bytes, window, size) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidAssetPack,
+    };
+    try addOwnedPack(raw, size, null);
+}
+
+// 接管 fetch 分配的整包缓冲区。校验失败时立即释放。
+fn addOwnedPack(bytes: []const u8, size: u32, crc: ?u32) !void {
+    errdefer gpa.free(bytes);
+    if (bytes.len != size or bytes.len < packTailSize) return error.InvalidAssetPack;
+    const tail = bytes[bytes.len - packTailSize ..];
+    const storedSize = std.mem.readInt(u32, tail[8..12], .little);
+    if (storedSize != size) return error.InvalidAssetPack;
+    if (crc) |expected| {
+        if (std.mem.readInt(u32, tail[0..4], .little) != expected) {
+            return error.InvalidAssetPack;
+        }
+    }
+    try ownedPacks.ensureUnusedCapacity(gpa, 1);
+    try addPack(bytes);
+    ownedPacks.appendAssumeCapacity(bytes);
 }
 
 pub fn addPack(bytes: []const u8) error{InvalidAssetPack}!void {
@@ -316,7 +337,8 @@ pub fn deinit() void {
         }
     }
     records.deinit(gpa);
-    if (packBytes) |bytes| gpa.free(bytes);
+    for (ownedPacks.items) |bytes| gpa.free(bytes);
+    ownedPacks.deinit(gpa);
     gpa.free(zlibBuffer);
     if (mapping) |*mapped| {
         const exe = mapped.file;
@@ -362,21 +384,30 @@ fn decode(slot: *Slot, data: []const u8) !Content {
 
 fn decodeZlib(data: []const u8, request: Request) ![]const u8 {
     const cfg = if (request.handler == packLoaded) pack else null;
-    if (cfg) |p| std.debug.assert(data.len == p.zlibSize.?);
+    if (cfg) |p| {
+        if (data.len != p.zlibSize.?) return error.InvalidAssetPack;
+    }
 
-    var input = std.Io.Reader.fixed(data);
     if (zlibBuffer.len == 0) {
         zlibBuffer = try gpa.alloc(u8, std.compress.flate.max_window_len);
     }
-    var decoder = std.compress.flate.Decompress.init(&input, .zlib, zlibBuffer);
-    const p = cfg orelse return decoder.reader.allocRemaining(gpa, .unlimited);
+    return inflateZlib(data, zlibBuffer, if (cfg) |p| p.size else null);
+}
 
-    const out = try gpa.alloc(u8, p.size);
+fn inflateZlib(data: []const u8, window: []u8, size: ?u32) ![]const u8 {
+    var input = std.Io.Reader.fixed(data);
+    var decoder = std.compress.flate.Decompress.init(&input, .zlib, window);
+    const expected = size orelse return decoder.reader.allocRemaining(gpa, .unlimited);
+
+    const out = try gpa.alloc(u8, expected);
     errdefer gpa.free(out);
     try decoder.reader.readSliceAll(out);
     var extra: [1]u8 = undefined;
     const len = try decoder.reader.readSliceShort(&extra);
-    std.debug.assert(len == 0);
+    if (len != 0 or input.bufferedLen() != 0) return error.InvalidAssetPack;
+    if (decoder.container_metadata.zlib.adler != std.hash.Adler32.hash(out)) {
+        return error.InvalidAssetPack;
+    }
     return out;
 }
 
