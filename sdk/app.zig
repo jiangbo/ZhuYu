@@ -43,7 +43,12 @@ pub fn addExecutableBundle(
 }
 
 // 在构建宿主上归档应用目录。
-pub fn addArchive(b: *Build, dep: *Build.Dependency, bundle: Bundle) *Build.Step {
+pub fn addArchive(
+    b: *Build,
+    dep: *Build.Dependency,
+    bundle: Bundle,
+    version: ?[]const u8,
+) *Build.Step {
     const tool = b.addExecutable(.{
         .name = "zhuyu-zip",
         .root_module = b.createModule(.{
@@ -56,7 +61,10 @@ pub fn addArchive(b: *Build, dep: *Build.Dependency, bundle: Bundle) *Build.Step
     run.addDirectoryArg2(bundle.directory, .{});
     run.addArg(bundle.rootName(b));
     run.addArg(bundle.executable);
-    const filename = b.fmt("{s}.zip", .{bundle.name});
+    const filename = if (version) |text|
+        b.fmt("{s}-{s}.zip", .{ bundle.name, text })
+    else
+        b.fmt("{s}.zip", .{bundle.name});
     const archive = run.addOutputFileArg(filename);
     return &b.addInstallFile(archive, b.pathJoin(&.{ bundle.outputDir, filename })).step;
 }

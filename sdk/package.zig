@@ -17,11 +17,12 @@ pub const Options = struct {
     label: []const u8,
     assets: ?Build.LazyPath = null, // 外部资产目录，省略时不安装或打包资产。
     zip: bool = true, // 将原生目录包归档为 ZIP。
+    versionInZipName: bool = true, // 有版本时将它写进 ZIP 文件名。
     icon: ?Build.LazyPath = null, // 方形 PNG，由构建工具转换成目标格式。
     iconIndexed: bool = false, // 图标量化需要 pngquant，Windows 除外。
     macosIconMax: icons.MacosIconSize = .px1024,
-    versionCode: u32 = 1,
-    versionName: []const u8 = "0.1.0",
+    versionCode: ?u32 = null, // 空值从 versionName 计算。
+    versionName: ?[]const u8 = null, // Apple 和 Android 打包时需要版本名。
     webShell: ?Build.LazyPath = null, // 模板的文件名就是 Web 入口名。
 };
 
@@ -59,25 +60,27 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
         });
     } else null;
 
-    const app: App.Info = .{
-        .id = options.bundleId,
-        .label = options.label,
-        .versionCode = options.versionCode,
-        .versionName = options.versionName,
-        .icon = icon,
+    const pkg = switch (target.os.tag) {
+        .windows, .linux, .macos, .ios => b.step("pkg", "Package the app"),
+        else => null,
     };
+    const needsAppInfo = isAndroid or target.os.tag == .macos or target.os.tag == .ios;
+    const app = if (needsAppInfo) appInfo(b, pkg.?, options, icon) else null;
     if (isAndroid) {
         const lib = try android.buildAndroid(b, dep, .{
             .name = options.name,
             .root_module = module,
         });
         b.installArtifact(lib);
-        const step = try android.addPackage(b, dep, .{
-            .lib = lib,
-            .assets = assets,
-            .app = app,
-        });
-        b.step("pkg", "Package the app").dependOn(step);
+        if (app) |info| {
+            const step = try android.addPackage(b, dep, .{
+                .lib = lib,
+                .assets = assets,
+                .app = info,
+                .filename = b.fmt("{s}-{s}.apk", .{ options.name, info.versionName }),
+            });
+            pkg.?.dependOn(step);
+        }
         return;
     }
 
@@ -93,13 +96,24 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
     const bundle: ?App.Bundle = switch (target.os.tag) {
         .windows => App.addExecutableBundle(b, exe, assets, "pkg/windows"),
         .linux => App.addExecutableBundle(b, exe, assets, "pkg/linux"),
-        .macos => try macos.addBundle(b, .{ .exe = exe, .assets = assets, .app = app }),
-        .ios => try ios.addBundle(b, .{ .exe = exe, .assets = assets, .app = app }),
+        .macos => if (app) |info|
+            try macos.addBundle(b, .{ .exe = exe, .assets = assets, .app = info })
+        else
+            null,
+        .ios => if (app) |info|
+            try ios.addBundle(b, .{ .exe = exe, .assets = assets, .app = info })
+        else
+            null,
         else => null,
     };
     if (bundle) |contents| {
+        const version = options.versionName orelse "";
+        const zipVersion = if (options.versionInZipName and version.len != 0)
+            version
+        else
+            null;
         const step = if (options.zip)
-            App.addArchive(b, dep, contents)
+            App.addArchive(b, dep, contents, zipVersion)
         else
             &b.addInstallDirectory(.{
                 .source_dir = contents.directory,
@@ -108,7 +122,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
                     contents.outputDir, contents.rootName(b),
                 }),
             }).step;
-        b.step("pkg", "Package the app").dependOn(step);
+        pkg.?.dependOn(step);
     }
     if (target.os.tag == .ios) return;
 
@@ -125,4 +139,37 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
     run.setCwd(.{ .relative = .{ .base = .install_bin } });
     run.addPassthruArgs();
     b.step("run", "Run the app").dependOn(&run.step);
+}
+
+fn appInfo(
+    b: *Build,
+    pkg: *Build.Step,
+    options: Options,
+    icon: ?Build.LazyPath,
+) ?App.Info {
+    const name = options.versionName orelse "";
+    if (name.len == 0) {
+        pkg.dependOn(&b.addFail("set .versionName in the package options").step);
+        return null;
+    }
+    const code = options.versionCode orelse versionCode(name) orelse {
+        const message = b.fmt("set .versionCode explicitly for version {s}", .{name});
+        pkg.dependOn(&b.addFail(message).step);
+        return null;
+    };
+    return .{
+        .id = options.bundleId,
+        .label = options.label,
+        .versionCode = code,
+        .versionName = name,
+        .icon = icon,
+    };
+}
+
+fn versionCode(text: []const u8) ?u32 {
+    const version = std.SemanticVersion.parse(text) catch return null;
+    const invalidParts = version.minor >= 100 or version.patch >= 100;
+    const code = (version.major *| 10_000) +| (version.minor *| 100) +| version.patch;
+    if (invalidParts or code == 0 or code > 2_100_000_000) return null;
+    return @intCast(code);
 }

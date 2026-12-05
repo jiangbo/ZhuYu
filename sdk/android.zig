@@ -132,6 +132,7 @@ pub const PackageOptions = struct {
     compressLib: bool = true, // 压缩动态库，由系统在安装时解压。
     compressAssets: bool = true, // 压缩游戏资源，由系统在读取时解压。
     app: App.Info,
+    filename: []const u8,
     orientation: enum { landscape, portrait, unspecified } = .landscape,
     iconColor: []const u8 = "#FFFFFF", // 自适应图标的背景颜色。
 };
@@ -152,7 +153,7 @@ pub fn addPackage(b: *Build, dep: *Dependency, options: PackageOptions) !*Build.
         .source = dep.path("sdk/Sign.java"),
         .apk = unsigned,
     });
-    const install = b.addInstallFile(apk, b.fmt("{s}.apk", .{options.lib.name}));
+    const install = b.addInstallFile(apk, options.filename);
     return &install.step;
 }
 
