@@ -690,24 +690,20 @@ pub const Gamepad = struct {
         }
     }
 
-    /// 切换到手柄视口。分开绘制图形和文字时，完成后用 end 恢复。
-    pub fn begin(self: *const Gamepad) ?camera.State {
+    /// 切换到手柄视口。分开绘制图形和文字时，用 batch.swapViewState 恢复。
+    pub fn begin(self: *const Gamepad) ?batch.ViewState {
         const frame = window.frameCount;
         if (self.buttonsFrame != frame and self.stickFrame != frame) return null;
-        const previous = camera.state;
-        batch.useViewport(.init(.zero, window.size), window.size);
-        batch.useCamera(self.buttonCamera);
-        return previous;
-    }
-
-    pub fn end(previous: camera.State) void {
-        batch.useViewport(previous.viewRect, previous.size);
-        batch.useCamera(previous.camera);
+        return batch.swapViewState(.{
+            .camera = self.buttonCamera,
+            .size = window.size,
+            .viewRect = .init(.zero, window.size),
+        });
     }
 
     pub fn draw(self: *const Gamepad) void {
         const previous = self.begin() orelse return;
-        defer end(previous);
+        defer _ = batch.swapViewState(previous);
         self.drawImage();
         self.drawText();
     }

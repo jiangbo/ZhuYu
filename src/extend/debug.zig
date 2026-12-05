@@ -197,7 +197,7 @@ pub fn draw(option: Option) void {
 
     const source = batch.swapCamera(null);
     defer _ = batch.swapCamera(source);
-    const previous = camera.state;
+    const previous = batch.queryViewState();
     const switchCamera = !batch.isWindow();
     if (switchCamera) batch.useCamera(.window);
     defer if (switchCamera) batch.useCamera(previous.camera);
@@ -208,7 +208,7 @@ pub fn draw(option: Option) void {
     if (refresh) {
         const labelWidth = text.measure("窗口", textOption).x;
         const gap = 12;
-        cache.width = camera.state.size.x - option.position.x * 2;
+        cache.width = previous.size.x - option.position.x * 2;
         const columnWidth = (cache.width - padding.x * 2 - labelWidth - gap * 2) / 2;
         cache.leftX = labelWidth + gap;
         cache.rightX = cache.leftX + columnWidth + gap;

@@ -54,6 +54,12 @@ const DrawCommand = struct {
     size: Vector2, // 本批次绘制的逻辑尺寸。
 };
 
+pub const ViewState = struct {
+    camera: camera.Camera,
+    size: Vector2, // 当前视口的逻辑尺寸。
+    viewRect: math.Rect, // 当前绘制目标中的像素区域。
+};
+
 pub var whiteImage: graphics.Image = undefined;
 var circleImage: graphics.Image = undefined;
 // 图片绘制是否默认对齐顶点到目标像素。
@@ -67,6 +73,7 @@ var commandPeak: usize = 0;
 // 满时提供更大的列表，保留原有命令及顺序。缓冲区仍由调用方管理。
 pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
+var viewState: ViewState = undefined;
 var sourceCamera: ?camera.Camera = null;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
@@ -113,7 +120,7 @@ pub fn beginDraw(color: Color, pass: RenderPass) void {
     assets.beginDraw();
     commands.clearRetainingCapacity();
     flushed = false;
-    camera.state.camera = camera.main;
+    viewState.camera = camera.main;
     useTarget(color, pass);
 }
 
@@ -121,8 +128,8 @@ pub fn useTarget(color: Color, pass: graphics.RenderPass) void {
     endDrawCommand();
     currentPipeline = null;
     appendCommand(.{ .target = .{ .color = color, .pass = pass } });
-    camera.state.viewRect = pass.queryViewport();
-    camera.state.size = pass.querySize();
+    viewState.viewRect = pass.queryViewport();
+    viewState.size = pass.querySize();
 }
 
 // 切换后续批次使用的流水线；null 恢复纹理或默认流水线。
@@ -136,7 +143,22 @@ pub fn usePipeline(pipeline: ?graphics.Pipeline) void {
 pub fn useCamera(view: camera.Camera) void {
     std.debug.assert(sourceCamera == null);
     endDrawCommand();
-    camera.state.camera = view;
+    viewState.camera = view;
+}
+
+/// 返回当前批次的基准相机和视口，需在 beginDraw 后调用。
+pub fn queryViewState() ViewState {
+    return viewState;
+}
+
+/// 切换基准相机和视口，重置裁剪并返回旧状态。
+/// 调用前需清除临时源相机。
+pub fn swapViewState(view: ViewState) ViewState {
+    std.debug.assert(sourceCamera == null);
+    const previous = viewState;
+    useViewport(view.viewRect, view.size);
+    viewState.camera = view.camera;
+    return previous;
 }
 
 // 替换绘制的源相机，不切批。null 使用批次坐标。
@@ -148,7 +170,7 @@ pub fn swapCamera(view: ?camera.Camera) ?camera.Camera {
 }
 
 fn currentCamera() camera.Camera {
-    return sourceCamera orelse camera.state.camera;
+    return sourceCamera orelse viewState.camera;
 }
 
 // 当前绘制坐标系是否为窗口坐标。
@@ -159,23 +181,35 @@ pub fn isWindow() bool {
 
 // 当前绘制坐标系中每个单位对应的目标像素数。
 pub fn queryPixelScale() Vector2 {
-    return currentCamera().pixelScale();
+    return pixelScale(currentCamera());
+}
+
+/// 指定相机在当前视口内的逻辑单位到目标像素的比例。
+pub fn pixelScale(view: camera.Camera) Vector2 {
+    const scale = viewState.viewRect.size.div(viewState.size);
+    return scale.mul(view.scale);
+}
+
+/// 抵消当前视口缩放，返回按平台界面单位绘制的相机。
+pub fn viewDpi() camera.Camera {
+    const scale = camera.Camera.windowDpi().scale;
+    return .{ .scale = scale.div(pixelScale(.window)) };
 }
 
 // 设置目标像素区域和对应的逻辑尺寸，同时重置裁剪区域。
 pub fn useViewport(rect: math.Rect, size: Vector2) void {
     endDrawCommand();
-    camera.state.viewRect = rect;
-    camera.state.size = size;
+    viewState.viewRect = rect;
+    viewState.size = size;
     appendCommand(.{ .viewport = rect });
 }
 
 // 裁剪使用当前视口的逻辑坐标，不受相机影响；null 恢复完整视口。
 pub fn useScissor(rect: ?math.Rect) void {
     endDrawCommand();
-    var clip = camera.state.viewRect;
+    var clip = viewState.viewRect;
     if (rect) |area| {
-        const scale = clip.size.div(camera.state.size);
+        const scale = clip.size.div(viewState.size);
         clip.min = clip.min.add(area.min.mul(scale));
         clip.size = area.size.mul(scale);
     }
@@ -222,12 +256,12 @@ fn ensureDraw(image: Image) *DrawCommand {
         if (same(draw.view, draw.filter, image)) return draw;
         draw.end = vertexCount();
     }
-    var view = camera.state.camera;
-    const area = camera.state.viewRect.size;
+    var view = viewState.camera;
+    const area = viewState.viewRect.size;
     const pixels: Vector2 = .xy(@trunc(area.x), @trunc(area.y));
     if (view.snap and pixels.x > 0 and pixels.y > 0) {
         // 坐标转换与 GPU 投影共用同一份按实际视口像素对齐的相机。
-        const scale = view.scale.mul(pixels.div(camera.state.size));
+        const scale = view.scale.mul(pixels.div(viewState.size));
         view.position = view.position.mul(scale).round().div(scale);
     }
     const pip = currentPipeline orelse
@@ -238,7 +272,7 @@ fn ensureDraw(image: Image) *DrawCommand {
         .pipeline = pip,
         .camera = view,
         .filter = image.filter,
-        .size = camera.state.size,
+        .size = viewState.size,
     } });
     return currentDraw().?;
 }
