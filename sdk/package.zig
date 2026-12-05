@@ -16,7 +16,7 @@ pub const Options = struct {
     bundleId: []const u8,
     label: []const u8,
     assets: ?Build.LazyPath = null, // 外部资产目录，省略时不安装或打包资产。
-    zip: bool = true, // 将原生目录包归档为 ZIP。
+    zip: bool = true, // 将目录包归档为 ZIP。
     versionInZipName: bool = true, // 有版本时将它写进 ZIP 文件名。
     icon: ?Build.LazyPath = null, // 方形 PNG，由构建工具转换成目标格式。
     iconIndexed: bool = false, // 图标量化需要 pngquant，Windows 除外。
@@ -32,15 +32,25 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
     const assets = options.assets;
     const target = module.resolved_target.?.result;
     const isAndroid = target.abi.isAndroid();
+    const version = if (options.versionInZipName) options.versionName orelse "" else "";
+    const zipVersion = if (version.len == 0) null else version;
     if (target.os.tag == .emscripten) {
         web.installEmsdk(b, dep);
-        const step = try web.buildWeb(b, dep, .{
+        const install = try web.buildWeb(b, dep, .{
             .name = options.name,
             .root_module = module,
             .shell = options.webShell,
             .assets = assets,
         });
-        b.getInstallStep().dependOn(step);
+        b.getInstallStep().dependOn(install);
+        const prefix: Build.LazyPath = .{ .relative = .{ .base = .install_prefix } };
+        const step = if (options.zip) App.addArchive(b, dep, .{
+            .directory = prefix.path(b, "web"),
+            .ready = install,
+            .name = options.name,
+            .outputDir = "",
+        }, zipVersion) else install;
+        b.step("pkg", "Package the app").dependOn(step);
         return;
     }
 
@@ -107,11 +117,6 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
         else => null,
     };
     if (bundle) |contents| {
-        const version = options.versionName orelse "";
-        const zipVersion = if (options.versionInZipName and version.len != 0)
-            version
-        else
-            null;
         const step = if (options.zip)
             App.addArchive(b, dep, contents, zipVersion)
         else

@@ -12,9 +12,10 @@ pub const Info = struct {
 
 pub const Bundle = struct {
     directory: Build.LazyPath,
+    ready: ?*Build.Step = null,
     name: []const u8,
     suffix: []const u8 = "",
-    executable: []const u8,
+    executable: ?[]const u8 = null,
     outputDir: []const u8,
 
     pub fn rootName(bundle: Bundle, b: *Build) []const u8 {
@@ -58,15 +59,21 @@ pub fn addArchive(
         }),
     });
     const run = b.addRunArtifact(tool);
+    if (bundle.ready) |step| {
+        run.step.dependOn(step);
+        // 安装目录的内容变化不会改变归档步骤的缓存键。
+        run.has_side_effects = true;
+    }
     run.addDirectoryArg2(bundle.directory, .{});
     run.addArg(bundle.rootName(b));
-    run.addArg(bundle.executable);
+    run.addArg(bundle.executable orelse "");
     const filename = if (version) |text|
         b.fmt("{s}-{s}.zip", .{ bundle.name, text })
     else
         b.fmt("{s}.zip", .{bundle.name});
     const archive = run.addOutputFileArg(filename);
-    return &b.addInstallFile(archive, b.pathJoin(&.{ bundle.outputDir, filename })).step;
+    const path = b.pathJoin(&.{ bundle.outputDir, filename });
+    return &b.addInstallFile(archive, path).step;
 }
 
 // 转义写入 Manifest 或 Info.plist 的字符串。
