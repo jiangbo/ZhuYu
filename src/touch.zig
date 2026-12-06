@@ -450,7 +450,7 @@ pub fn resetInput() void {
 pub const Gamepad = struct {
     pub const Mode = enum { pad, stick };
     // 按钮角色固定，按键绑定和显示文字由调用方配置。
-    pub const Button = enum { enter, menu, extra, spare, up, left, right, down };
+    pub const Button = enum { enter, menu, action, extra, up, left, right, down };
 
     pub const Option = struct {
         key: ?window.key.Code = null, // 无绑定的按钮可显示，但不接收触点。
@@ -482,8 +482,8 @@ pub const Gamepad = struct {
     buttons: std.EnumArray(Button, Option) = .init(.{
         .enter = .init(.F, "确定"),
         .menu = .init(.E, "菜单"),
-        .extra = .init(.G, "功能"),
-        .spare = .hidden,
+        .action = .init(.G, "功能"),
+        .extra = .hidden,
         .up = .init(.UP, "上"),
         .left = .init(.LEFT, "左"),
         .right = .init(.RIGHT, "右"),
@@ -582,11 +582,11 @@ pub const Gamepad = struct {
 
     // 方向按钮相对左下角，其余按钮相对右下角。
     const defaultCircles: std.EnumArray(Button, math.Circle) = .init(.{
-        // 菜单贴齐确定键的底边，功能键贴齐确定键的右边。
+        // 菜单在确定键上方，功能键在左侧。
         .enter = .init(.xy(-44, -44), 44),
-        .menu = .init(.xy(-129.2, -32), 32),
-        .extra = .init(.xy(-32, -129.2), 32),
-        .spare = .init(.xy(-110, -110), 32),
+        .menu = .init(.xy(-32, -129.2), 32),
+        .action = .init(.xy(-129.2, -32), 32),
+        .extra = .init(.xy(-110, -110), 32),
         // 相邻方向按钮边缘间距约 20。
         .up = .init(.xy(91.4, -150.8), 32),
         .left = .init(.xy(32, -91.4), 32),
@@ -597,7 +597,7 @@ pub const Gamepad = struct {
     fn isDirection(role: Button) bool {
         return switch (role) {
             .up, .left, .right, .down => true,
-            .enter, .menu, .extra, .spare => false,
+            .enter, .menu, .action, .extra => false,
         };
     }
 
