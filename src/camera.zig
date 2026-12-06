@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
 
 const Vector2 = math.Vector2;
@@ -109,3 +110,43 @@ pub fn smoothFollow(pos: Vector2, speed: f32, delta: f32) void {
     }
     clampBound();
 }
+
+/// 独立的震屏状态。先触发和更新，再用 apply 取得绘制相机。
+pub const Shake = struct {
+    maxOffset: Vector2 = .all(6), // 各轴最大偏移，单位为画面逻辑像素。
+    decay: f32 = 2, // 每秒减少的强度。
+    frequency: f32 = 25, // 每秒经过的噪声采样点数。
+    seed: u32 = 0,
+
+    strength: f32 = 0,
+    phase: f64 = 0,
+
+    /// 累加强度，上限为 1。
+    pub fn add(self: *Shake, amount: f32) void {
+        std.debug.assert(std.math.isFinite(amount) and amount >= 0);
+        self.strength = @min(self.strength + amount, 1);
+    }
+
+    pub fn update(self: *Shake, delta: f32) void {
+        std.debug.assert(std.math.isFinite(delta) and delta >= 0);
+        std.debug.assert(std.math.isFinite(self.decay) and self.decay > 0);
+        std.debug.assert(std.math.isFinite(self.frequency) and self.frequency > 0);
+        if (self.strength == 0) return;
+        self.strength = @max(self.strength - self.decay * delta, 0);
+        if (self.strength > 0) self.phase += @as(f64, self.frequency) * delta;
+    }
+
+    /// 返回保留缩放和像素对齐设置的绘制相机。
+    pub fn apply(self: Shake, view: Camera) Camera {
+        if (self.strength == 0) return view;
+        const direction = Vector2.xy(
+            core.noise.value1D(self.phase, self.seed),
+            core.noise.value1D(self.phase, ~self.seed),
+        );
+        const power = self.strength * self.strength;
+        const offset = direction.mul(self.maxOffset).scale(power);
+        var result = view;
+        result.position = view.position.sub(offset.div(view.scale));
+        return result;
+    }
+};

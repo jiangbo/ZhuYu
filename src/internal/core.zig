@@ -518,3 +518,25 @@ pub const random = struct {
         return get().boolean();
     }
 };
+
+pub const noise = struct {
+    /// 一维值噪声。位置必须有限且非负，输出在 [-1, 1]。
+    pub fn value1D(position: f64, seed: u32) f32 {
+        std.debug.assert(std.math.isFinite(position) and position >= 0);
+        const wrapped = @mod(position, 0x1p32);
+        const whole = @floor(wrapped);
+        const index: u32 = @intFromFloat(whole);
+        const t: f32 = @floatCast(wrapped - whole);
+        const a = valueAt(index, seed);
+        const b = valueAt(index +% 1, seed);
+        return std.math.lerp(a, b, ease.smoothstep(t));
+    }
+
+    fn valueAt(index: u32, seed: u32) f32 {
+        var bytes: [4]u8 = undefined;
+        std.mem.writeInt(u32, &bytes, index, .little);
+        const hash = std.hash.Wyhash.hash(seed, &bytes);
+        const value: f32 = @floatFromInt(hash >> 40);
+        return value / 0x1p23 - 1;
+    }
+};
