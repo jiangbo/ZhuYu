@@ -354,12 +354,13 @@ pub const Sound = struct {
         loop: bool = false,
         left: f32 = 1,
         right: f32 = 1,
+        pitch: f32 = 1, // 播放速度倍率，必须是有限正数。
     };
     source: ?SoundSource = null,
     option: Option = .{},
     assetId: ?assets.Id = null,
 
-    index: usize = 0,
+    frame: f64 = 0,
     version: u32 = 0,
 };
 
@@ -384,6 +385,7 @@ pub fn playSound(path: []const u8) void {
 /// 音频未启用或没有空闲音效槽位时返回 null。
 pub fn playSoundOption(path: []const u8, option: Sound.Option) ?SoundHandle {
     if (!sk.audio.isvalid()) return null;
+    std.debug.assert(std.math.isFinite(option.pitch) and option.pitch > 0);
 
     var opt = option;
     opt.left = std.math.clamp(opt.left, 0.0, 1.0);
@@ -454,7 +456,7 @@ export fn audioCallback(b: [*c]f32, frames: i32, channels: i32) void {
     }
     soundMutex.lockUncancelable(assets.io);
     defer soundMutex.unlock(assets.io);
-    fillSound(buffer);
+    fillSound(buffer, outputChannels);
 }
 
 fn fillMusic(buffer: []f32, channels: usize) void {
@@ -552,42 +554,92 @@ fn readMusic(track: *Music, buffer: []f32, channels: usize) usize {
     return len;
 }
 
-fn fillSound(buffer: []f32) void {
+fn fillSound(buffer: []f32, channels: usize) void {
     const volume = soundVolume.load(.acquire);
 
-    // 填充声音
     for (sounds) |*sound| {
-        var len: usize = 0;
         if (sound.source == null) continue;
-        while (len < buffer.len and sound.source != null) {
-            len += mixSamples(buffer[len..], sound, volume);
+        if (sound.option.pitch == 1) {
+            mixSamples(buffer, channels, sound, volume);
+        } else {
+            mixPitchedSound(buffer, channels, sound, volume);
         }
     }
 }
 
-// 按帧应用左右音量，单声道输出取左右平均值。
-fn mixSamples(buffer: []f32, sound: *Sound, volume: f32) usize {
-    const channels: usize = @intCast(sk.audio.channels());
+fn mixSamples(buffer: []f32, channels: usize, sound: *Sound, volume: f32) void {
     const source = sound.source.?;
-    const samples = source.samples[sound.index..];
-    const frames = @min(buffer.len / channels, samples.len / source.channels);
+    const sourceFrames = source.samples.len / source.channels;
+    const outputFrames = buffer.len / channels;
     const left = volume * sound.option.left;
     const right = volume * sound.option.right;
+    var input: usize = @intFromFloat(sound.frame);
+    var output: usize = 0;
 
-    for (0..frames) |frame| {
-        const index = frame * source.channels;
-        const l = samples[index] * left;
-        const r = samples[index + source.channels - 1] * right;
-        if (channels == 1) {
-            buffer[frame] += (l + r) * 0.5;
-        } else {
-            buffer[frame * 2] += l;
-            buffer[frame * 2 + 1] += r;
+    while (output < outputFrames) {
+        const count = @min(outputFrames - output, sourceFrames - input);
+        const samples = source.samples[input * source.channels ..];
+        for (0..count) |frame| {
+            const index = frame * source.channels;
+            const l = samples[index] * left;
+            const r = samples[index + source.channels - 1] * right;
+            mixFrame(buffer, channels, output + frame, l, r);
+        }
+        output += count;
+        input += count;
+        if (input == sourceFrames) {
+            if (!sound.option.loop) {
+                sound.* = .{};
+                return;
+            }
+            input = 0;
         }
     }
-    sound.index += frames * source.channels;
-    if (sound.index == source.samples.len) {
-        if (sound.option.loop) sound.index = 0 else sound.* = .{};
+    sound.frame = @floatFromInt(input);
+}
+
+fn mixPitchedSound(buffer: []f32, channels: usize, sound: *Sound, volume: f32) void {
+    const source = sound.source.?;
+    const frames = source.samples.len / source.channels;
+    const end: f64 = @floatFromInt(frames);
+    const pitch: f64 = sound.option.pitch;
+    const loop = sound.option.loop;
+    const step = if (loop and pitch >= end) @mod(pitch, end) else pitch;
+    const left = volume * sound.option.left;
+    const right = volume * sound.option.right;
+    const rightOffset = source.channels - 1;
+    var position = sound.frame;
+
+    for (0..buffer.len / channels) |frame| {
+        const whole = @floor(position);
+        const index: usize = @intFromFloat(whole);
+        const fraction: f32 = @floatCast(position - whole);
+        const next = if (index + 1 < frames) index + 1 else if (loop) 0 else index;
+        const a = source.samples[index * source.channels ..];
+        const b = source.samples[next * source.channels ..];
+        const l = std.math.lerp(a[0], b[0], fraction) * left;
+        const r = std.math.lerp(a[rightOffset], b[rightOffset], fraction) * right;
+        mixFrame(buffer, channels, frame, l, r);
+
+        position += step;
+        if (position >= end) {
+            if (!loop) {
+                sound.* = .{};
+                return;
+            }
+            position -= end;
+        }
     }
-    return frames * channels;
+    sound.frame = position;
+}
+
+// 单声道输出取左右平均值。
+inline fn mixFrame(buffer: []f32, channels: usize, frame: usize, l: f32, r: f32) void {
+    if (channels == 1) {
+        buffer[frame] += (l + r) * 0.5;
+    } else {
+        const index = frame * 2;
+        buffer[index] += l;
+        buffer[index + 1] += r;
+    }
 }
