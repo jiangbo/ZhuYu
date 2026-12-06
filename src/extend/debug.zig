@@ -157,7 +157,6 @@ var fps: u64 = 0;
 var fpsFrame: u64 = 0;
 var start: u64 = 0;
 var frameTime: f64 = 0;
-var usedTime: f64 = 0;
 
 const textOption = text.Option{ .color = .rgba(219, 227, 230, 245) };
 var cache: struct {
@@ -170,6 +169,8 @@ var cache: struct {
     vertices: [512]graphics.Vertex = undefined,
     count: usize = 0,
     textCount: ?struct { content: usize, panel: usize } = null,
+    panelDraws: usize = 0,
+    panelCost: u64 = 0,
 } = .{};
 
 pub const Option = struct {
@@ -181,19 +182,20 @@ pub const Option = struct {
 pub fn draw(option: Option) void {
     if (!enabled) return;
     const time = sk.time.now();
+    defer cache.panelCost = sk.time.since(time);
     const frame = window.frameCount;
 
     var refresh = frame != last + 1;
     if (refresh) {
         start, fpsFrame = .{ time, frame };
         cache.textCount = null;
+        cache.panelDraws = 0;
+        cache.panelCost = 0;
     } else if (sk.time.diff(time, start) >= std.time.ns_per_s) {
         refresh = true;
         fps = frame - fpsFrame;
         start, fpsFrame = .{ time, frame };
         frameTime = sk.app.frameDuration() * 1000;
-        // 自身用时直接扣掉窗口 beginPass 的耗时，其余位置的等待仍会保留。
-        usedTime = sk.time.ms(window.frameCost -| batch.beginPassCost);
     }
     last = frame;
 
@@ -261,6 +263,8 @@ pub fn draw(option: Option) void {
     // 绘制结束后，两项字形数来自同一帧，供下次刷新使用。
     const panel = assets.frameTextCount - stats.text;
     cache.textCount = .{ .content = stats.text, .panel = panel };
+    // 面板只提交背景和文字，新增命令都是绘制批次。
+    cache.panelDraws = batch.commandStats().used - commandStats.used;
 }
 
 fn statY(stat: Stat) f32 {
@@ -278,6 +282,22 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
         std.fmt.bufPrint(&textBuffer, "{} (+{})", .{ count.content, count.panel })
     else
         std.fmt.bufPrint(&textBuffer, "{}", .{stats.text});
+    var drawBuffer: [64]u8 = undefined;
+    const totalDraws: usize = frameStats.num_draw;
+    const panelDraws = cache.panelDraws;
+    const contentDraws = totalDraws -| panelDraws;
+    const drawCount = if (panelDraws > 0 and panelDraws <= totalDraws)
+        std.fmt.bufPrint(&drawBuffer, "{} (+{})", .{ contentDraws, panelDraws })
+    else
+        std.fmt.bufPrint(&drawBuffer, "{}", .{totalDraws});
+    var timeBuffer: [64]u8 = undefined;
+    const frameCost = window.frameCost -| batch.beginPassCost;
+    const usedTime = sk.time.ms(frameCost -| cache.panelCost);
+    const panelTime = sk.time.ms(cache.panelCost);
+    const timeLabel = if (cache.panelCost > 0)
+        std.fmt.bufPrint(&timeBuffer, "{d:.2} (+{d:.2}) ms", .{ usedTime, panelTime })
+    else
+        std.fmt.bufPrint(&timeBuffer, "{d:.2} ms", .{usedTime});
     // 左右列的格式串与参数成对排列，便于对应面板内容。
     // zig fmt: off
     drawStat(.backend, "渲染",
@@ -285,7 +305,7 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
         "帧率", "{}", .{fps});
     drawStat(.timing, "帧时",
         "间隔", "{d:.2} ms", .{frameTime},
-        "用时", "{d:.2} ms", .{usedTime});
+        "用时", "{s}", .{timeLabel catch unreachable});
     drawStat(.window, "窗口",
         "像素", "{d:.0}x{d:.0}", .{ window.size.x, window.size.y },
         "逻辑", "{d:.0}x{d:.0}", .{ camera.size.x, camera.size.y });
@@ -299,7 +319,7 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
         "数量", "{}", .{textureCount},
         "显存", "≈{} KB", .{assetStats.textureBytes / 1024});
     drawStat(.draw, "绘制",
-        "批次", "{}", .{frameStats.num_draw},
+        "批次", "{s}", .{drawCount catch unreachable},
         "顶点", "{} KB", .{vertexBytes / 1024});
     drawStat(.commands, "命令",
         "使用", "{}/{}", .{ commandStats.used, commandStats.capacity },
