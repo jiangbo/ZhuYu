@@ -162,6 +162,234 @@ pub const Timer = struct {
     }
 };
 
+/// 缓动进度，输入 t 为 0～1；back 和 elastic 系列允许输出超出此范围。
+/// In 由慢到快，Out 由快到慢，InOut 两端慢、中间快。
+pub const ease = struct {
+    pub fn smoothstep(t: f32) f32 {
+        return t * t * (3 - 2 * t);
+    }
+
+    pub fn quadIn(t: f32) f32 {
+        return t * t;
+    }
+
+    pub fn quadOut(t: f32) f32 {
+        return 1 - quadIn(1 - t);
+    }
+
+    pub fn quadInOut(t: f32) f32 {
+        return if (t < 0.5) quadIn(2 * t) * 0.5 else 1 - quadIn(2 - 2 * t) * 0.5;
+    }
+
+    pub fn cubeIn(t: f32) f32 {
+        return t * t * t;
+    }
+
+    pub fn cubeOut(t: f32) f32 {
+        return 1 - cubeIn(1 - t);
+    }
+
+    pub fn cubeInOut(t: f32) f32 {
+        return if (t < 0.5) cubeIn(2 * t) * 0.5 else 1 - cubeIn(2 - 2 * t) * 0.5;
+    }
+
+    pub fn quartIn(t: f32) f32 {
+        const square = t * t;
+        return square * square;
+    }
+
+    pub fn quartOut(t: f32) f32 {
+        return 1 - quartIn(1 - t);
+    }
+
+    pub fn quartInOut(t: f32) f32 {
+        return if (t < 0.5) quartIn(2 * t) * 0.5 else 1 - quartIn(2 - 2 * t) * 0.5;
+    }
+
+    pub fn quintIn(t: f32) f32 {
+        const square = t * t;
+        return square * square * t;
+    }
+
+    pub fn quintOut(t: f32) f32 {
+        return 1 - quintIn(1 - t);
+    }
+
+    pub fn quintInOut(t: f32) f32 {
+        return if (t < 0.5) quintIn(2 * t) * 0.5 else 1 - quintIn(2 - 2 * t) * 0.5;
+    }
+
+    pub fn sinIn(t: f32) f32 {
+        return 1 - @cos(t * (std.math.pi / 2.0));
+    }
+
+    pub fn sinOut(t: f32) f32 {
+        return @sin(t * (std.math.pi / 2.0));
+    }
+
+    pub fn sinInOut(t: f32) f32 {
+        return (1 - @cos(t * std.math.pi)) * 0.5;
+    }
+
+    pub fn circleIn(t: f32) f32 {
+        return 1 - @sqrt(1 - t * t);
+    }
+
+    pub fn circleOut(t: f32) f32 {
+        return @sqrt(t * (2 - t));
+    }
+
+    pub fn circleInOut(t: f32) f32 {
+        return if (t < 0.5) circleIn(2 * t) * 0.5 else 1 - circleIn(2 - 2 * t) * 0.5;
+    }
+
+    pub fn backIn(t: f32) f32 {
+        return t * t * t - t * @sin(t * std.math.pi);
+    }
+
+    pub fn backOut(t: f32) f32 {
+        return 1 - backIn(1 - t);
+    }
+
+    pub fn backInOut(t: f32) f32 {
+        return if (t < 0.5) backIn(2 * t) * 0.5 else 1 - backIn(2 - 2 * t) * 0.5;
+    }
+
+    pub fn linear(t: f32) f32 {
+        return t;
+    }
+
+    pub fn expoIn(t: f32) f32 {
+        return if (t == 0) 0 else @exp2(10 * t - 10);
+    }
+
+    pub fn expoOut(t: f32) f32 {
+        return 1 - expoIn(1 - t);
+    }
+
+    pub fn expoInOut(t: f32) f32 {
+        return if (t < 0.5) expoIn(2 * t) * 0.5 else 1 - expoIn(2 - 2 * t) * 0.5;
+    }
+
+    pub fn elasticIn(t: f32) f32 {
+        if (t == 0 or t == 1) return t;
+        const angle = (10 * t - 10.75) * (2.0 * std.math.pi / 3.0);
+        return -@exp2(10 * t - 10) * @sin(angle);
+    }
+
+    pub fn elasticOut(t: f32) f32 {
+        return 1 - elasticIn(1 - t);
+    }
+
+    pub fn elasticInOut(t: f32) f32 {
+        return if (t < 0.5) elasticIn(2 * t) * 0.5 else 1 - elasticIn(2 - 2 * t) * 0.5;
+    }
+
+    pub fn bounceOut(t: f32) f32 {
+        const n = 7.5625;
+        const d: f32 = 2.75;
+        if (t < 1 / d) return n * t * t;
+        if (t < 2 / d) {
+            const a = t - 1.5 / d;
+            return n * a * a + 0.75;
+        }
+        if (t < 2.5 / d) {
+            const b = t - 2.25 / d;
+            return n * b * b + 0.9375;
+        }
+        const c = t - 2.625 / d;
+        return n * c * c + 0.984375;
+    }
+
+    pub fn bounceIn(t: f32) f32 {
+        return 1 - bounceOut(1 - t);
+    }
+
+    pub fn bounceInOut(t: f32) f32 {
+        return if (t < 0.5) bounceIn(2 * t) * 0.5 else 1 - bounceIn(2 - 2 * t) * 0.5;
+    }
+};
+
+/// 由 ease 中的公开曲线生成，枚举成员与函数同名。
+pub const Ease = std.meta.DeclEnum(ease);
+
+/// 输入限制在 0～1，曲线输出可以超出此范围。
+pub fn applyEase(curve: Ease, progress: f32) f32 {
+    const t = std.math.clamp(progress, 0, 1);
+    return switch (curve) {
+        inline else => |kind| @field(ease, @tagName(kind))(t),
+    };
+}
+
+/// 计算半衰期平滑的插值比例。halfLife 为 0 时立即到达目标。
+pub fn dampFactor(halfLife: f32, delta: f32) f32 {
+    std.debug.assert(halfLife >= 0 and std.math.isFinite(halfLife));
+    std.debug.assert(delta >= 0 and std.math.isFinite(delta));
+    if (halfLife == 0) return 1;
+    return 1 - @exp2(-delta / halfLife);
+}
+
+/// 调用方持有的定时补间。T 支持浮点数和提供 mix 方法的结构体。
+pub fn Tween(comptime T: type) type {
+    return struct {
+        const Self = @This();
+
+        from: T,
+        to: T,
+        timer: Timer,
+        curve: Ease,
+
+        pub fn init(from: T, to: T, duration: f32, curve: Ease) Self {
+            std.debug.assert(duration > 0 and std.math.isFinite(duration));
+            const timer = Timer.init(duration);
+            return .{ .from = from, .to = to, .timer = timer, .curve = curve };
+        }
+
+        /// 静止在给定值，之后可用 retarget 开始过渡。
+        pub fn initAt(at: T, duration: f32, curve: Ease) Self {
+            var tween = init(at, at, duration, curve);
+            tween.timer.stop();
+            return tween;
+        }
+
+        pub fn update(self: *Self, delta: f32) T {
+            std.debug.assert(delta >= 0 and std.math.isFinite(delta));
+            self.timer.update(delta);
+            return self.value();
+        }
+
+        pub fn value(self: Self) T {
+            if (self.finished()) return self.to;
+            const progress = self.timer.progress();
+            if (progress == 0) return self.from;
+            const t = applyEase(self.curve, progress);
+            return switch (@typeInfo(T)) {
+                .float => @floatCast(std.math.lerp(self.from, self.to, t)),
+                .@"struct" => self.from.mix(self.to, t),
+                else => @compileError("unsupported tween type: " ++ @typeName(T)),
+            };
+        }
+
+        pub fn finished(self: Self) bool {
+            return !self.timer.isRunning();
+        }
+
+        /// 从当前值向新目标重新计时，目标相同则保持原进度。
+        pub fn retarget(self: *Self, to: T) void {
+            if (std.meta.eql(self.to, to)) return;
+            self.from = self.value();
+            self.to = to;
+            self.timer.restart();
+        }
+
+        pub fn jumpTo(self: *Self, to: T) void {
+            self.from = to;
+            self.to = to;
+            self.timer.stop();
+        }
+    };
+}
+
 pub const enums = struct {
     const Array = std.EnumArray;
 

@@ -138,8 +138,12 @@ pub const graphics = struct {
 };
 
 pub const Timer = core.Timer;
+pub const Tween = core.Tween;
+pub const Ease = core.Ease;
+pub const ease = core.ease;
+pub const applyEase = core.applyEase;
+pub const dampFactor = core.dampFactor;
 pub const DateTime = platform.DateTime;
-pub const ease = mathMod.ease;
 pub const enums = core.enums;
 pub const Vector = mathMod.Vector;
 pub const Vector2 = mathMod.Vector2;
