@@ -138,6 +138,170 @@ pub const Grid = struct {
     }
 };
 
+/// 在四邻格网中寻路并跟随路径。
+/// pass 查询整条世界坐标线段是否可通过，线段可以跨越多个格子。
+/// 每次搜索期间，角色和障碍物的通行规则应保持一致。
+/// setGoal 和 deinit 使用同一分配器。
+pub fn Navigator(Agent: type, pass: fn (Agent, Vector2, Vector2) bool) type {
+    return struct {
+        const Self = @This();
+
+        const Node = struct { steps: u32 = std.math.maxInt(u32), prev: u32 = 0 };
+        const Visit = struct { index: usize, steps: u32, score: usize };
+        const Queue = std.PriorityQueue(Visit, void, compare);
+
+        grid: Grid,
+        speed: f32,
+        agent: Agent,
+        // 逆序存储，末尾是下一个待到达的路点。
+        route: std.ArrayList(Vector2) = .empty,
+
+        /// speed 的单位是世界单位每秒。
+        pub fn init(grid: Grid, speed: f32, agent: Agent) Self {
+            std.debug.assert(grid.width > 0 and grid.height > 0 and grid.cellSide > 0);
+            const count = @as(i64, grid.width) * grid.height;
+            std.debug.assert(count <= std.math.maxInt(i32));
+            std.debug.assert(std.math.isFinite(speed) and speed >= 0);
+            return .{ .grid = grid, .speed = speed, .agent = agent };
+        }
+
+        pub fn deinit(self: *Self, gpa: Allocator) void {
+            self.route.deinit(gpa);
+        }
+
+        pub fn clearGoal(self: *Self) void {
+            self.route.clearRetainingCapacity();
+        }
+
+        /// 直接查询一段位移。端点超出网格时返回 false。
+        pub fn canPass(self: *const Self, from: Vector2, to: Vector2) bool {
+            if (self.indexAt(from) == null or self.indexAt(to) == null) return false;
+            return pass(self.agent, from, to);
+        }
+
+        /// 先清除旧路线，越界或无路时返回 false。
+        /// 优先直达，遇阻时搜索经过格子中心的路线。
+        pub fn setGoal(self: *Self, gpa: Allocator, start: Vector2, goal: Vector2) !bool {
+            self.clearGoal();
+            const startIndex = self.indexAt(start) orelse return false;
+            const goalIndex = self.indexAt(goal) orelse return false;
+            if (start.equal(goal)) return true;
+            if (pass(self.agent, start, goal)) {
+                try self.route.append(gpa, goal);
+                return true;
+            }
+
+            const startCenter = self.centerAt(startIndex);
+            if (!start.equal(startCenter) and !pass(self.agent, start, startCenter)) {
+                return false;
+            }
+            const goalCenter = self.centerAt(goalIndex);
+            if (!goalCenter.equal(goal) and !pass(self.agent, goalCenter, goal)) {
+                return false;
+            }
+
+            const nodes = try gpa.alloc(Node, self.grid.count());
+            defer gpa.free(nodes);
+            @memset(nodes, .{});
+            if (!try self.search(gpa, nodes, startIndex, goalIndex)) return false;
+
+            try self.route.ensureTotalCapacity(gpa, nodes[goalIndex].steps + 2);
+            if (!goalCenter.equal(goal)) self.route.appendAssumeCapacity(goal);
+            var index = goalIndex;
+            while (index != startIndex) : (index = nodes[index].prev) {
+                self.route.appendAssumeCapacity(self.centerAt(index));
+            }
+            if (!start.equal(startCenter)) self.route.appendAssumeCapacity(startCenter);
+            return true;
+        }
+
+        /// 用碰撞后的实际坐标推进路点，返回本帧请求位移。
+        /// 位移最多到当前路点，由调用方处理碰撞；无路点返回 null。
+        pub fn update(self: *Self, position: Vector2, delta: f32) ?Vector2 {
+            std.debug.assert(std.math.isFinite(delta) and delta >= 0);
+            while (self.route.items.len != 0) {
+                const target = self.route.items[self.route.items.len - 1];
+                const offset = target.sub(position);
+                const distance = offset.length();
+                if (distance > math.epsilon) {
+                    const scale = @min(self.speed * delta / distance, 1);
+                    return offset.scale(scale);
+                }
+                _ = self.route.pop();
+            }
+            return null;
+        }
+
+        fn indexAt(self: *const Self, point: Vector2) ?usize {
+            const bounds = self.grid.size();
+            if (!(point.x >= 0 and point.x < bounds.x)) return null;
+            if (!(point.y >= 0 and point.y < bounds.y)) return null;
+            return self.grid.worldToIndex(point);
+        }
+
+        fn centerAt(self: *const Self, index: usize) Vector2 {
+            return self.grid.indexToWorld(index).add(self.grid.halfCell());
+        }
+
+        fn cellAt(self: *const Self, index: usize) Cell {
+            const width: usize = @intCast(self.grid.width);
+            return .xy(@intCast(index % width), @intCast(index / width));
+        }
+
+        fn search(
+            self: *const Self,
+            gpa: Allocator,
+            nodes: []Node,
+            start: usize,
+            goal: usize,
+        ) !bool {
+            var open: Queue = .empty;
+            defer open.deinit(gpa);
+
+            const dest = self.cellAt(goal);
+            nodes[start].steps = 0;
+            const score = cost(self.cellAt(start), dest);
+            try open.push(gpa, .{ .index = start, .steps = 0, .score = score });
+
+            while (open.pop()) |visit| {
+                if (visit.steps != nodes[visit.index].steps) continue;
+                if (visit.index == goal) return true;
+
+                const cell = self.cellAt(visit.index);
+                const from = self.centerAt(visit.index);
+                const steps = visit.steps + 1;
+                const neighbors = [_]Cell{
+                    .xy(cell.x + 1, cell.y), .xy(cell.x - 1, cell.y),
+                    .xy(cell.x, cell.y + 1), .xy(cell.x, cell.y - 1),
+                };
+                for (neighbors) |next| {
+                    const index = self.grid.cellToIndex(next) orelse continue;
+                    if (nodes[index].steps <= steps) continue;
+                    if (!pass(self.agent, from, self.centerAt(index))) continue;
+
+                    nodes[index] = .{ .steps = steps, .prev = @intCast(visit.index) };
+                    const candidate = Visit{
+                        .index = index,
+                        .steps = steps,
+                        .score = steps + cost(next, dest),
+                    };
+                    try open.push(gpa, candidate);
+                }
+            }
+            return false;
+        }
+
+        fn cost(a: Cell, b: Cell) usize {
+            return @as(usize, @abs(a.x - b.x)) + @abs(a.y - b.y);
+        }
+
+        fn compare(_: void, a: Visit, b: Visit) std.math.Order {
+            if (a.score != b.score) return std.math.order(a.score, b.score);
+            return std.math.order(b.steps, a.steps);
+        }
+    };
+}
+
 /// 将 body 限制在 bounds 矩形内，返回撞到四条内边界的最早接触，无越界返回 null。
 /// 贴边或已越界时允许朝矩形内侧移回，仅阻挡继续向外移动。
 pub fn sweepBounds(bounds: Rect, body: Shape, move: Vector2) ?Contact {
