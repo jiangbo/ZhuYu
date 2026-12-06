@@ -6,7 +6,6 @@ const vorbis = @import("internal/vorbis.zig");
 
 const Allocator = std.mem.Allocator;
 
-var mutex: std.Io.Mutex = .init;
 var paused: std.atomic.Value(bool) = .init(false);
 var suspended: std.atomic.Value(bool) = .init(false);
 
@@ -94,6 +93,7 @@ pub fn changeSoundVolume(amount: f32) void {
     setSoundVolume(getSoundVolume() + amount);
 }
 
+var musicMutex: std.Io.Mutex = .init;
 var musicVolume: std.atomic.Value(f32) = .init(1);
 var music: struct {
     pending: ?MusicRequest = null, // 等待音源或切换时机的最新请求。
@@ -226,8 +226,8 @@ pub fn playMusic(path: []const u8, option: MusicOption) void {
     const assetId = assets.id(path);
     const source = assets.music.load(path, musicLoaded);
 
-    mutex.lockUncancelable(assets.io);
-    defer mutex.unlock(assets.io);
+    musicMutex.lockUncancelable(assets.io);
+    defer musicMutex.unlock(assets.io);
 
     if (music.paused and !option.immediate) finishMusic();
     music.pending = .{
@@ -242,8 +242,8 @@ pub fn playMusic(path: []const u8, option: MusicOption) void {
 }
 
 fn musicLoaded(assetId: assets.Id, source: MusicSource) void {
-    mutex.lockUncancelable(assets.io);
-    defer mutex.unlock(assets.io);
+    musicMutex.lockUncancelable(assets.io);
+    defer musicMutex.unlock(assets.io);
     if (music.pending) |*request| {
         if (request.assetId != assetId) return;
         request.source = source;
@@ -293,8 +293,8 @@ pub fn resumeMusic() void {
 }
 
 fn setMusicPaused(value: bool) void {
-    mutex.lockUncancelable(assets.io);
-    defer mutex.unlock(assets.io);
+    musicMutex.lockUncancelable(assets.io);
+    defer musicMutex.unlock(assets.io);
     const state = musicState();
     music.paused = value and state != null and state != .stopped;
 }
@@ -302,8 +302,8 @@ fn setMusicPaused(value: bool) void {
 /// 取消待播请求，淡化时长以秒为单位。
 pub fn stopMusic(fade: f32) void {
     const frames = if (fade == 0) 0 else fadeFrames(fade);
-    mutex.lockUncancelable(assets.io);
-    defer mutex.unlock(assets.io);
+    musicMutex.lockUncancelable(assets.io);
+    defer musicMutex.unlock(assets.io);
     music.pending = null;
     if (frames != 0 and musicState() == .playing) {
         if (music.stopping == null) music.stopping = newFade(frames);
@@ -312,8 +312,8 @@ pub fn stopMusic(fade: f32) void {
 
 /// 返回整个音乐播放流程的状态快照。
 pub fn getMusicState() ?MusicState {
-    mutex.lockUncancelable(assets.io);
-    defer mutex.unlock(assets.io);
+    musicMutex.lockUncancelable(assets.io);
+    defer musicMutex.unlock(assets.io);
     return musicState();
 }
 
@@ -363,6 +363,7 @@ pub const Sound = struct {
 
 pub const SoundSource = vorbis.Sound;
 
+var soundMutex: std.Io.Mutex = .init;
 var soundVolume: std.atomic.Value(f32) = .init(1);
 var sounds: []Sound = &.{};
 
@@ -386,8 +387,8 @@ pub fn playSoundOption(path: []const u8, option: Sound.Option) ?usize {
     const id = assets.id(path);
     const source = assets.sound.load(path, soundLoaded);
 
-    mutex.lockUncancelable(assets.io);
-    defer mutex.unlock(assets.io);
+    soundMutex.lockUncancelable(assets.io);
+    defer soundMutex.unlock(assets.io);
 
     const index = allocSoundIndex() orelse return null;
     sounds[index] = .{ .assetId = id, .source = source, .option = opt };
@@ -396,8 +397,8 @@ pub fn playSoundOption(path: []const u8, option: Sound.Option) ?usize {
 
 /// 资产层在主线程通知就绪，启动等待同一资源的全部音效。
 fn soundLoaded(assetId: assets.Id, source: SoundSource) void {
-    mutex.lockUncancelable(assets.io);
-    defer mutex.unlock(assets.io);
+    soundMutex.lockUncancelable(assets.io);
+    defer soundMutex.unlock(assets.io);
     for (sounds) |*sound| {
         if (sound.source == null and sound.assetId == assetId) {
             sound.source = source;
@@ -406,8 +407,8 @@ fn soundLoaded(assetId: assets.Id, source: SoundSource) void {
 }
 
 pub fn stopSounds() void {
-    mutex.lockUncancelable(assets.io);
-    defer mutex.unlock(assets.io);
+    soundMutex.lockUncancelable(assets.io);
+    defer soundMutex.unlock(assets.io);
     for (sounds) |*sound| sound.* = .{};
 }
 
@@ -424,10 +425,14 @@ export fn audioCallback(b: [*c]f32, frames: i32, channels: i32) void {
     @memset(buffer, 0);
     if (paused.load(.acquire) or suspended.load(.acquire)) return;
 
-    mutex.lockUncancelable(assets.io);
-    defer mutex.unlock(assets.io);
-
-    fillMusic(buffer, @intCast(channels));
+    const outputChannels: usize = @intCast(channels);
+    {
+        musicMutex.lockUncancelable(assets.io);
+        defer musicMutex.unlock(assets.io);
+        fillMusic(buffer, outputChannels);
+    }
+    soundMutex.lockUncancelable(assets.io);
+    defer soundMutex.unlock(assets.io);
     fillSound(buffer);
 }
 
