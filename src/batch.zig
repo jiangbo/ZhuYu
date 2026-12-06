@@ -416,7 +416,8 @@ pub fn drawLine(start: Vector2, end: Vector2, option: LineOption) void {
     });
 }
 
-pub fn drawRectBorder(rect: math.Rect, width: f32, c: Color) void {
+pub fn drawRectBorder(rect: math.Rect, lineWidth: f32, c: Color) void {
+    const width = @min(lineWidth, @min(rect.size.x, rect.size.y) / 2);
     const color = RectOption{ .color = c };
     drawRect(.init(rect.min, .xy(rect.size.x, width)), color); // 上
     var start = rect.min.addY(rect.size.y - width);

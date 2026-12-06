@@ -12,6 +12,7 @@ const core = @import("internal/core.zig");
 const oom = core.oom;
 const panicFmt = std.debug.panic;
 const Image = graphics.Image;
+const Color = graphics.Color;
 const Vector2 = @import("internal/math.zig").Vector2;
 const Filter = graphics.Filter;
 const Path = []const u8;
@@ -100,6 +101,39 @@ pub fn loadImage(path: Path, size: Vector2, option: ImageOption) Image {
     gpu.addView(imageView);
     fetch.load(path, imageView.id, loadImageHandler, .{ .kind = .image });
     return entry.value_ptr.*;
+}
+
+/// 创建直径以像素计的白色圆图。至少 4 像素，确保圆心可用作纯白纹理。
+pub fn createCircle(diameter: u16) Image {
+    const limits = sk.gfx.queryLimits();
+    std.debug.assert(diameter >= 4 and diameter <= limits.max_image_size_array);
+
+    const size: usize = diameter;
+    const pixels = gpa.alloc(Color, size * size) catch oom();
+    defer gpa.free(pixels);
+
+    const radius = @as(f32, diameter) / 2;
+    const center = radius - 0.5;
+    for (0..size) |y| {
+        const dy = @as(f32, @floatFromInt(y)) - center;
+        for (pixels[y * size ..][0..size], 0..) |*pixel, x| {
+            const dx = @as(f32, @floatFromInt(x)) - center;
+            const distance = @sqrt(dx * dx + dy * dy);
+            const opacity = std.math.clamp(2 * (radius - distance), 0, 1);
+            // 白色预乘 Alpha 后，RGB 与 Alpha 相同。
+            pixel.* = .all(@intFromFloat(@round(opacity * 255)));
+        }
+    }
+
+    const texture = gpu.makeImage(.{
+        .width = diameter,
+        .height = diameter,
+        .type = .ARRAY,
+        .pixel_format = .RGBA8,
+        .data = sk.gfx.asRange(pixels),
+    });
+    const view = gpu.makeView(.{ .texture = .{ .image = texture } });
+    return .{ .view = view, .size = .all(diameter), .filter = .linear };
 }
 
 pub const Id = fetch.Id;

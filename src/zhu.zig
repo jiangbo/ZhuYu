@@ -33,6 +33,7 @@ pub const assets = struct {
     pub const tryLoad = assetsMod.tryLoad;
     pub const loadBytes = assetsMod.loadBytes;
     pub const loadZlib = assetsMod.loadZlib;
+    pub const createCircle = assetsMod.createCircle;
 
     pub const Icon = assetsMod.Icon;
     pub const loadIcon = assetsMod.loadIcon;
