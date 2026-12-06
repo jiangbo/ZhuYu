@@ -217,37 +217,39 @@ pub fn exit() void {
 
 pub const Cursor = sk.app.MouseCursor;
 pub const setCursor = sk.app.setMouseCursor;
-// 打包为图片加载回调的 64 位标识。
-pub const CursorDesc = packed struct(u64) {
-    cursor: Cursor = .CUSTOM_1,
+pub const CursorDesc = packed struct(u32) {
     offset: packed struct { x: i16 = 0, y: i16 = 0 } = .{},
-    comptime {
-        std.debug.assert(@sizeOf(@This()) == @sizeOf(u64));
-    }
 };
-pub fn loadCursor(path: []const u8, desc: CursorDesc) void {
-    if (platform.isMobile) return;
-    assets.loadIcon(path, @bitCast(desc), mouseCallback);
+
+const CursorBinding = packed struct(u64) { slot: Cursor, desc: CursorDesc };
+var usedCursorSlots: std.EnumSet(Cursor) = .empty;
+
+/// 异步加载图标，槽位和资源路径都只能请求一次。
+pub fn loadCursor(slot: Cursor, path: []const u8, desc: CursorDesc) void {
+    queueCursor(path, .{ .slot = slot, .desc = desc }, false);
 }
 
-fn mouseCallback(handle: u64, icon: assets.Icon) void {
-    const cursorDesc: CursorDesc = @bitCast(handle);
-    _ = sk.app.bindMouseCursorImage(cursorDesc.cursor, .{
-        .pixels = .{ .ptr = icon.data.ptr, .size = icon.data.len },
-        .width = icon.width,
-        .height = icon.height,
-        .cursor_hotspot_x = cursorDesc.offset.x,
-        .cursor_hotspot_y = cursorDesc.offset.y,
-    });
+/// 异步加载图标并在完成后启用，之后用 setCursor 切换。
+pub fn useCursor(slot: Cursor, path: []const u8, desc: CursorDesc) void {
+    queueCursor(path, .{ .slot = slot, .desc = desc }, true);
 }
 
-pub fn useCursor(path: []const u8, desc: CursorDesc) void {
+fn queueCursor(path: []const u8, binding: CursorBinding, comptime select: bool) void {
     if (platform.isMobile) return;
-    assets.loadIcon(path, @bitCast(desc), struct {
+    const slot = binding.slot;
+    std.debug.assert(slot != .NUM and !usedCursorSlots.contains(slot));
+    usedCursorSlots.insert(slot);
+    assets.loadIcon(path, @bitCast(binding), struct {
         fn callback(handle: u64, icon: assets.Icon) void {
-            mouseCallback(handle, icon);
-            const cursorDesc: CursorDesc = @bitCast(handle);
-            setCursor(cursorDesc.cursor);
+            const cursor: CursorBinding = @bitCast(handle);
+            _ = sk.app.bindMouseCursorImage(cursor.slot, .{
+                .pixels = .{ .ptr = icon.data.ptr, .size = icon.data.len },
+                .width = icon.width,
+                .height = icon.height,
+                .cursor_hotspot_x = cursor.desc.offset.x,
+                .cursor_hotspot_y = cursor.desc.offset.y,
+            });
+            if (select) setCursor(cursor.slot);
         }
     }.callback);
 }
