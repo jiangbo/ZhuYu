@@ -201,12 +201,8 @@ fn computeViewRect() void {
 pub var frameCount: u64 = 0; // 当前帧号，从 1 开始。
 pub var frameCost: u64 = 0; // 上一帧回调耗时，单位为计时器 tick。
 
-// 返回界面单位到渲染像素的倍率，安卓额外应用系统界面密度。
-pub fn dpi() f32 {
-    const bufferScale = sk.app.dpiScale();
-    if (!builtin.abi.isAndroid()) return bufferScale;
-    return bufferScale * platform.backend.dpi.load(.monotonic);
-}
+// 返回界面单位到渲染像素的倍率。
+pub const dpi = sk.app.dpiScale;
 
 pub const showCursor = sk.app.showMouse;
 pub const toggleFullScreen = sk.app.toggleFullscreen;
