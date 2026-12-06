@@ -559,46 +559,11 @@ fn fillSound(buffer: []f32, channels: usize) void {
 
     for (sounds) |*sound| {
         if (sound.source == null) continue;
-        if (sound.option.pitch == 1) {
-            mixSamples(buffer, channels, sound, volume);
-        } else {
-            mixPitchedSound(buffer, channels, sound, volume);
-        }
+        mixSound(buffer, channels, sound, volume);
     }
 }
 
-fn mixSamples(buffer: []f32, channels: usize, sound: *Sound, volume: f32) void {
-    const source = sound.source.?;
-    const sourceFrames = source.samples.len / source.channels;
-    const outputFrames = buffer.len / channels;
-    const left = volume * sound.option.left;
-    const right = volume * sound.option.right;
-    var input: usize = @intFromFloat(sound.frame);
-    var output: usize = 0;
-
-    while (output < outputFrames) {
-        const count = @min(outputFrames - output, sourceFrames - input);
-        const samples = source.samples[input * source.channels ..];
-        for (0..count) |frame| {
-            const index = frame * source.channels;
-            const l = samples[index] * left;
-            const r = samples[index + source.channels - 1] * right;
-            mixFrame(buffer, channels, output + frame, l, r);
-        }
-        output += count;
-        input += count;
-        if (input == sourceFrames) {
-            if (!sound.option.loop) {
-                sound.* = .{};
-                return;
-            }
-            input = 0;
-        }
-    }
-    sound.frame = @floatFromInt(input);
-}
-
-fn mixPitchedSound(buffer: []f32, channels: usize, sound: *Sound, volume: f32) void {
+fn mixSound(buffer: []f32, channels: usize, sound: *Sound, volume: f32) void {
     const source = sound.source.?;
     const frames = source.samples.len / source.channels;
     const end: f64 = @floatFromInt(frames);
@@ -619,7 +584,13 @@ fn mixPitchedSound(buffer: []f32, channels: usize, sound: *Sound, volume: f32) v
         const b = source.samples[next * source.channels ..];
         const l = std.math.lerp(a[0], b[0], fraction) * left;
         const r = std.math.lerp(a[rightOffset], b[rightOffset], fraction) * right;
-        mixFrame(buffer, channels, frame, l, r);
+        if (channels == 1) {
+            buffer[frame] += (l + r) * 0.5;
+        } else {
+            const output = frame * 2;
+            buffer[output] += l;
+            buffer[output + 1] += r;
+        }
 
         position += step;
         if (position >= end) {
@@ -631,15 +602,4 @@ fn mixPitchedSound(buffer: []f32, channels: usize, sound: *Sound, volume: f32) v
         }
     }
     sound.frame = position;
-}
-
-// 单声道输出取左右平均值。
-inline fn mixFrame(buffer: []f32, channels: usize, frame: usize, l: f32, r: f32) void {
-    if (channels == 1) {
-        buffer[frame] += (l + r) * 0.5;
-    } else {
-        const index = frame * 2;
-        buffer[index] += l;
-        buffer[index + 1] += r;
-    }
 }
