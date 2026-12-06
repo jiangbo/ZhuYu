@@ -62,7 +62,8 @@ pub const ViewState = struct {
 };
 
 pub var whiteImage: graphics.Image = .empty;
-var circleImage: graphics.Image = undefined;
+/// 调用方可替换圆形贴图。whiteImage 仅在 init 时从圆图中心裁出。
+pub var circleImage: graphics.Image = .empty;
 // 图片绘制是否默认对齐顶点到目标像素。
 pub var snap: bool = false;
 

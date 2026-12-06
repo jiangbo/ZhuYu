@@ -33,8 +33,10 @@ pub const Area = union(enum) {
 };
 
 pub const Visual = union(enum) {
-    /// 使用 batch.init 提供的基础图片。
+    /// 使用 batch.whiteImage。
     white,
+    /// 使用 batch.circleImage，绘制前需提供圆形贴图。
+    circle,
     image: Image,
     /// 在生命周期内依次播放一次。帧必须使用同一图集和采样方式。
     frames: []const Image,
@@ -58,13 +60,166 @@ pub const Options = struct {
     spin: Range = .{ .min = 0, .max = 0 },
     relativeRotation: bool = false,
     visual: Visual = .white,
-    /// 缺省时使用图片原尺寸，白块默认 8×8。
+    /// 缺省时使用图片原尺寸，白块和圆图默认 8×8。
     size: ?Vector2 = null,
     /// 借用的等距关键值，至少一个。发射器使用期间保持切片有效。
     scales: []const f32 = &.{1},
     colors: []const Color = &.{.white},
     /// 用纹理 Alpha 遮罩加色，颜色梯度的 Alpha 控制发光强度。
     additive: bool = false,
+};
+
+/// 按小尺寸像素场景调校的粒子参数。可复制后调整贴图、颜色和尺寸。
+pub const preset = struct {
+    /// 一次性火星。用 burst 发射。
+    pub const spark: Options = .{
+        .life = .{ .min = 0.15, .max = 0.36 },
+        .speed = .{ .min = 38, .max = 82 },
+        .acceleration = .xy(0, 110),
+        .damping = 2.5,
+        .relativeRotation = true,
+        .size = .xy(3, 1),
+        .scales = &.{ 1, 0.8, 0.35 },
+        .colors = &.{
+            .rgba(255, 248, 208, 255),
+            .rgba(255, 160, 48, 180),
+            .rgba(225, 72, 16, 0),
+        },
+        .additive = true,
+    };
+
+    /// 一次性扬尘。用 burst 发射。
+    pub const dust: Options = .{
+        .area = .{ .circle = .init(.zero, 2) },
+        .life = .{ .min = 0.22, .max = 0.45 },
+        .speed = .{ .min = 9, .max = 28 },
+        .direction = -std.math.pi / 2.0,
+        .spread = std.math.pi,
+        .damping = 7,
+        .visual = .circle,
+        .size = .all(4),
+        .scales = &.{ 0.55, 1, 1.45 },
+        .colors = &.{
+            .rgba(208, 181, 146, 210),
+            .rgba(170, 141, 112, 110),
+            .rgba(147, 123, 102, 0),
+        },
+    };
+
+    /// 持续上升、扩散并淡出的烟雾。用 update 发射。
+    pub const smoke: Options = .{
+        .rate = 12,
+        .area = .{ .circle = .init(.zero, 2) },
+        .life = .{ .min = 0.55, .max = 1.05 },
+        .speed = .{ .min = 8, .max = 16 },
+        .direction = -std.math.pi / 2.0,
+        .spread = 1.1,
+        .acceleration = .xy(0, -8),
+        .visual = .circle,
+        .size = .all(6),
+        .scales = &.{ 0.65, 1.25, 2 },
+        .colors = &.{
+            .rgba(154, 144, 139, 160),
+            .rgba(119, 115, 118, 88),
+            .rgba(108, 107, 114, 0),
+        },
+    };
+
+    /// 持续上升、变小并变暗的火焰。用 update 发射。
+    pub const fire: Options = .{
+        .rate = 30,
+        .area = .{ .circle = .init(.zero, 3) },
+        .life = .{ .min = 0.24, .max = 0.56 },
+        .speed = .{ .min = 15, .max = 30 },
+        .direction = -std.math.pi / 2.0,
+        .spread = 0.7,
+        .acceleration = .xy(0, -20),
+        .visual = .circle,
+        .size = .xy(4, 6),
+        .scales = &.{ 0.85, 1.05, 0.25 },
+        .colors = &.{
+            .rgba(255, 237, 156, 245),
+            .rgba(255, 139, 38, 180),
+            .rgba(206, 43, 12, 0),
+        },
+        .additive = true,
+    };
+
+    /// 向上散开再下落的水滴。用 burst 发射。
+    pub const splash: Options = .{
+        .area = .{ .circle = .init(.zero, 2) },
+        .life = .{ .min = 0.22, .max = 0.42 },
+        .speed = .{ .min = 21, .max = 52 },
+        .direction = -std.math.pi / 2.0,
+        .spread = 2.1,
+        .acceleration = .xy(0, 160),
+        .relativeRotation = true,
+        .visual = .circle,
+        .size = .xy(3, 1.8),
+        .scales = &.{ 1, 0.85, 0.5 },
+        .colors = &.{
+            .rgba(204, 245, 255, 245),
+            .rgba(101, 189, 224, 195),
+            .rgba(64, 143, 204, 0),
+        },
+    };
+
+    /// 缓慢漂移、渐亮再淡出的光点。用 update 发射。
+    pub const glow: Options = .{
+        .rate = 8,
+        .area = .{ .circle = .init(.zero, 12) },
+        .life = .{ .min = 0.85, .max = 1.65 },
+        .speed = .{ .min = 3, .max = 9 },
+        .direction = -std.math.pi / 2.0,
+        .spread = 2.3,
+        .damping = 0.7,
+        .visual = .circle,
+        .size = .all(3),
+        .scales = &.{ 0.55, 1.2, 0.65 },
+        .colors = &.{
+            .rgba(164, 227, 121, 0),
+            .rgba(226, 255, 165, 215),
+            .rgba(141, 215, 97, 0),
+        },
+        .additive = true,
+    };
+
+    /// 从水平发射带斜落的雨线。按场景宽度调整 area。
+    pub const rain: Options = .{
+        .rate = 72,
+        .area = .{ .rect = .init(.xy(-96, -4), .xy(192, 8)) },
+        .life = .{ .min = 0.95, .max = 1.4 },
+        .speed = .{ .min = 130, .max = 180 },
+        .direction = 1.8,
+        .spread = 0.12,
+        .relativeRotation = true,
+        .size = .xy(7, 1),
+        .colors = &.{
+            .rgba(147, 185, 217, 0),
+            .rgba(172, 208, 235, 155),
+            .rgba(147, 185, 217, 0),
+        },
+    };
+
+    /// 从水平发射带缓慢飘落的雪。按场景宽度调整 area。
+    pub const snow: Options = .{
+        .rate = 20,
+        .area = .{ .rect = .init(.xy(-96, -4), .xy(192, 8)) },
+        .life = .{ .min = 2.5, .max = 4 },
+        .speed = .{ .min = 17, .max = 32 },
+        .direction = std.math.pi / 2.0,
+        .spread = 0.7,
+        .acceleration = .xy(4, 7),
+        .damping = 0.25,
+        .visual = .circle,
+        .size = .all(2.5),
+        .scales = &.{ 0.65, 1, 0.85 },
+        .colors = &.{
+            .rgba(195, 219, 237, 0),
+            .rgba(239, 248, 255, 220),
+            .rgba(195, 219, 237, 0),
+        },
+    };
 };
 
 pub const Particle = struct {
@@ -178,11 +333,15 @@ pub const Emitter = struct {
             const t = particle.age / particle.life;
             const image = switch (options.visual) {
                 .white => batch.whiteImage,
+                .circle => batch.circleImage,
                 .image => |image| image,
                 .frames => |frames| frames[frameIndex(t, frames.len)],
             };
             std.debug.assert(image.isValid());
-            const size: Vector2 = if (options.visual == .white) .all(8) else image.size;
+            const size = options.size orelse switch (options.visual) {
+                .white, .circle => Vector2.all(8),
+                .image, .frames => image.size,
+            };
             const scale = core.sample(f32, options.scales, t);
             const color = core.sample(Color, options.colors, t);
             var rotation = particle.rotation;
@@ -190,7 +349,7 @@ pub const Emitter = struct {
                 rotation += particle.velocity.atan2();
             }
             group.draw(image, particle.position, .{
-                .size = options.size orelse size,
+                .size = size,
                 .scale = .all(scale),
                 .anchor = .center,
                 .color = if (options.additive) .all(0) else color,
