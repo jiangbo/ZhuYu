@@ -43,7 +43,7 @@ pub const Command = union(enum) {
 
 pub const CustomFn = *const fn (?*anyopaque) void;
 const CustomCommand = struct { ctx: ?*anyopaque, func: CustomFn };
-const TargetCommand = struct { color: Color, pass: RenderPass };
+const TargetCommand = struct { clearColor: ?Color, pass: RenderPass };
 const DrawCommand = struct {
     start: u32 = 0, // 起始顶点索引
     end: ?u32 = null, // 结束顶点索引，null 表示未结束。
@@ -109,8 +109,8 @@ pub fn init(cmds: []Command, image: ?Image) void {
     whiteImage = circleImage.sub(rect.centerScale(0.25));
 }
 
-// 开始记录本帧绘制和首个目标，GPU pass 在 flush 时开启。
-pub fn beginDraw(color: Color, pass: RenderPass) void {
+/// 开始记录本帧绘制。清屏规则见 beginTarget。
+pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
     // 必须先调用 batch.init 创建默认流水线。
     std.debug.assert(defaultPipeline.id != 0);
     std.debug.assert(sourceCamera == null);
@@ -118,14 +118,16 @@ pub fn beginDraw(color: Color, pass: RenderPass) void {
     commands.clearRetainingCapacity();
     flushed = false;
     viewState.camera = camera.main;
-    beginTarget(color, pass);
+    beginTarget(clearColor, pass);
 }
 
-/// 记录新的渲染通道，提交时清屏。
-pub fn beginTarget(color: Color, pass: RenderPass) void {
+/// 记录新的渲染通道。null 保留离屏目标的已有内容。
+/// 窗口和首次使用的离屏目标需传清屏颜色。
+pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
+    std.debug.assert(clearColor != null or pass.target != null);
     endDrawCommand();
     currentPipeline = null;
-    appendCommand(.{ .target = .{ .color = color, .pass = pass } });
+    appendCommand(.{ .target = .{ .clearColor = clearColor, .pass = pass } });
     viewState.viewRect = pass.queryViewport();
     viewState.size = pass.querySize();
     viewState.scissor = null;
@@ -546,7 +548,7 @@ pub fn flush() void {
                 if (activePass) sk.gfx.endPass();
                 flipY = target.pass.target != null and
                     !sk.gfx.queryFeatures().origin_top_left;
-                viewport = beginPass(target.color, target.pass);
+                viewport = beginPass(target.clearColor, target.pass);
                 scissor = viewport;
                 pipeline = .{};
                 activePass = true;
@@ -588,16 +590,16 @@ pub fn endDraw() void {
     commandPeak = @max(commandPeak, commands.items.len);
 }
 
-fn beginPass(color: Color, renderPass: RenderPass) math.Rect {
+fn beginPass(clearColor: ?Color, renderPass: RenderPass) math.Rect {
     const start = sk.time.now();
     defer if (renderPass.target == null) {
         beginPassCost = sk.time.since(start);
     };
     var action = sk.gfx.PassAction{};
-    action.colors[0] = .{
+    action.colors[0] = if (clearColor) |color| .{
         .load_action = .CLEAR,
         .clear_value = color.toFloat(),
-    };
+    } else .{ .load_action = .LOAD };
 
     if (renderPass.target) |target| {
         var pass = target.pass;

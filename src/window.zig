@@ -46,6 +46,7 @@ pub var viewRect: math.Rect = .zero;
 pub var scale: Vector = .one; // 默认游戏画面从逻辑坐标到窗口像素的比例。
 var scaleEnum: ScaleEnum = undefined;
 var alignment: Vector = undefined;
+var focused: bool = true;
 
 // 请求的窗口尺寸在高 DPI 下不等于实际渲染像素。
 pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
@@ -82,14 +83,16 @@ fn Handler(pack: ?assets.Pack, callbacks: Callbacks) type {
 
         fn event(raw: ?*const Event) callconv(.c) void {
             const ev = raw orelse return;
-            if (platform.isMobile) switch (ev.type) {
-                .SUSPENDED => {
+            switch (ev.type) {
+                .FOCUSED => focused = true,
+                .UNFOCUSED => focused = false,
+                .SUSPENDED => if (platform.isMobile) {
                     audio.setSuspended(true);
                     resetInput();
                 },
-                .RESUMED => audio.setSuspended(false),
+                .RESUMED => if (platform.isMobile) audio.setSuspended(false),
                 else => {},
-            };
+            }
             callbacks.event(ev);
         }
 
@@ -208,6 +211,13 @@ pub const dpi = sk.app.dpiScale;
 
 pub const showCursor = sk.app.showMouse;
 pub const toggleFullScreen = sk.app.toggleFullscreen;
+pub const isFullscreen = sk.app.isFullscreen;
+pub const setTitle = sk.app.setWindowTitle;
+
+/// 桌面和 Web 根据窗口焦点事件更新，初始值为 true。
+pub fn hasFocus() bool {
+    return focused;
+}
 
 /// 读取 UTF-8 剪贴板文本。返回值借用内部缓冲区，需要保留时请复制。
 /// Web 在 `.CLIPBOARD_PASTED` 事件中读取。未启用或不支持时返回空字符串。

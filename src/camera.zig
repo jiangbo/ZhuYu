@@ -37,6 +37,12 @@ pub const Camera = struct {
     pub fn toWorld(self: Camera, point: Vector2) Vector2 {
         return point.div(self.scale).add(self.position);
     }
+
+    /// 根据视口的逻辑尺寸，返回此相机在世界坐标中的可见矩形。
+    pub fn worldRect(self: Camera, viewSize: Vector2) math.Rect {
+        const extent = viewSize.div(self.scale);
+        return .init(self.position.add(extent.min(.zero)), extent.abs());
+    }
 };
 
 pub var main: Camera = .window;
@@ -63,7 +69,7 @@ pub fn windowRect() math.Rect {
 
 // 返回主相机在世界坐标中的可见矩形。
 pub fn worldRect() math.Rect {
-    return .init(main.position, size.div(main.scale));
+    return main.worldRect(size);
 }
 
 pub fn clampBound() void {
