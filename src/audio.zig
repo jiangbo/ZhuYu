@@ -22,6 +22,7 @@ pub const InitOption = struct {
 pub fn init(soundBuffer: []Sound, comptime option: InitOption) void {
     std.debug.assert(!sk.audio.isvalid());
     std.debug.assert(option.channels == 1 or option.channels == 2);
+    std.debug.assert(soundBuffer.len -| 1 <= std.math.maxInt(u32));
     sounds = soundBuffer;
     for (sounds) |*sound| sound.* = .{};
 
@@ -359,13 +360,16 @@ pub const Sound = struct {
     assetId: ?assets.Id = null,
 
     index: usize = 0,
+    version: u32 = 0,
 };
 
 pub const SoundSource = vorbis.Sound;
+pub const SoundHandle = struct { index: u32, version: u32 };
 
 var soundMutex: std.Io.Mutex = .init;
 var soundVolume: std.atomic.Value(f32) = .init(1);
 var sounds: []Sound = &.{};
+var soundVersion: u32 = 0;
 
 /// 音频启用后，提前加载并解码音效，不开始播放。
 pub fn fetchSound(path: []const u8) void {
@@ -378,7 +382,7 @@ pub fn playSound(path: []const u8) void {
 }
 
 /// 音频未启用或没有空闲音效槽位时返回 null。
-pub fn playSoundOption(path: []const u8, option: Sound.Option) ?usize {
+pub fn playSoundOption(path: []const u8, option: Sound.Option) ?SoundHandle {
     if (!sk.audio.isvalid()) return null;
 
     var opt = option;
@@ -391,8 +395,14 @@ pub fn playSoundOption(path: []const u8, option: Sound.Option) ?usize {
     defer soundMutex.unlock(assets.io);
 
     const index = allocSoundIndex() orelse return null;
-    sounds[index] = .{ .assetId = id, .source = source, .option = opt };
-    return index;
+    soundVersion +%= 1;
+    sounds[index] = .{
+        .assetId = id,
+        .source = source,
+        .option = opt,
+        .version = soundVersion,
+    };
+    return .{ .index = index, .version = soundVersion };
 }
 
 /// 资产层在主线程通知就绪，启动等待同一资源的全部音效。
@@ -406,15 +416,26 @@ fn soundLoaded(assetId: assets.Id, source: SoundSource) void {
     }
 }
 
+/// 停止播放或取消等待中的音效实例。过期句柄不影响当前音效。
+pub fn stopSound(handle: SoundHandle) void {
+    if (!sk.audio.isvalid()) return;
+    soundMutex.lockUncancelable(assets.io);
+    defer soundMutex.unlock(assets.io);
+
+    if (handle.index >= sounds.len) return;
+    const sound = &sounds[handle.index];
+    if (sound.assetId != null and sound.version == handle.version) sound.* = .{};
+}
+
 pub fn stopSounds() void {
     soundMutex.lockUncancelable(assets.io);
     defer soundMutex.unlock(assets.io);
     for (sounds) |*sound| sound.* = .{};
 }
 
-fn allocSoundIndex() ?usize {
+fn allocSoundIndex() ?u32 {
     for (sounds, 0..) |*sound, index| {
-        if (sound.assetId == null) return index;
+        if (sound.assetId == null) return @intCast(index);
     }
     return null;
 }

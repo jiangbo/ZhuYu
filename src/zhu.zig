@@ -89,10 +89,12 @@ pub const music = struct {
 };
 
 pub const sound = struct {
+    pub const Handle = audioMod.SoundHandle;
     pub const Option = audioMod.Sound.Option;
     pub const fetch = audioMod.fetchSound;
     pub const play = audioMod.playSound;
     pub const playOption = audioMod.playSoundOption;
+    pub const stop = audioMod.stopSound;
     pub const stopAll = audioMod.stopSounds;
     pub const getVolume = audioMod.getSoundVolume;
     pub const setVolume = audioMod.setSoundVolume;
