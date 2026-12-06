@@ -60,7 +60,7 @@ pub const ViewState = struct {
     viewRect: math.Rect, // 当前绘制目标中的像素区域。
 };
 
-pub var whiteImage: graphics.Image = undefined;
+pub var whiteImage: graphics.Image = .empty;
 var circleImage: graphics.Image = undefined;
 // 图片绘制是否默认对齐顶点到目标像素。
 pub var snap: bool = false;

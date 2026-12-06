@@ -329,6 +329,28 @@ pub fn dampFactor(halfLife: f32, delta: f32) f32 {
     return 1 - @exp2(-delta / halfLife);
 }
 
+/// 在等距关键值间线性插值，有限的 t 限制在 0～1。
+pub fn sample(comptime T: type, items: []const T, t: f32) T {
+    std.debug.assert(items.len > 0);
+    std.debug.assert(std.math.isFinite(t));
+    const last = items.len - 1;
+    const progress = std.math.clamp(t, 0, 1);
+    const at = @as(f64, progress) * @as(f64, @floatFromInt(last));
+    const index: usize = @intFromFloat(at);
+    if (index >= last) return items[last];
+    const part: f32 = @floatCast(at - @floor(at));
+    if (part == 0) return items[index];
+    return mix(T, items[index], items[index + 1], part);
+}
+
+fn mix(comptime T: type, from: T, to: T, t: f32) T {
+    return switch (@typeInfo(T)) {
+        .float => @floatCast(std.math.lerp(from, to, t)),
+        .@"struct" => from.mix(to, t),
+        else => @compileError("unsupported interpolation type: " ++ @typeName(T)),
+    };
+}
+
 /// 调用方持有的定时补间。T 支持浮点数和提供 mix 方法的结构体。
 pub fn Tween(comptime T: type) type {
     return struct {
@@ -362,12 +384,7 @@ pub fn Tween(comptime T: type) type {
             if (self.finished()) return self.to;
             const progress = self.timer.progress();
             if (progress == 0) return self.from;
-            const t = applyEase(self.curve, progress);
-            return switch (@typeInfo(T)) {
-                .float => @floatCast(std.math.lerp(self.from, self.to, t)),
-                .@"struct" => self.from.mix(self.to, t),
-                else => @compileError("unsupported tween type: " ++ @typeName(T)),
-            };
+            return mix(T, self.from, self.to, applyEase(self.curve, progress));
         }
 
         pub fn finished(self: Self) bool {

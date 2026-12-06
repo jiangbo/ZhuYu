@@ -103,6 +103,7 @@ pub const extend = struct {
     pub const midi = @import("extend/midi.zig");
     pub const widget = @import("extend/widget.zig");
     pub const bag = @import("extend/bag.zig");
+    pub const particle = @import("extend/particle.zig");
     pub const spatial = @import("extend/spatial.zig");
     pub const tiled = @import("extend/tiled.zig");
 };
@@ -216,6 +217,8 @@ test "compile zhu modules" {
     std.testing.refAllDecls(extend.bag);
     std.testing.refAllDecls(extend.debug);
     std.testing.refAllDecls(extend.midi);
+    std.testing.refAllDecls(extend.particle);
+    std.testing.refAllDecls(extend.particle.Emitter);
     std.testing.refAllDecls(extend.spatial);
     std.testing.refAllDecls(extend.tiled);
     std.testing.refAllDecls(extend.widget);
