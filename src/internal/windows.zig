@@ -8,6 +8,82 @@ const DateTime = platform.DateTime;
 const Init = std.process.Init;
 const assert = std.debug.assert;
 
+pub const gamepad = struct {
+    const State = platform.gamepad.State;
+    const Vector2 = platform.gamepad.Vector2;
+
+    var input: ?XInput = null;
+
+    pub fn init() void {
+        input = XInput.open() catch null;
+    }
+
+    pub fn deinit() void {
+        if (input) |device| device.close();
+    }
+
+    pub fn poll(_: f32) State {
+        const device = input orelse return .{};
+        var result: State = .{};
+        var state: XInputState = .{};
+        for (0..4) |slot| {
+            if (device.getState(@intCast(slot), &state) == 0) {
+                result.merge(sample(state, device.hasGuide));
+            }
+        }
+        return result;
+    }
+
+    fn sample(state: XInputState, hasGuide: bool) State {
+        const buttons = state.buttons;
+        var result: State = .{
+            .leftStick = stick(state.leftX, state.leftY),
+            .rightStick = stick(state.rightX, state.rightY),
+            .triggers = .{ trigger(state.triggers[0]), trigger(state.triggers[1]) },
+            // 方向键、面键、中间键/摇杆按键/肩键分别放入统一布局。
+            .buttons = (buttons & 0xf) | (buttons >> 8 & 0xf0) | (buttons & 0x3f0) << 4,
+        };
+        if (hasGuide) result.set(.home, buttons & 0x0400 != 0);
+        return result;
+    }
+
+    fn stick(x: i16, y: i16) Vector2 {
+        const fx: f32 = @floatFromInt(x);
+        const fy: f32 = @floatFromInt(y);
+        return .xy(fx / 32767, -fy / 32767);
+    }
+
+    fn trigger(value: u8) f32 {
+        return @as(f32, @floatFromInt(value)) / 255;
+    }
+};
+
+const XInput = struct {
+    library: Win.HMODULE,
+    getState: XInputGetState,
+    hasGuide: bool,
+
+    fn open() !XInput {
+        const name = std.unicode.utf8ToUtf16LeStringLiteral("xinput1_4.dll");
+        // 仅从系统目录加载 XInput。
+        const library = LoadLibraryExW(name, null, 0x800) orelse return error.NoXInput;
+        errdefer _ = FreeLibrary(library);
+        // 优先用 XInputGetStateEx 读取 Guide，缺失时使用公开接口。
+        const extended = GetProcAddress(library, @ptrFromInt(100));
+        const get = extended orelse GetProcAddress(library, "XInputGetState") orelse
+            return error.NoXInput;
+        return .{
+            .library = library,
+            .getState = @ptrCast(get),
+            .hasGuide = extended != null,
+        };
+    }
+
+    fn close(self: XInput) void {
+        _ = FreeLibrary(self.library);
+    }
+};
+
 // 当前平台的用户数据目录，路径写入调用方缓冲区。
 pub fn dataPath(_: Init, name: []const u8, buf: []u8) []const u8 {
     var path: ?[*:0]u16 = null;
@@ -628,3 +704,27 @@ const IDWriteLocalizedStrings = extern struct {
         ) callconv(.winapi) HRESULT,
     },
 };
+
+const Win = std.os.windows;
+const XInputGetState = *const fn (u32, *XInputState) callconv(.winapi) u32;
+const XInputState = extern struct {
+    packet: u32 = 0,
+    buttons: u16 = 0,
+    triggers: [2]u8 = @splat(0),
+    leftX: i16 = 0,
+    leftY: i16 = 0,
+    rightX: i16 = 0,
+    rightY: i16 = 0,
+    reserved: u32 = 0, // XInputGetStateEx 需要额外的尾部空间。
+};
+
+extern "kernel32" fn LoadLibraryExW(
+    Win.LPCWSTR,
+    ?Win.HANDLE,
+    Win.DWORD,
+) callconv(.winapi) ?Win.HMODULE;
+extern "kernel32" fn GetProcAddress(
+    Win.HMODULE,
+    [*:0]const u8,
+) callconv(.winapi) ?Win.FARPROC;
+extern "kernel32" fn FreeLibrary(Win.HMODULE) callconv(.winapi) Win.BOOL;

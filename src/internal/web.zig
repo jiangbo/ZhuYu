@@ -7,6 +7,16 @@ const platform = @import("platform.zig");
 const DateTime = platform.DateTime;
 const Allocator = std.mem.Allocator;
 
+pub const gamepad = struct {
+    extern "env" fn zhu_gamepad_poll(*platform.gamepad.State) void;
+
+    pub fn poll(_: f32) platform.gamepad.State {
+        var state: platform.gamepad.State = .{};
+        zhu_gamepad_poll(&state);
+        return state;
+    }
+};
+
 // 应用名称作为浏览器存储键前缀，借用公共层持有的路径缓冲。
 pub fn dataPath(_: std.process.Init, name: []const u8, buf: []u8) []const u8 {
     storage.dataName = core.format(buf, "{s}", .{name});

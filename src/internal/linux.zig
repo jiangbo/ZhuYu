@@ -1,4 +1,4 @@
-//! Linux 平台字体实现，构建和运行都不依赖 C 头文件。
+//! Linux 平台接口，构建和运行都不依赖 C 头文件。
 //! FreeType 对象由库分配；这里只声明读取字段所需的结构体前缀。
 const std = @import("std");
 
@@ -6,6 +6,206 @@ const core = @import("core.zig");
 const platform = @import("platform.zig");
 
 const Init = std.process.Init;
+
+pub const gamepad = struct {
+    const State = platform.gamepad.State;
+    const GamepadButton = platform.gamepad.Button;
+
+    const linux = std.os.linux;
+
+    const wordBits = @bitSizeOf(usize);
+    const Keys = [0x300 / wordBits]usize;
+    const Button = enum(u16) {
+        south = 0x130,
+        east = 0x131,
+        north = 0x133,
+        west = 0x134,
+        lb = 0x136,
+        rb = 0x137,
+        lt = 0x138,
+        rt = 0x139,
+        back = 0x13a,
+        start = 0x13b,
+        home = 0x13c,
+        l3 = 0x13d,
+        r3 = 0x13e,
+        up = 0x220,
+        down = 0x221,
+        left = 0x222,
+        right = 0x223,
+    };
+    const Axis = enum(u8) {
+        x = 0,
+        y = 1,
+        z = 2,
+        rx = 3,
+        ry = 4,
+        rz = 5,
+        hatX = 0x10,
+        hatY = 0x11,
+        hat1X = 0x12,
+        hat1Y = 0x13,
+        hat2X = 0x14,
+        hat2Y = 0x15,
+    };
+    const AxisInfo = extern struct {
+        value: i32,
+        min: i32,
+        max: i32,
+        fuzz: i32,
+        flat: i32,
+        resolution: i32,
+
+        fn unit(self: AxisInfo) f32 {
+            const range: f32 = @floatFromInt(@as(i64, self.max) - self.min);
+            const value: f32 = @floatFromInt(@as(i64, self.value) - self.min);
+            return std.math.clamp(value / range, 0, 1);
+        }
+    };
+
+    const Device = struct { id: u32, fd: linux.fd_t };
+    var devices: [4]?Device = @splat(null);
+    var scanDelay: f32 = 0;
+
+    pub fn deinit() void {
+        for (devices) |slot| {
+            if (slot) |device| _ = linux.close(device.fd);
+        }
+    }
+
+    pub fn poll(delta: f32) State {
+        scanDelay -= delta;
+        if (scanDelay <= 0) {
+            scanDelay = 1;
+            scanDevices();
+        }
+
+        var state: State = .{};
+        for (&devices) |*slot| {
+            const device = slot.* orelse continue;
+            if (readState(device.fd)) |sample| {
+                state.merge(sample);
+                continue;
+            }
+            _ = linux.close(device.fd);
+            slot.* = null;
+            scanDelay = 0;
+        }
+        return state;
+    }
+
+    fn scanDevices() void {
+        var free = freeSlot() orelse return;
+        const flags: linux.O = .{ .DIRECTORY = true, .CLOEXEC = true };
+        const opened = linux.openat(linux.AT.FDCWD, "/dev/input", flags, 0);
+        if (linux.errno(opened) != .SUCCESS) return;
+        const dir: linux.fd_t = @intCast(opened);
+        defer _ = linux.close(dir);
+
+        var buffer: [1024]u8 align(@alignOf(linux.dirent64)) = undefined;
+        while (true) {
+            const len = linux.getdents64(dir, &buffer, buffer.len);
+            if (linux.errno(len) != .SUCCESS or len == 0) return;
+            var offset: usize = 0;
+            entries: while (offset < len) {
+                const ptr = &buffer[offset];
+                const entry: *const linux.dirent64 = @ptrCast(@alignCast(ptr));
+                offset += entry.reclen;
+                const name: [*:0]const u8 = @ptrCast(&entry.name);
+                const suffix = std.mem.cutPrefix(u8, std.mem.span(name), "event") orelse
+                    continue;
+                const id = std.fmt.parseInt(u32, suffix, 10) catch continue;
+                for (devices) |slot| {
+                    if (slot) |device| if (device.id == id) continue :entries;
+                }
+                const fd = openGamepad(dir, name) orelse continue;
+                free.* = .{ .id = id, .fd = fd };
+                free = freeSlot() orelse return;
+            }
+        }
+    }
+
+    fn freeSlot() ?*?Device {
+        for (&devices) |*slot| if (slot.* == null) return slot;
+        return null;
+    }
+
+    fn openGamepad(dir: linux.fd_t, name: [*:0]const u8) ?linux.fd_t {
+        const flags: linux.O = .{ .NONBLOCK = true, .CLOEXEC = true };
+        const opened = linux.openat(dir, name, flags, 0);
+        if (linux.errno(opened) != .SUCCESS) return null;
+        const fd: linux.fd_t = @intCast(opened);
+        var supported: Keys = @splat(0);
+        // EVIOCGBIT(EV_KEY): BTN_GAMEPAD 是 BTN_SOUTH 的别名。
+        if (read(fd, 0x21, &supported) and hasButton(&supported, .south) and
+            axis(fd, .x) != null and axis(fd, .y) != null) return fd;
+        _ = linux.close(fd);
+        return null;
+    }
+
+    fn readState(fd: linux.fd_t) ?State {
+        var keys: Keys = @splat(0);
+        if (!read(fd, 0x18, &keys)) return null; // EVIOCGKEY
+        const x = axis(fd, .x) orelse return null;
+        const y = axis(fd, .y) orelse return null;
+        var state: State = .{
+            .leftStick = .xy(2 * x.unit() - 1, 2 * y.unit() - 1),
+            .rightStick = .xy(stickAxis(fd, .rx), stickAxis(fd, .ry)),
+            .triggers = .{
+                trigger(fd, .z, .hat2Y, hasButton(&keys, .lt)),
+                trigger(fd, .rz, .hat2X, hasButton(&keys, .rt)),
+            },
+        };
+        inline for (std.enums.values(GamepadButton)) |button| {
+            state.set(button, hasButton(&keys, @field(Button, @tagName(button))));
+        }
+        // 驱动可能把方向键表示为按键，也可能表示为 HAT0 轴。
+        if (axis(fd, .hatX)) |hat| {
+            if (hat.value < 0) state.set(.left, true);
+            if (hat.value > 0) state.set(.right, true);
+        }
+        if (axis(fd, .hatY)) |hat| {
+            if (hat.value < 0) state.set(.up, true);
+            if (hat.value > 0) state.set(.down, true);
+        }
+        if (axis(fd, .hat1Y)) |hat| {
+            if (hat.unit() >= 0.5) state.set(.lb, true);
+        }
+        if (axis(fd, .hat1X)) |hat| {
+            if (hat.unit() >= 0.5) state.set(.rb, true);
+        }
+        return state;
+    }
+
+    fn stickAxis(fd: linux.fd_t, index: Axis) f32 {
+        const value = axis(fd, index) orelse return 0;
+        return 2 * value.unit() - 1;
+    }
+
+    fn trigger(fd: linux.fd_t, primary: Axis, fallback: Axis, down: bool) f32 {
+        // Xbox 驱动常用 Z/RZ，其他设备也可能使用 HAT2 或数字按键。
+        if (axis(fd, fallback) orelse axis(fd, primary)) |value| return value.unit();
+        return if (down) 1 else 0;
+    }
+
+    fn hasButton(keys: *const Keys, button: Button) bool {
+        const code: usize = @backingInt(button);
+        const bit = @as(usize, 1) << @intCast(code % wordBits);
+        return keys[code / wordBits] & bit != 0;
+    }
+
+    fn axis(fd: linux.fd_t, index: Axis) ?AxisInfo {
+        var value: AxisInfo = undefined;
+        if (!read(fd, 0x40 + @backingInt(index), &value)) return null;
+        // IOCTL 对设备上不存在的轴也可能返回全零。
+        return if (value.max > value.min) value else null;
+    }
+
+    fn read(fd: linux.fd_t, code: u8, out: anytype) bool {
+        const request = linux.IOCTL.IOR('E', code, @TypeOf(out.*));
+        return linux.errno(linux.ioctl(fd, request, @intFromPtr(out))) == .SUCCESS;
+    }
+};
 
 // 当前平台的用户数据目录，路径写入调用方缓冲区。
 pub fn dataPath(info: Init, name: []const u8, buf: []u8) []const u8 {

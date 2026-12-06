@@ -6,6 +6,89 @@ const platform = @import("platform.zig");
 
 const Init = std.process.Init;
 
+pub const gamepad = struct {
+    const State = platform.gamepad.State;
+    const Button = platform.gamepad.Button;
+    const Vector2 = platform.gamepad.Vector2;
+
+    const Object = *anyopaque;
+    const Selector = *const anyopaque;
+
+    var library: ?std.DynLib = null;
+    var controllerClass: ?Object = null;
+
+    pub fn init() void {
+        library = std.DynLib.open(
+            "/System/Library/Frameworks/GameController.framework/GameController",
+        ) catch return;
+        controllerClass = objc_getClass("GCController");
+    }
+
+    pub fn deinit() void {
+        if (library) |*lib| lib.close();
+    }
+
+    pub fn poll(_: f32) State {
+        const class = controllerClass orelse return .{};
+        const controllers = property(?Object, class, "controllers") orelse return .{};
+        const count = property(usize, controllers, "count");
+        const item: *const fn (Object, Selector, usize) callconv(.c) Object =
+            @ptrCast(&objc_msgSend);
+        const objectAt = sel_registerName("objectAtIndex:");
+        var result: State = .{};
+        for (0..count) |index| {
+            const entry = item(controllers, objectAt, index);
+            const profile = property(?Object, entry, "extendedGamepad") orelse continue;
+            const dpad = property(Object, profile, "dpad");
+            var state: State = .{
+                .leftStick = stick(property(Object, profile, "leftThumbstick")),
+                .rightStick = stick(property(Object, profile, "rightThumbstick")),
+                .triggers = .{
+                    property(f32, property(Object, profile, "leftTrigger"), "value"),
+                    property(f32, property(Object, profile, "rightTrigger"), "value"),
+                },
+            };
+            inline for (.{ "up", "down", "left", "right" }) |button| {
+                state.set(@field(Button, button), pressed(dpad, button));
+            }
+            state.set(.south, pressed(profile, "buttonA"));
+            state.set(.east, pressed(profile, "buttonB"));
+            state.set(.west, pressed(profile, "buttonX"));
+            state.set(.north, pressed(profile, "buttonY"));
+            state.set(.start, pressed(profile, "buttonMenu"));
+            state.set(.back, pressed(profile, "buttonOptions"));
+            state.set(.home, pressed(profile, "buttonHome"));
+            state.set(.l3, pressed(profile, "leftThumbstickButton"));
+            state.set(.r3, pressed(profile, "rightThumbstickButton"));
+            state.set(.lb, pressed(profile, "leftShoulder"));
+            state.set(.rb, pressed(profile, "rightShoulder"));
+            result.merge(state);
+        }
+        return result;
+    }
+
+    fn stick(object: Object) Vector2 {
+        const x = property(f32, property(Object, object, "xAxis"), "value");
+        const y = property(f32, property(Object, object, "yAxis"), "value");
+        return .xy(x, -y);
+    }
+
+    fn pressed(object: Object, name: [:0]const u8) bool {
+        const button = property(?Object, object, name) orelse return false;
+        return property(u8, button, "isPressed") != 0;
+    }
+
+    fn property(comptime T: type, object: Object, name: [:0]const u8) T {
+        const get: *const fn (Object, Selector) callconv(.c) T =
+            @ptrCast(&objc_msgSend);
+        return get(object, sel_registerName(name));
+    }
+
+    extern fn objc_getClass([*:0]const u8) ?Object;
+    extern fn sel_registerName([*:0]const u8) Selector;
+    extern "objc" fn objc_msgSend() void;
+};
+
 // 当前平台的用户数据目录，路径写入调用方缓冲区。
 pub fn dataPath(info: Init, name: []const u8, buf: []u8) []const u8 {
     const home = info.environ_map.get("HOME") orelse @panic("HOME not set");

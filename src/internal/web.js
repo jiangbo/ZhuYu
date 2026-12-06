@@ -109,6 +109,55 @@ mergeInto(LibraryManager.library, {
         return window.matchMedia("(pointer: coarse)").matches ? 1 : 0;
     },
 
+    // 常规布局的位置编号来自浏览器 Gamepad API。
+    zhu_gamepad_poll__deps: ["$zhu_gamepad_buttons"],
+    // 扳机按键由 Zig 根据模拟值生成。
+    $zhu_gamepad_buttons: [
+        12, 13, 14, 15, 0, 1, 2, 3,
+        9, 8, 10, 11, 4, 5, null, null, 16,
+    ],
+    zhu_gamepad_poll: function(out) {
+        let pads;
+        try {
+            pads = navigator.getGamepads?.();
+        } catch {
+            return;
+        }
+        if (!pads) return;
+        const index = out >> 2;
+        let buttons = 0;
+        let left = 0;
+        let right = 0;
+        for (const pad of pads) {
+            if (!pad?.connected || pad.mapping !== "standard") continue;
+            for (let i = 0; i < zhu_gamepad_buttons.length; i++) {
+                const index = zhu_gamepad_buttons[i];
+                if (index !== null && pad.buttons[index]?.pressed) buttons |= 1 << i;
+            }
+            const lx = pad.axes[0] ?? 0;
+            const ly = pad.axes[1] ?? 0;
+            const rx = pad.axes[2] ?? 0;
+            const ry = pad.axes[3] ?? 0;
+            const l = lx * lx + ly * ly;
+            const r = rx * rx + ry * ry;
+            if (l > left) {
+                left = l;
+                HEAPF32[index] = lx;
+                HEAPF32[index + 1] = ly;
+            }
+            if (r > right) {
+                right = r;
+                HEAPF32[index + 2] = rx;
+                HEAPF32[index + 3] = ry;
+            }
+            const lt = pad.buttons[6]?.value ?? 0;
+            const rt = pad.buttons[7]?.value ?? 0;
+            HEAPF32[index + 4] = Math.max(HEAPF32[index + 4], lt);
+            HEAPF32[index + 5] = Math.max(HEAPF32[index + 5], rt);
+        }
+        HEAPU32[index + 6] = buttons;
+    },
+
     // 每个槽位只保留一个请求，网络或 5xx 失败时重试一次，完成后将结果通知 Wasm。
     zhu_fetch_start__deps: ["$UTF8ToString"],
     zhu_fetch_start: function(lane, path) {

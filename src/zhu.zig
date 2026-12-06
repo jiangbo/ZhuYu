@@ -47,6 +47,7 @@ pub const assets = struct {
 pub const key = window.key;
 pub const mouse = window.mouse;
 pub const action = window.action;
+pub const gamepad = window.gamepad;
 
 pub const touch = struct {
     pub const Point = touchMod.Point;

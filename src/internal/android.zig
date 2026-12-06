@@ -6,6 +6,185 @@ const platform = @import("platform.zig");
 
 const Init = std.process.Init;
 
+pub const gamepad = struct {
+    const State = platform.gamepad.State;
+    const Button = platform.gamepad.Button;
+
+    const Device = struct {
+        id: c_int,
+        state: State = .{},
+        hat: State = .{},
+
+        fn sample(self: Device) State {
+            var result = self.state;
+            result.buttons |= self.hat.buttons;
+            if (result.triggers[0] == 0 and result.held(.lt)) result.triggers[0] = 1;
+            if (result.triggers[1] == 0 and result.held(.rt)) result.triggers[1] = 1;
+            return result;
+        }
+    };
+    const gamepadSources = 0x01000400; // SOURCE_JOYSTICK | SOURCE_GAMEPAD
+    var devices: [4]?Device = @splat(null);
+    var checkDelay: f32 = 0;
+
+    pub fn reset() void {
+        devices = @splat(null);
+        checkDelay = 0;
+    }
+
+    pub fn poll(delta: f32) State {
+        checkDelay -= delta;
+        const check = checkDelay <= 0;
+        if (check) checkDelay = 1;
+        var state: State = .{};
+        for (&devices) |*slot| {
+            const device = slot.* orelse continue;
+            if (check and !connected(device.id, false)) {
+                slot.* = null;
+            } else {
+                state.merge(device.sample());
+            }
+        }
+        return state;
+    }
+
+    // Sokol 先调用原生回调，再尝试把 MotionEvent 解析为触屏输入。
+    pub fn handleEvent(raw: ?*const anyopaque) callconv(.c) bool {
+        const event = raw orelse return false;
+        const id = AInputEvent_getDeviceId(event);
+        const source = AInputEvent_getSource(event);
+        const known = findDevice(id);
+        const fromPad = source & gamepadSources != 0;
+        const fromDpad = source & 0x200 != 0 and (known != null or connected(id, true));
+        if (!fromPad and !fromDpad) return false;
+        const kind = AInputEvent_getType(event);
+        if (kind != 1 and kind != 2) return false;
+        const device = known orelse addDevice(id) orelse return true;
+
+        switch (kind) {
+            1 => updateKey(&device.state, event), // AINPUT_EVENT_TYPE_KEY
+            2 => updateMotion(device, event), // AINPUT_EVENT_TYPE_MOTION
+            else => unreachable,
+        }
+        return true;
+    }
+
+    fn findDevice(id: c_int) ?*Device {
+        for (&devices) |*slot| {
+            if (slot.*) |*device| if (device.id == id) return device;
+        }
+        return null;
+    }
+
+    fn addDevice(id: c_int) ?*Device {
+        for (&devices) |*slot| {
+            if (slot.* != null) continue;
+            slot.* = .{ .id = id };
+            return &slot.*.?;
+        }
+        return null;
+    }
+
+    fn updateKey(state: *State, event: *const anyopaque) void {
+        const button: Button = switch (AKeyEvent_getKeyCode(event)) {
+            19 => .up,
+            20 => .down,
+            21 => .left,
+            22 => .right,
+            96 => .south,
+            97 => .east,
+            99 => .west,
+            100 => .north,
+            102 => .lb,
+            103 => .rb,
+            104 => .lt,
+            105 => .rt,
+            106 => .l3,
+            107 => .r3,
+            108 => .start,
+            109 => .back,
+            110 => .home,
+            else => return,
+        };
+        state.set(button, AKeyEvent_getAction(event) == 0);
+    }
+
+    fn updateMotion(device: *Device, event: *const anyopaque) void {
+        const state = &device.state;
+        const hat = &device.hat;
+        switch (AMotionEvent_getAction(event) & 0xff) {
+            2 => { // AMOTION_EVENT_ACTION_MOVE
+                state.leftStick = .xy(axis(event, 0), axis(event, 1));
+                state.rightStick = .xy(axis(event, 11), axis(event, 14)); // AXIS_Z / RZ
+                state.triggers = .{
+                    @max(axis(event, 17), axis(event, 23)), // AXIS_LTRIGGER / BRAKE
+                    @max(axis(event, 18), axis(event, 22)), // AXIS_RTRIGGER / GAS
+                };
+                const x = axis(event, 15); // AXIS_HAT_X
+                const y = axis(event, 16); // AXIS_HAT_Y
+                hat.set(.up, y < -0.5);
+                hat.set(.down, y > 0.5);
+                hat.set(.left, x < -0.5);
+                hat.set(.right, x > 0.5);
+            },
+            3 => { // AMOTION_EVENT_ACTION_CANCEL
+                state.leftStick = .zero;
+                state.rightStick = .zero;
+                state.triggers = @splat(0);
+                hat.* = .{};
+            },
+            else => {},
+        }
+    }
+
+    fn axis(event: *const anyopaque, index: c_int) f32 {
+        return AMotionEvent_getAxisValue(event, index, 0);
+    }
+
+    fn connected(id: c_int, requireGamepad: bool) bool {
+        const activity: *const Activity =
+            @ptrCast(@alignCast(sk.app.androidGetNativeActivity() orelse return false));
+        const vm: *font.Vm = @ptrCast(@alignCast(activity.vm orelse return false));
+        var env: ?*Env = null;
+        const status = vm.*.GetEnv(vm, &env, 0x00010006);
+        const attach = status == -2;
+        if (attach) {
+            if (vm.*.AttachCurrentThread(vm, &env, null) != 0) return false;
+        } else if (status != 0) return false;
+        defer {
+            if (attach) _ = vm.*.DetachCurrentThread(vm);
+        }
+
+        const e = env.?;
+        const jni = e.*;
+        defer if (jni.ExceptionCheck(e) != 0) jni.ExceptionClear(e);
+        const class = jni.FindClass(e, "android/view/InputDevice") orelse return false;
+        defer jni.DeleteLocalRef(e, class);
+        const get = jni.GetStaticMethodID(
+            e,
+            class,
+            "getDevice",
+            "(I)Landroid/view/InputDevice;",
+        ) orelse return false;
+        const args: [1]Value = .{.{ .int = id }};
+        const input = jni.CallStaticObjectMethodA(e, class, get, &args) orelse
+            return false;
+        defer jni.DeleteLocalRef(e, input);
+        if (!requireGamepad) return true;
+        const sources = jni.GetMethodID(e, class, "getSources", "()I");
+        const flags = jni.CallIntMethodA(e, input, sources orelse return false, null);
+        return flags & gamepadSources != 0;
+    }
+
+    extern "android" fn AInputEvent_getDeviceId(*const anyopaque) c_int;
+    extern "android" fn AInputEvent_getSource(*const anyopaque) c_int;
+    extern "android" fn AInputEvent_getType(*const anyopaque) c_int;
+    extern "android" fn AKeyEvent_getAction(*const anyopaque) c_int;
+    extern "android" fn AKeyEvent_getKeyCode(*const anyopaque) c_int;
+    extern "android" fn AMotionEvent_getAction(*const anyopaque) c_int;
+    extern "android" fn AMotionEvent_getAxisValue(*const anyopaque, c_int, usize) f32;
+};
+
 // JNI 固定槽位，只声明本模块调用的方法，其余位置保留指针大小。
 const Jni = extern struct {
     beforeFindClass: [6]?*anyopaque,

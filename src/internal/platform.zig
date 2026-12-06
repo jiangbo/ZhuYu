@@ -52,6 +52,65 @@ pub const font = struct {
     };
 };
 
+// 各平台手柄后端共用的按钮和输入状态。
+pub const gamepad = struct {
+    pub const Vector2 = @import("math.zig").Vector2;
+
+    pub const Button = enum(u5) {
+        up,
+        down,
+        left,
+        right,
+        south,
+        east,
+        west,
+        north,
+        start,
+        back,
+        l3,
+        r3,
+        lb,
+        rb,
+        lt,
+        rt,
+        home,
+    };
+    pub const Side = enum { left, right };
+
+    pub const State = extern struct {
+        leftStick: Vector2 = .zero,
+        rightStick: Vector2 = .zero,
+        triggers: [2]f32 = @splat(0),
+        buttons: u32 = 0,
+
+        pub fn held(self: State, button: Button) bool {
+            return self.buttons & mask(button) != 0;
+        }
+
+        pub fn set(self: *State, button: Button, down: bool) void {
+            const bit = mask(button);
+            self.buttons = (self.buttons & ~bit) | if (down) bit else 0;
+        }
+
+        pub fn merge(self: *State, other: State) void {
+            const left = other.leftStick;
+            if (left.dot(left) > self.leftStick.dot(self.leftStick))
+                self.leftStick = left;
+            const right = other.rightStick;
+            if (right.dot(right) > self.rightStick.dot(self.rightStick))
+                self.rightStick = right;
+            for (&self.triggers, other.triggers) |*value, next| {
+                value.* = @max(value.*, next);
+            }
+            self.buttons |= other.buttons;
+        }
+
+        pub fn mask(button: Button) u32 {
+            return @as(u32, 1) << @backingInt(button);
+        }
+    };
+};
+
 /// 读取原生资源文件；Android 使用 APK 资源，其他平台使用传入目录。
 /// 返回的缓冲区由调用者释放，Web 不支持同步文件读取。
 pub fn readFile(gpa: std.mem.Allocator, dir: ?Io.Dir, path: [:0]const u8) ![]u8 {
