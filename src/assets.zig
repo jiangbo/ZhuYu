@@ -62,7 +62,6 @@ pub fn addPack(bytes: []const u8, format: PackFormat) !void {
 pub fn beginDraw() void {
     frameTextCount = 0;
     vertex.list.clearRetainingCapacity();
-    if (options.font != .static) glyph.offset = 0;
 }
 
 // 推进异步加载，并在主线程执行资源回调。
@@ -251,6 +250,7 @@ pub const gpu = struct {
     pub fn uploadImageUpdates() void {
         for (updates.items) |value| sk.gfx.copyBufferToImage(value);
         updates.clearRetainingCapacity();
+        if (options.font != .static) glyph.offset = 0;
     }
 
     // 登记由引擎统一销毁的流水线。
@@ -715,7 +715,6 @@ pub const glyph = if (options.font == .static) struct {} else struct {
                 },
                 .label = "glyph upload",
             });
-            offset = 0;
         }
         sk.gfx.writeBufferTransient(.{
             .src = .{ .data = sk.gfx.asRange(pixels[0..len]) },
