@@ -108,19 +108,15 @@ pub const Button = struct {
     pub fn drawImage(self: Button, state: State, offset: Vector2) void {
         const visual = self.style(state);
         const shape = self.shape.offset(offset);
-        const rect = shape.toRect();
         if (visual.color) |color| switch (shape) {
-            .rect => batch.drawRect(rect, .{ .color = color }),
-            .circle => |circle| batch.drawCircle(circle.center, .{
-                .size = rect.size,
-                .anchor = .center,
-                .color = color,
-            }),
+            .rect => |rect| batch.drawRect(rect, .{ .color = color }),
+            .circle => |circle| batch.drawCircle(circle, color),
             .capsule => |capsule| batch.drawCapsule(capsule, color),
         };
 
         var image = assets.getImageById(visual.image orelse return).?;
         if (visual.source) |source| image = image.sub(source);
+        const rect = shape.toRect();
         if (self.patch) |patch| {
             return batch.drawNine(.init(image, patch), rect);
         }

@@ -416,9 +416,9 @@ pub fn drawLine(start: Vector2, end: Vector2, option: LineOption) void {
     });
 }
 
-pub fn drawRectBorder(rect: math.Rect, lineWidth: f32, c: Color) void {
-    const width = @min(lineWidth, @min(rect.size.x, rect.size.y) / 2);
-    const color = RectOption{ .color = c };
+pub fn drawRectBorder(rect: math.Rect, option: LineOption) void {
+    const width = @min(option.width, @min(rect.size.x, rect.size.y) / 2);
+    const color = RectOption{ .color = option.color };
     drawRect(.init(rect.min, .xy(rect.size.x, width)), color); // 上
     var start = rect.min.addY(rect.size.y - width);
     drawRect(.init(start, .xy(rect.size.x, width)), color); // 下
@@ -437,8 +437,9 @@ pub fn drawRect(rect: math.Rect, option: RectOption) void {
     });
 }
 
-pub fn drawCircle(position: Vector2, option: Option) void {
-    drawImage(circleImage, position, option);
+pub fn drawCircle(circle: math.Circle, color: Color) void {
+    const rect = circle.toRect();
+    drawImage(circleImage, rect.min, .{ .size = rect.size, .color = color });
 }
 
 pub fn drawCapsule(capsule: math.AxisCapsule, color: Color) void {
@@ -446,7 +447,7 @@ pub fn drawCapsule(capsule: math.AxisCapsule, color: Color) void {
     const diameter = @min(rect.size.x, rect.size.y);
     if (diameter <= 0) return;
     if (rect.size.x == rect.size.y) {
-        drawCircle(rect.min, .{ .size = rect.size, .color = color });
+        drawCircle(.init(rect.center(), diameter / 2), color);
         return;
     }
 

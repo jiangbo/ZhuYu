@@ -753,22 +753,11 @@ pub const Gamepad = struct {
         const ring = 2;
         switch (shape) {
             .circle => |circle| {
-                const diameter = circle.radius * 2;
-                if (down) batch.drawCircle(circle.center, .{
-                    .size = .all(diameter + ring * 2),
-                    .anchor = .center,
-                    .color = fill,
-                });
-                batch.drawCircle(circle.center, .{
-                    .size = .all(diameter),
-                    .anchor = .center,
-                    .color = border,
-                });
-                batch.drawCircle(circle.center, .{
-                    .size = .all(diameter - 3),
-                    .anchor = .center,
-                    .color = fill,
-                });
+                const center = circle.center;
+                if (down) batch.drawCircle(.init(center, circle.radius + ring), fill);
+                batch.drawCircle(circle, border);
+                const innerRadius = circle.radius - 1.5;
+                if (innerRadius > 0) batch.drawCircle(.init(center, innerRadius), fill);
             },
             .rect => |rect| {
                 if (down) batch.drawRect(rect.pad(.all(-ring)), .{ .color = fill });
