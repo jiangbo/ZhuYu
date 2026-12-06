@@ -28,6 +28,7 @@ pub const Option = struct {
     logicSize: ?Vector = null, // 默认游戏逻辑尺寸，省略时使用请求的窗口尺寸。
     scaleEnum: ScaleEnum = .stretch, // 缩放模式
     disableIME: bool = true, // 禁用输入法
+    enableClipboard: bool = false, // 启用系统剪贴板
     alignment: Vector = .center, // 对齐方式
     callbacks: Callbacks,
 };
@@ -66,6 +67,7 @@ pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
         .cleanup_cb = cb.deinit,
         .allocator = assets.sokolAllocator(sk.app.Allocator),
         .high_dpi = true,
+        .enable_clipboard = option.enableClipboard and !platform.isMobile,
         .logger = .{ .func = sk.log.func },
     };
     platform.run(desc, option.disableIME);
@@ -206,6 +208,14 @@ pub const dpi = sk.app.dpiScale;
 
 pub const showCursor = sk.app.showMouse;
 pub const toggleFullScreen = sk.app.toggleFullscreen;
+
+/// 读取 UTF-8 剪贴板文本。返回值借用内部缓冲区，需要保留时请复制。
+/// Web 在 `.CLIPBOARD_PASTED` 事件中读取。未启用或不支持时返回空字符串。
+pub const getClipboardText = sk.app.getClipboardString;
+
+/// 写入 UTF-8 剪贴板文本。Web 须在用户输入的事件回调中调用。
+/// 未启用或不支持时忽略写入。
+pub const setClipboardText = sk.app.setClipboardString;
 
 pub fn exit() void {
     sk.app.requestQuit();
