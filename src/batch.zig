@@ -58,6 +58,7 @@ pub const ViewState = struct {
     camera: camera.Camera,
     size: Vector2, // 当前视口的逻辑尺寸。
     viewRect: math.Rect, // 当前绘制目标中的像素区域。
+    scissor: ?math.Rect = null, // 视口逻辑坐标，null 表示整个视口。
 };
 
 pub var whiteImage: graphics.Image = .empty;
@@ -117,43 +118,50 @@ pub fn beginDraw(color: Color, pass: RenderPass) void {
     commands.clearRetainingCapacity();
     flushed = false;
     viewState.camera = camera.main;
-    useTarget(color, pass);
+    beginTarget(color, pass);
 }
 
-pub fn useTarget(color: Color, pass: graphics.RenderPass) void {
+/// 记录新的渲染通道，提交时清屏。
+pub fn beginTarget(color: Color, pass: RenderPass) void {
     endDrawCommand();
     currentPipeline = null;
     appendCommand(.{ .target = .{ .color = color, .pass = pass } });
     viewState.viewRect = pass.queryViewport();
     viewState.size = pass.querySize();
+    viewState.scissor = null;
 }
 
 // 切换后续批次使用的流水线；null 恢复纹理或默认流水线。
-pub fn usePipeline(pipeline: ?graphics.Pipeline) void {
-    if (std.meta.eql(currentPipeline, pipeline)) return;
+pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
+    const previous = currentPipeline;
+    if (std.meta.eql(previous, pipeline)) return previous;
     endDrawCommand();
     currentPipeline = pipeline;
+    return previous;
 }
 
-// 切换后续批次的基准相机。调用前需清除临时源相机。
-pub fn useCamera(view: camera.Camera) void {
-    std.debug.assert(sourceCamera == null);
+// 切换后续批次的基准相机，同值时继续合批。调用前需清除临时源相机。
+pub fn useCamera(view: camera.Camera) camera.Camera {
+    std.debug.assert(!flushed and sourceCamera == null);
+    const previous = viewState.camera;
+    if (std.meta.eql(previous, view)) return previous;
     endDrawCommand();
     viewState.camera = view;
+    return previous;
 }
 
-/// 返回当前批次的基准相机和视口，需在 beginDraw 后调用。
+/// 返回当前批次的相机、视口和裁剪，需在 beginDraw 后调用。
 pub fn queryViewState() ViewState {
     return viewState;
 }
 
-/// 切换基准相机和视口，重置裁剪并返回旧状态。
+/// 切换基准相机、视口和裁剪，并返回旧状态。
 /// 调用前需清除临时源相机。
-pub fn swapViewState(view: ViewState) ViewState {
+pub fn useViewState(view: ViewState) ViewState {
     std.debug.assert(sourceCamera == null);
-    const previous = viewState;
-    useViewport(view.viewRect, view.size);
+    const previous = useViewport(view.viewRect, view.size);
     viewState.camera = view.camera;
+    if (view.scissor != null) _ = useScissor(view.scissor);
     return previous;
 }
 
@@ -192,17 +200,25 @@ pub fn viewDpi() camera.Camera {
     return .{ .scale = scale.div(pixelScale(.window)) };
 }
 
-// 设置目标像素区域和对应的逻辑尺寸，同时重置裁剪区域。
-pub fn useViewport(rect: math.Rect, size: Vector2) void {
+/// 设置视口并重置裁剪。返回的旧状态可用 useViewState 恢复。
+pub fn useViewport(rect: math.Rect, size: Vector2) ViewState {
     endDrawCommand();
+    const previous = viewState;
     viewState.viewRect = rect;
     viewState.size = size;
+    viewState.scissor = null;
     appendCommand(.{ .viewport = rect });
+    return previous;
 }
 
 // 裁剪使用当前视口的逻辑坐标，不受相机影响；null 恢复完整视口。
-pub fn useScissor(rect: ?math.Rect) void {
+// 同值时继续合批。
+pub fn useScissor(rect: ?math.Rect) ?math.Rect {
+    std.debug.assert(!flushed);
+    const previous = viewState.scissor;
+    if (std.meta.eql(previous, rect)) return previous;
     endDrawCommand();
+    viewState.scissor = rect;
     var clip = viewState.viewRect;
     if (rect) |area| {
         const scale = clip.size.div(viewState.size);
@@ -210,6 +226,7 @@ pub fn useScissor(rect: ?math.Rect) void {
         clip.size = area.size.mul(scale);
     }
     appendCommand(.{ .scissor = clip });
+    return previous;
 }
 
 // 在命令队列当前位置插入自定义 GPU 操作，ctx 必须保持有效直到 endDraw() 完成。

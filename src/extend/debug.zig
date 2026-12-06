@@ -201,10 +201,8 @@ pub fn draw(option: Option) void {
 
     const source = batch.swapCamera(null);
     defer _ = batch.swapCamera(source);
-    const previous = batch.queryViewState();
-    const switchCamera = !batch.isWindowCamera();
-    if (switchCamera) batch.useCamera(.window);
-    defer if (switchCamera) batch.useCamera(previous.camera);
+    const previous = batch.useCamera(.window);
+    defer _ = batch.useCamera(previous);
 
     const padding = Vector2.xy(10, 9);
     const origin = option.position.add(padding);
@@ -212,7 +210,7 @@ pub fn draw(option: Option) void {
     if (refresh) {
         const labelWidth = text.measure("窗口", textOption).x;
         const gap = 12;
-        cache.width = previous.size.x - option.position.x * 2;
+        cache.width = batch.queryViewState().size.x - option.position.x * 2;
         const columnWidth = (cache.width - padding.x * 2 - labelWidth - gap * 2) / 2;
         cache.leftX = labelWidth + gap;
         cache.rightX = cache.leftX + columnWidth + gap;
