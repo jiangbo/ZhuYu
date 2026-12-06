@@ -212,6 +212,7 @@ fn loadFailed(path: []const u8, err: anyerror) noreturn {
 }
 
 // 同一路径只成功加载一次；所有结果由 update 交付。
+// 单项资源卸载涉及异步请求和资源引用的生命周期，等有实际需求时再实现。
 pub fn tryLoad(path: []const u8, index: u64, handler: Handler, option: Option) void {
     const fileId = id(path);
     const entry = records.getOrPut(gpa, fileId) catch oom();

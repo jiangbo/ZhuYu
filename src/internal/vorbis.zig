@@ -8,6 +8,7 @@ const std = @import("std");
 /// 完整解码后的音效数据，持有交错 f32 PCM。
 pub const Sound = struct {
     samples: []const f32,
+    sampleRate: u32,
     channels: u8,
 
     /// 一次性解码音效并持有 PCM，返回后可以释放原始文件。
@@ -22,7 +23,11 @@ pub const Sound = struct {
         const decoded = player.fillSamples(samples, channels);
         // 音效必须至少解码出一帧，避免循环播放时无法推进。
         std.debug.assert(decoded > 0);
-        return .{ .samples = samples, .channels = channels };
+        return .{
+            .samples = samples,
+            .sampleRate = player.sampleRate,
+            .channels = channels,
+        };
     }
 
     /// 释放完整解码得到的 PCM；借用方不负责释放。

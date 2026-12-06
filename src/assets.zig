@@ -474,6 +474,14 @@ fn loadImageHandler(index: u64, path: [:0]const u8, content: Content) void {
     std.debug.assert(image.size.y == height);
 }
 
+fn warnSampleRate(path: Path, rate: u32, outputRate: u32) void {
+    if (rate != outputRate) {
+        std.log.warn("audio sample rate differs: {s} is {} Hz, output is {} Hz", .{
+            path, rate, outputRate,
+        });
+    }
+}
+
 pub const sound = struct {
     pub const Source = audio.SoundSource;
     pub const Handler = fn (Id, Source) void;
@@ -496,8 +504,10 @@ pub const sound = struct {
         entry.value_ptr.* = null;
         // 缓存命中直接返回资源，首次加载通过回调交付。
         fetch.load(path, assetId, struct {
-            fn callback(index: u64, _: [:0]const u8, content: Content) void {
+            fn callback(index: u64, file: [:0]const u8, content: Content) void {
                 const source = content.sound;
+                const rate: u32 = @intCast(sk.audio.sampleRate());
+                warnSampleRate(file, source.sampleRate, rate);
                 const loadedId: Id = @intCast(index);
                 cache.getPtr(loadedId).?.* = source;
                 handler(loadedId, source);
@@ -525,6 +535,9 @@ pub const music = struct {
                 const rate: u32 = @intCast(sk.audio.sampleRate());
                 const source = Source.init(gpa, file, content.bytes, rate) catch |err|
                     panicFmt("music init failed: {s}: {}", .{ file, err });
+                if (source == .vorbis) {
+                    warnSampleRate(file, source.vorbis.sampleRate, rate);
+                }
                 const loadedId: Id = @intCast(index);
                 cache.getPtr(loadedId).?.* = source;
                 handler(loadedId, source);

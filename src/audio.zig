@@ -11,7 +11,7 @@ var paused: std.atomic.Value(bool) = .init(false);
 var suspended: std.atomic.Value(bool) = .init(false);
 
 pub const InitOption = struct {
-    sampleRate: i32 = 0, // 0 使用后端默认采样率。
+    sampleRate: i32 = 0, // 0 请求默认的 44100 Hz，实际采样率以音频后端返回值为准。
     channels: i32 = 2,
     bufferFrames: i32 = 0, // 0 使用后端默认缓冲大小。
     // 自定义回调接管音频输出。
@@ -34,7 +34,16 @@ pub fn init(soundBuffer: []Sound, comptime option: InitOption) void {
         .logger = .{ .func = sk.log.func },
         .allocator = assets.sokolAllocator(sk.audio.Allocator),
     });
-    if (sk.audio.isvalid()) musicDecoders = option.decoders;
+    if (!sk.audio.isvalid()) return;
+    musicDecoders = option.decoders;
+
+    const requested = if (option.sampleRate == 0) 44100 else option.sampleRate;
+    const actual = sk.audio.sampleRate();
+    if (requested != actual) {
+        std.log.warn("audio sample rate differs: requested {} Hz, got {} Hz", .{
+            requested, actual,
+        });
+    }
 }
 
 pub fn deinit() void {
