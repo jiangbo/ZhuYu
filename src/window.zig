@@ -310,7 +310,7 @@ pub const Press = struct {
     }
 };
 
-// 当前帧收到的键盘、鼠标按钮和触屏按下、松开及触摸取消。
+// 当前帧的键盘、鼠标、手柄和触屏按下、松开，以及触摸取消。
 pub var press: Press = .{};
 
 // 本帧是否有鼠标或触点移动。
@@ -320,8 +320,7 @@ pub fn anyMoved() bool {
 
 // 本帧是否有按压变化、鼠标移动或触点移动。
 pub fn inputChanged() bool {
-    return press.changed() or anyMoved() or
-        gamepad.state.buttons != gamepad.previousButtons;
+    return press.changed() or anyMoved();
 }
 
 fn updateInput() void {
@@ -331,7 +330,6 @@ fn updateInput() void {
 
 // 帧末清除本帧变化，并更新下一帧的虚拟按键。
 fn finishInput() void {
-    gamepad.previousButtons = gamepad.state.buttons;
     key.pressedState = .empty;
     key.releasedState = .empty;
     mouse.scrollY = 0;
@@ -341,11 +339,9 @@ fn finishInput() void {
 
     // 根据本帧提交的虚拟键，生成下一帧的按下和释放边沿。
     const changes = key.virtualState.xorWith(key.virtualNext);
-    var changed = changes.iterator(.{});
-    while (changed.next()) |code| {
-        const keyCode: key.Code = @fromBackingInt(@intCast(code));
-        key.set(keyCode, key.virtualNext.isSet(code));
-    }
+    const edges = changes.differenceWith(key.physicalState);
+    var changed = edges.iterator(.{});
+    while (changed.next()) |code| key.recordEdge(code, key.virtualNext.isSet(code));
     key.virtualState = key.virtualNext;
     key.virtualNext = .empty;
     resized = false;
@@ -366,7 +362,7 @@ pub const testing = if (builtin.is_test) struct {
 pub fn resetInput() void {
     touch.resetInput();
     gamepad.reset();
-    key.state = .empty;
+    key.physicalState = .empty;
     key.pressedState = .empty;
     key.releasedState = .empty;
     key.virtualState = .empty;
@@ -377,11 +373,15 @@ pub fn resetInput() void {
 }
 
 pub const key = struct {
-    // 合并键盘和鼠标按钮，键盘保留原值，鼠标使用空闲编号 1、2、3。
+    const gamepadStart = 4;
+
+    // 键盘保留原值，鼠标用 1–3，手柄从 4 开始。
     pub const Code = code: {
         const keys = std.enums.values(sk.app.Keycode);
-        const buttons = std.enums.values(sk.app.Mousebutton);
-        var names: [keys.len + buttons.len - 1][]const u8 = undefined;
+        const mouseButtons = std.enums.values(sk.app.Mousebutton);
+        const padButtons = std.enums.values(platform.gamepad.Button);
+        const padIndex = keys.len + mouseButtons.len - 1;
+        var names: [padIndex + padButtons.len][]const u8 = undefined;
         var values: [names.len]i32 = undefined;
 
         for (keys, 0..) |value, i| {
@@ -390,10 +390,17 @@ pub const key = struct {
         }
 
         // 鼠标项加前缀，跳过 INVALID，避免与键盘项重名。
-        for (buttons, keys.len..) |value, index| {
+        for (mouseButtons, keys.len..) |value, index| {
             if (value == .INVALID) break;
             names[index] = "MOUSE_" ++ @tagName(value);
             values[index] = @backingInt(value) + 1;
+        }
+
+        for (padButtons, padIndex..) |button, i| {
+            const name = @tagName(button);
+            var upper: [name.len]u8 = undefined;
+            names[i] = "PAD_" ++ std.ascii.upperString(&upper, name);
+            values[i] = gamepadStart + @as(i32, @backingInt(button));
         }
 
         break :code @Enum(i32, .exhaustive, &names, &values);
@@ -404,8 +411,9 @@ pub const key = struct {
 
     const KeyBits = std.StaticBitSet(512);
 
-    // 键盘、鼠标和虚拟键共用按住状态，按下和释放保留到帧末。
-    var state: KeyBits = .empty;
+    // 实体键和虚拟键分别记录，最后一个来源松开时才释放。
+    var physicalState: KeyBits = .empty;
+    // 按下和释放保留到帧末。
     var pressedState: KeyBits = .empty;
     var releasedState: KeyBits = .empty;
 
@@ -413,14 +421,18 @@ pub const key = struct {
     var virtualState: KeyBits = .empty;
     var virtualNext: KeyBits = .empty;
 
-    // 直接写入统一按键状态，并记录本帧输入变化。
+    // 写入实体按键状态，并记录本帧输入变化。
     fn set(keyCode: Code, down: bool) void {
         const code: usize = @intCast(@backingInt(keyCode));
         // 忽略重复按下和没有对应按住状态的释放。
-        if (state.isSet(code) == down) return;
+        if (physicalState.isSet(code) == down) return;
+        physicalState.setValue(code, down);
+        if (!virtualState.isSet(code)) recordEdge(code, down);
+    }
+
+    fn recordEdge(code: usize, down: bool) void {
         press.pressed = press.pressed or down;
         press.released = press.released or !down;
-        state.setValue(code, down);
         if (down) pressedState.set(code) else releasedState.set(code);
     }
 
@@ -429,20 +441,17 @@ pub const key = struct {
         virtualNext.set(@intCast(@backingInt(code)));
     }
 
-    // 实体手柄绑定在查询时合并。
     pub fn held(keyCode: Code) bool {
-        return state.isSet(@intCast(@backingInt(keyCode))) or
-            gamepad.hasKey(keyCode, gamepad.state.buttons);
+        const code: usize = @intCast(@backingInt(keyCode));
+        return physicalState.isSet(code) or virtualState.isSet(code);
     }
 
     pub fn pressed(keyCode: Code) bool {
-        return pressedState.isSet(@intCast(@backingInt(keyCode))) or
-            gamepad.hasKey(keyCode, gamepad.pressedButtons());
+        return pressedState.isSet(@intCast(@backingInt(keyCode)));
     }
 
     pub fn released(keyCode: Code) bool {
-        return releasedState.isSet(@intCast(@backingInt(keyCode))) or
-            gamepad.hasKey(keyCode, gamepad.releasedButtons());
+        return releasedState.isSet(@intCast(@backingInt(keyCode)));
     }
 
     pub fn anyHeld(keys: []const Code) bool {
@@ -475,42 +484,29 @@ pub const action = struct {
     }
 
     pub fn held(id: Action) bool {
-        return key.anyHeld(get(id)) or
-            gamepad.hasAction(id, gamepad.state.buttons);
+        return key.anyHeld(get(id));
     }
 
     pub fn pressed(id: Action) bool {
-        return key.anyPressed(get(id)) or
-            gamepad.hasAction(id, gamepad.pressedButtons());
+        return key.anyPressed(get(id));
     }
 
     pub fn released(id: Action) bool {
-        return key.anyReleased(get(id)) or
-            gamepad.hasAction(id, gamepad.releasedButtons());
+        return key.anyReleased(get(id));
     }
 };
 
 pub const gamepad = struct {
     const State = platform.gamepad.State;
-    pub const Button = platform.gamepad.Button;
+    const Button = platform.gamepad.Button;
     pub const Side = platform.gamepad.Side;
 
     const backend = platform.backend.gamepad;
 
-    const useActions = std.enums.values(action.Action).len != 0;
-    const Binding = if (useActions) action.Action else key.Code;
-
     /// 两个摇杆共用的径向死区，范围为 [0, 1)。可在运行时调整。
     pub var deadZone: f32 = 0.2;
 
-    var bindings: std.EnumArray(Button, ?Binding) = .initFill(null);
     var state: State = .{};
-    var previousButtons: u32 = 0;
-
-    /// 项目有动作时绑定动作，否则绑定键码。传 null 解绑。
-    pub fn set(button: Button, binding: ?Binding) void {
-        bindings.set(button, binding);
-    }
 
     /// 左摇杆方向和幅度，向右、向下为正，长度不超过 1。
     pub fn stick() Vector {
@@ -521,21 +517,10 @@ pub const gamepad = struct {
         return state.rightStick;
     }
 
-    /// 扳机的模拟量，范围为 [0, 1]。同时可用 lt / rt 查询数字状态。
+    /// 扳机的模拟量，范围为 [0, 1]。
+    /// 数字状态可用 key.held 查询 .PAD_LT 或 .PAD_RT。
     pub fn trigger(side: Side) f32 {
         return state.triggers[@backingInt(side)];
-    }
-
-    pub fn held(button: Button) bool {
-        return state.held(button);
-    }
-
-    pub fn pressed(button: Button) bool {
-        return pressedButtons() & State.mask(button) != 0;
-    }
-
-    pub fn released(button: Button) bool {
-        return releasedButtons() & State.mask(button) != 0;
     }
 
     fn init() void {
@@ -543,8 +528,7 @@ pub const gamepad = struct {
     }
 
     fn reset() void {
-        state = .{};
-        previousButtons = 0;
+        setState(.{});
         if (@hasDecl(backend, "reset")) backend.reset();
     }
 
@@ -555,36 +539,25 @@ pub const gamepad = struct {
     fn update(delta: f32) void {
         const zone = deadZone;
         std.debug.assert(zone >= 0 and zone < 1);
-        state = if (focused) backend.poll(delta) else .{};
-        state.leftStick = applyDeadZone(state.leftStick, zone);
-        state.rightStick = applyDeadZone(state.rightStick, zone);
-        state.set(.lt, state.triggers[0] >= 0.5);
-        state.set(.rt, state.triggers[1] >= 0.5);
+        var next = if (focused) backend.poll(delta) else State{};
+        next.leftStick = applyDeadZone(next.leftStick, zone);
+        next.rightStick = applyDeadZone(next.rightStick, zone);
+        next.set(.lt, next.triggers[0] >= 0.5);
+        next.set(.rt, next.triggers[1] >= 0.5);
+        setState(next);
     }
 
-    fn pressedButtons() u32 {
-        return state.buttons & ~previousButtons;
-    }
-
-    fn releasedButtons() u32 {
-        return previousButtons & ~state.buttons;
-    }
-
-    fn hasKey(code: key.Code, buttons: u32) bool {
-        return if (useActions) false else hasBinding(code, buttons);
-    }
-
-    fn hasAction(id: action.Action, buttons: u32) bool {
-        return if (useActions) hasBinding(id, buttons) else false;
-    }
-
-    fn hasBinding(target: Binding, buttons: u32) bool {
-        if (buttons == 0) return false;
-        for (std.enums.values(Button)) |button| {
-            if (buttons & State.mask(button) == 0) continue;
-            if (bindings.get(button) == target) return true;
+    // 将变化的手柄按钮同步到统一按键状态。
+    fn setState(next: State) void {
+        const mask = state.buttons ^ next.buttons;
+        const changes: std.bit_set.Integer(32) = .{ .mask = mask };
+        state = next;
+        var changed = changes.iterator(.{});
+        while (changed.next()) |index| {
+            const button: Button = @fromBackingInt(@intCast(index));
+            const code = key.gamepadStart + index;
+            key.set(@fromBackingInt(@intCast(code)), next.held(button));
         }
-        return false;
     }
 
     fn applyDeadZone(analog: Vector, zone: f32) Vector {
