@@ -6,6 +6,7 @@
 //! 对应 sokol-zig 提交：3990b6629704f988041ac7e76ed010348eabd098。
 const std = @import("std");
 const builtin = @import("builtin");
+const time = @import("sokol").time;
 
 const platform = @import("platform.zig");
 const web = @import("web.zig");
@@ -54,6 +55,7 @@ const Request = struct {
     index: u64,
     handler: Handler,
     option: Option,
+    queuedAt: u64,
 };
 
 const Slot = struct {
@@ -216,6 +218,7 @@ pub fn tryLoad(path: []const u8, index: u64, handler: Handler, option: Option) v
         .index = index,
         .handler = handler,
         .option = option,
+        .queuedAt = time.now(),
     }) catch oom();
 }
 
@@ -247,8 +250,10 @@ pub fn update() void {
                     slot.result = decode(slot, raw.bytes);
                 } else |_| {}
             }
-            if (slot.result) |_| std.log.info("loaded: {s}", .{path}) //
-            else |_| {
+            if (slot.result) |_| {
+                const ms = time.ms(time.since(request.queuedAt));
+                std.log.info("loaded: {s} ({d:.2} ms)", .{ path, ms });
+            } else |_| {
                 const fileId = id(path);
                 if (request.data) |data| {
                     records.getPtr(fileId).?.* = .{ .bytes = data };
@@ -339,7 +344,13 @@ fn decode(slot: *Slot, data: []const u8) !Content {
     if (needsDecode) slot.needsFree = true;
     return switch (slot.request.option.kind) {
         .bytes => .{ .bytes = data },
-        .zlib, .zpk => |kind| .{ .bytes = try decodeZlib(data, kind) },
+        .zlib, .zpk => |kind| blk: {
+            const start = time.now();
+            const bytes = try decodeZlib(data, kind);
+            const ms = time.ms(time.since(start));
+            std.log.info("decompressed: {s} ({d:.2} ms)", .{ slot.request.path, ms });
+            break :blk .{ .bytes = bytes };
+        },
         .image => .{ .image = try image.loadIcon(gpa, data) },
         .sound => .{ .sound = try vorbis.Sound.init(gpa, data) },
     };
