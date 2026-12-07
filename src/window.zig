@@ -491,13 +491,16 @@ pub const key = struct {
 
 pub const action = struct {
     pub const Action = std.meta.FieldEnum(@TypeOf(@import("action")));
+    pub const Nav = enum { left, right, up, down, confirm, cancel };
+
     var bindings: std.EnumArray(Action, []const key.Code) = .init(@import("action"));
 
-    // 四向输入使用 action.zon 中的同名动作，缺省方向为空。
-    var directionActions = blk: {
-        var map: std.EnumArray(Direction, ?Action) = .initUndefined();
-        for (std.enums.values(Direction)) |dir| {
-            map.set(dir, std.meta.stringToEnum(Action, @tagName(dir)));
+    // 导航默认使用 action.zon 中的同名动作，缺省项为空。
+    var navActions = blk: {
+        var map: std.EnumArray(Nav, ?Action) = .initFill(null);
+        for (std.enums.values(Nav)) |nav| {
+            if (!@hasField(Action, @tagName(nav))) continue;
+            map.set(nav, @field(Action, @tagName(nav)));
         }
         break :blk map;
     };
@@ -519,9 +522,13 @@ pub const action = struct {
         bindings.set(id, keys);
     }
 
-    /// 设置方向对应的动作。传 null 清除该方向的动作映射。
-    pub fn setDirection(dir: Direction, id: ?Action) void {
-        directionActions.set(dir, id);
+    pub fn getNav(nav: Nav) ?Action {
+        return navActions.get(nav);
+    }
+
+    /// 设置导航项对应的动作。传 null 清除该项的动作映射。
+    pub fn setNav(nav: Nav, id: ?Action) void {
+        navActions.set(nav, id);
     }
 
     /// 提交下一帧保持按下的动作。可由多个控件提交。
@@ -539,9 +546,11 @@ pub const action = struct {
     /// 相反按键抵消，有效按键优先于摇杆。
     pub fn vector() Vector {
         var digital: Vector = .zero;
-        for (std.enums.values(Direction)) |dir| {
-            const id = directionActions.get(dir) orelse continue;
-            if (held(id)) digital = digital.add(dir.toVector());
+        inline for (std.enums.values(Direction)) |dir| {
+            const nav = comptime core.enums.fromTag(Nav, dir);
+            if (getNav(nav)) |id| {
+                if (held(id)) digital = digital.add(dir.toVector());
+            }
         }
         if (digital.length2() > 0) return digital.normalize();
 

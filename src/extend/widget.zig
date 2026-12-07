@@ -286,10 +286,13 @@ pub const Menu = struct {
     };
 
     pub const NavKeys = struct {
-        up: []const window.key.Code = &.{ .UP, .W },
-        down: []const window.key.Code = &.{ .DOWN, .S },
-        confirm: []const window.key.Code = &.{ .ENTER, .SPACE, .F },
-        cancel: []const window.key.Code = &.{.ESCAPE},
+        // null 使用默认来源，空列表关闭对应的导航项。
+        left: ?[]const window.key.Code = null,
+        right: ?[]const window.key.Code = null,
+        up: ?[]const window.key.Code = null,
+        down: ?[]const window.key.Code = null,
+        confirm: ?[]const window.key.Code = null,
+        cancel: ?[]const window.key.Code = null,
     };
 
     pub const Option = struct {
@@ -415,20 +418,38 @@ pub const Menu = struct {
     }
 
     fn defaultNav(self: Menu) Nav {
-        const keys = self.navKeys;
+        return .{
+            .up = self.navTriggered(.up) or self.navTriggered(.left),
+            .down = self.navTriggered(.down) or self.navTriggered(.right),
+            .confirm = self.navTriggered(.confirm),
+            .cancel = self.navTriggered(.cancel),
+        };
+    }
+
+    fn navTriggered(self: Menu, comptime nav: window.action.Nav) bool {
+        if (@field(self.navKeys, @tagName(nav))) |codes| {
+            return self.keysTriggered(codes);
+        }
+        if (window.action.getNav(nav)) |id| {
+            return switch (self.trigger) {
+                .press => window.action.pressed(id),
+                .release => window.action.released(id),
+            };
+        }
+        return self.keysTriggered(switch (nav) {
+            .left => &.{ .LEFT, .A, .PAD_LEFT },
+            .right => &.{ .RIGHT, .D, .PAD_RIGHT },
+            .up => &.{ .UP, .W, .PAD_UP },
+            .down => &.{ .DOWN, .S, .PAD_DOWN },
+            .confirm => &.{ .ENTER, .SPACE, .F, .PAD_SOUTH },
+            .cancel => &.{ .ESCAPE, .PAD_EAST },
+        });
+    }
+
+    fn keysTriggered(self: Menu, codes: []const window.key.Code) bool {
         return switch (self.trigger) {
-            .press => .{
-                .up = window.key.anyPressed(keys.up),
-                .down = window.key.anyPressed(keys.down),
-                .confirm = window.key.anyPressed(keys.confirm),
-                .cancel = window.key.anyPressed(keys.cancel),
-            },
-            .release => .{
-                .up = window.key.anyReleased(keys.up),
-                .down = window.key.anyReleased(keys.down),
-                .confirm = window.key.anyReleased(keys.confirm),
-                .cancel = window.key.anyReleased(keys.cancel),
-            },
+            .press => window.key.anyPressed(codes),
+            .release => window.key.anyReleased(codes),
         };
     }
 
