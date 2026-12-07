@@ -210,6 +210,7 @@ pub fn setup(info: std.process.Init, option: SetupOption) void {
     const gpa = assetsMod.setup(info.io, info.gpa);
     platform.setup(info, gpa, option.storage);
     window.key.mayNotHave = platform.mayNotHaveKeyboard();
+    if (window.key.mayNotHave) window.lastDevice = .touch;
 
     var seed: u64 = undefined;
     info.io.random(std.mem.asBytes(&seed));

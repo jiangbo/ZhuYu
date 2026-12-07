@@ -361,6 +361,7 @@ pub fn handleWindowEvent(ev: *const window.Event) void {
         },
         .TOUCHES_BEGAN, .TOUCHES_MOVED, .TOUCHES_ENDED, .TOUCHES_CANCELLED => {
             if (!hasTouch) return;
+            window.lastDevice = .touch;
             const time = sk.time.now();
             for (ev.touches[0..@intCast(ev.num_touches)]) |point| {
                 if (!point.changed) continue;

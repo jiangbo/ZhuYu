@@ -15,6 +15,11 @@ const Direction = math.Direction;
 
 pub const Event = sk.app.Event;
 
+pub const InputDevice = enum { keyboard, mouse, touch, gamepad };
+
+/// 最近收到输入的设备。实体手柄在窗口事件之后采样。
+pub var lastDevice: InputDevice = .keyboard;
+
 /// 缩放模式枚举
 pub const ScaleEnum = enum {
     none, // 无缩放，使用原始尺寸
@@ -164,22 +169,28 @@ pub fn handleEvent(ev: *const Event) void {
             resized, mouse.moved = .{ true, true };
         },
         .KEY_DOWN, .KEY_UP => {
+            lastDevice = .keyboard;
             // 键盘编号保持 Sokol 原值。
             const code: key.Code = @fromBackingInt(@backingInt(ev.key_code));
             key.set(code, ev.type == .KEY_DOWN);
         },
         .MOUSE_MOVE => {
+            lastDevice = .mouse;
             mouse.moved = true;
             mouse.raw = .xy(ev.mouse_x, ev.mouse_y);
         },
         .MOUSE_DOWN, .MOUSE_UP => {
+            lastDevice = .mouse;
             // 鼠标编号加一，对应 MOUSE_LEFT、MOUSE_RIGHT、MOUSE_MIDDLE。
             const code = @backingInt(ev.mouse_button) + 1;
             key.set(@fromBackingInt(code), ev.type == .MOUSE_DOWN);
             mouse.raw = .xy(ev.mouse_x, ev.mouse_y);
             mouse.moved = true;
         },
-        .MOUSE_SCROLL => mouse.scrollY += ev.scroll_y,
+        .MOUSE_SCROLL => {
+            lastDevice = .mouse;
+            mouse.scrollY += ev.scroll_y;
+        },
         .ICONIFIED, .UNFOCUSED => resetInput(),
         else => {},
     }
@@ -333,6 +344,7 @@ fn updateInput() void {
 fn finishInput() void {
     key.pressedState = .empty;
     key.releasedState = .empty;
+    key.blockedState = .empty;
     mouse.scrollY = 0;
     press = .{};
     mouse.moved = false;
@@ -379,6 +391,7 @@ pub fn resetInput() void {
     key.physicalState = .empty;
     key.pressedState = .empty;
     key.releasedState = .empty;
+    key.blockedState = .empty;
     key.virtualState = .empty;
     key.virtualNext = .empty;
     action.previous = .empty;
@@ -435,6 +448,7 @@ pub const key = struct {
     // 按下和释放保留到帧末。
     var pressedState: KeyBits = .empty;
     var releasedState: KeyBits = .empty;
+    var blockedState: KeyBits = .empty;
 
     // 分别保存已生效和本帧提交的虚拟键，帧末比较两者的变化。
     var virtualState: KeyBits = .empty;
@@ -460,17 +474,37 @@ pub const key = struct {
         virtualNext.set(@intCast(@backingInt(code)));
     }
 
+    /// 屏蔽本帧后续对这些键的查询。
+    pub fn block(keys: []const Code) void {
+        for (keys) |code| blockedState.set(@intCast(@backingInt(code)));
+    }
+
     pub fn held(keyCode: Code) bool {
         const code: usize = @intCast(@backingInt(keyCode));
-        return physicalState.isSet(code) or virtualState.isSet(code);
+        const down = physicalState.isSet(code) or virtualState.isSet(code);
+        return down and !blockedState.isSet(code);
     }
 
     pub fn pressed(keyCode: Code) bool {
-        return pressedState.isSet(@intCast(@backingInt(keyCode)));
+        const code: usize = @intCast(@backingInt(keyCode));
+        return pressedState.isSet(code) and !blockedState.isSet(code);
     }
 
     pub fn released(keyCode: Code) bool {
-        return releasedState.isSet(@intCast(@backingInt(keyCode)));
+        const code: usize = @intCast(@backingInt(keyCode));
+        return releasedState.isSet(code) and !blockedState.isSet(code);
+    }
+
+    pub fn takePressed(keyCode: Code) bool {
+        if (!pressed(keyCode)) return false;
+        pressedState.unset(@intCast(@backingInt(keyCode)));
+        return true;
+    }
+
+    pub fn takeReleased(keyCode: Code) bool {
+        if (!released(keyCode)) return false;
+        releasedState.unset(@intCast(@backingInt(keyCode)));
+        return true;
     }
 
     pub fn anyHeld(keys: []const Code) bool {
@@ -493,7 +527,9 @@ pub const action = struct {
     pub const Action = std.meta.FieldEnum(@TypeOf(@import("action")));
     pub const Nav = enum { left, right, up, down, confirm, cancel };
 
-    var bindings: std.EnumArray(Action, []const key.Code) = .init(@import("action"));
+    const Bindings = std.EnumArray(Action, []const key.Code);
+    const defaults: Bindings = .init(@import("action"));
+    var bindings = defaults;
 
     // 导航默认使用 action.zon 中的同名动作，缺省项为空。
     var navActions = blk: {
@@ -520,6 +556,21 @@ pub const action = struct {
     /// 调用方负责保持切片有效，直到该绑定被替换。传空切片表示解绑。
     pub fn set(id: Action, keys: []const key.Code) void {
         bindings.set(id, keys);
+    }
+
+    /// 替换绑定并返回旧切片，便于配合 defer 临时恢复。
+    pub fn swap(id: Action, keys: []const key.Code) []const key.Code {
+        const old = bindings.get(id);
+        bindings.set(id, keys);
+        return old;
+    }
+
+    pub fn reset(id: Action) void {
+        bindings.set(id, defaults.get(id));
+    }
+
+    pub fn resetAll() void {
+        bindings = defaults;
     }
 
     pub fn getNav(nav: Nav) ?Action {
@@ -585,6 +636,32 @@ pub const action = struct {
         const fromState = previous.contains(id) and !state.contains(id);
         return fromState or key.anyReleased(get(id));
     }
+
+    /// 消费本帧此动作的虚拟按下及所有绑定键的实际按下。
+    pub fn takePressed(id: Action) bool {
+        var taken = false;
+        if (state.contains(id) and !previous.contains(id)) {
+            previous.insert(id);
+            taken = true;
+        }
+        for (get(id)) |code| {
+            if (key.takePressed(code)) taken = true;
+        }
+        return taken;
+    }
+
+    /// 消费本帧此动作的虚拟松开及所有绑定键的实际松开。
+    pub fn takeReleased(id: Action) bool {
+        var taken = false;
+        if (previous.contains(id) and !state.contains(id)) {
+            previous.remove(id);
+            taken = true;
+        }
+        for (get(id)) |code| {
+            if (key.takeReleased(code)) taken = true;
+        }
+        return taken;
+    }
 };
 
 pub const gamepad = struct {
@@ -635,6 +712,10 @@ pub const gamepad = struct {
         next.rightStick = applyDeadZone(next.rightStick, zone);
         next.set(.lt, next.triggers[0] >= 0.5);
         next.set(.rt, next.triggers[1] >= 0.5);
+
+        if (next.buttons & ~state.buttons != 0 or
+            !next.leftStick.equal(.zero) or
+            !next.rightStick.equal(.zero)) lastDevice = .gamepad;
         setState(next);
     }
 
