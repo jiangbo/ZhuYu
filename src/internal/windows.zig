@@ -15,7 +15,7 @@ pub const gamepad = struct {
     var input: ?XInput = null;
 
     pub fn init() void {
-        input = XInput.open() catch null;
+        input = XInput.open();
     }
 
     pub fn deinit() void {
@@ -63,19 +63,44 @@ const XInput = struct {
     getState: XInputGetState,
     hasGuide: bool,
 
-    fn open() !XInput {
-        const name = std.unicode.utf8ToUtf16LeStringLiteral("xinput1_4.dll");
-        // 仅从系统目录加载 XInput。
-        const library = LoadLibraryExW(name, null, 0x800) orelse return error.NoXInput;
-        errdefer _ = FreeLibrary(library);
-        // 优先用 XInputGetStateEx 读取 Guide，缺失时使用公开接口。
-        const extended = GetProcAddress(library, @ptrFromInt(100));
-        const get = extended orelse GetProcAddress(library, "XInputGetState") orelse
-            return error.NoXInput;
+    fn open() ?XInput {
+        var path: [Win.MAX_PATH]u16 = undefined;
+        const len = GetSystemDirectoryW(&path, path.len);
+        if (len == 0 or len >= path.len) return null;
+        path[len] = '\\';
+        const utf16 = std.unicode.utf8ToUtf16LeStringLiteral;
+        const kernel = GetModuleHandleW(utf16("kernel32.dll")) orelse return null;
+        // 旧 Win7 缺少 AddDllDirectory，使用 0x8。
+        const canSearchSystem = GetProcAddress(kernel, "AddDllDirectory") != null;
+        const flags: Win.DWORD = if (canSearchSystem) 0x800 else 0x8;
+        const candidates = [_]struct { [:0]const u16, bool }{
+            .{ utf16("xinput1_4.dll"), true },
+            .{ utf16("xinput1_3.dll"), true },
+            .{ utf16("xinput9_1_0.dll"), false },
+        };
+        for (candidates) |candidate| {
+            const name, const probeGuide = candidate;
+            const end = len + 1 + name.len;
+            if (end >= path.len) continue;
+            @memcpy(path[len + 1 .. end], name);
+            path[end] = 0;
+            if (openLibrary(path[0..end :0], flags, probeGuide)) |device| return device;
+        }
+        return null;
+    }
+
+    fn openLibrary(path: [:0]const u16, flags: Win.DWORD, tryGuide: bool) ?XInput {
+        const library = LoadLibraryExW(path.ptr, null, flags) orelse return null;
+        // 1.4 和 1.3 的扩展接口可以读取 Guide，9.1.0 使用公开接口。
+        const getEx = if (tryGuide) GetProcAddress(library, @ptrFromInt(100)) else null;
+        const get = getEx orelse GetProcAddress(library, "XInputGetState") orelse {
+            _ = FreeLibrary(library);
+            return null;
+        };
         return .{
             .library = library,
             .getState = @ptrCast(get),
-            .hasGuide = extended != null,
+            .hasGuide = getEx != null,
         };
     }
 
@@ -723,6 +748,8 @@ extern "kernel32" fn LoadLibraryExW(
     ?Win.HANDLE,
     Win.DWORD,
 ) callconv(.winapi) ?Win.HMODULE;
+extern "kernel32" fn GetSystemDirectoryW([*]u16, Win.UINT) callconv(.winapi) Win.UINT;
+extern "kernel32" fn GetModuleHandleW(Win.LPCWSTR) callconv(.winapi) ?Win.HMODULE;
 extern "kernel32" fn GetProcAddress(
     Win.HMODULE,
     [*:0]const u8,
