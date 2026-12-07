@@ -537,7 +537,7 @@ pub const SolidMask = struct {
         var iter = self.grid.indicesInSweep(body.toRect(), move);
         while (iter.next()) |index| {
             if (!self.bits.isSet(index)) continue;
-            const tile = Shape{ .rect = self.grid.indexToRect(index) };
+            const tile = self.grid.indexToRect(index);
             const found = body.sweep(tile, move) orelse continue;
             Contact.record(&best, found);
         }
@@ -686,7 +686,7 @@ pub const StaticIndex = struct {
             for (self.idsAt(index)) |id| {
                 const rect = self.rects[id];
                 if (rect.size.x <= 0 or rect.size.y <= 0) continue;
-                const found = body.sweep(.{ .rect = rect }, move) orelse continue;
+                const found = body.sweep(rect, move) orelse continue;
                 Contact.record(&best, found);
             }
         }

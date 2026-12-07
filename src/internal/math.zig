@@ -256,6 +256,7 @@ pub const Rect = extern struct {
         const T = @TypeOf(other);
         if (T == Vector2) return self.containsPoint(other);
         if (T == Rect) return self.containsRect(other);
+        if (T == Shape) return self.containsRect(other.toRect());
         @compileError("unsupported Rect.contains type");
     }
 
@@ -290,6 +291,9 @@ pub const Rect = extern struct {
         if (T == Rect) return self.intersectRect(other);
         if (T == Circle) return self.intersectCircle(other);
         if (T == AxisCapsule) return other.intersect(self);
+        if (T == Shape) return switch (other) {
+            inline else => |shape| self.intersect(shape),
+        };
         @compileError("unsupported Rect.intersect type");
     }
 
@@ -311,6 +315,9 @@ pub const Rect = extern struct {
         if (T == Circle or T == AxisCapsule) {
             return if (other.separate(self)) |push| push.neg() else null;
         }
+        if (T == Shape) return switch (other) {
+            inline else => |shape| self.separate(shape),
+        };
         @compileError("unsupported Rect.separate type");
     }
 
@@ -351,6 +358,9 @@ pub const Rect = extern struct {
             const hit = other.sweep(self, delta.neg()) orelse return null;
             return .{ .fraction = hit.fraction, .normal = hit.normal.neg() };
         }
+        if (T == Shape) return switch (other) {
+            inline else => |shape| self.sweep(shape, delta),
+        };
         @compileError("unsupported Rect.sweep type");
     }
 };
@@ -389,6 +399,9 @@ pub const Circle = struct {
             return d2 <= radius * radius;
         };
         if (T == AxisCapsule) return other.intersect(self);
+        if (T == Shape) return switch (other) {
+            inline else => |shape| self.intersect(shape),
+        };
         @compileError("unsupported Circle.intersect type");
     }
 
@@ -400,6 +413,9 @@ pub const Circle = struct {
         if (T == AxisCapsule) {
             return if (other.separate(self)) |push| push.neg() else null;
         }
+        if (T == Shape) return switch (other) {
+            inline else => |shape| self.separate(shape),
+        };
         @compileError("unsupported Circle.separate type");
     }
 
@@ -457,6 +473,9 @@ pub const Circle = struct {
             const hit = other.sweep(self, delta.neg()) orelse return null;
             return .{ .fraction = hit.fraction, .normal = hit.normal.neg() };
         }
+        if (T == Shape) return switch (other) {
+            inline else => |shape| self.sweep(shape, delta),
+        };
         @compileError("unsupported Circle.sweep type");
     }
 };
@@ -521,6 +540,9 @@ pub const AxisCapsule = struct {
             Rect => .{ other, @as(f32, 0) },
             Circle => .{ Rect.init(other.center, .zero), other.radius },
             AxisCapsule => other.spine(),
+            Shape => return switch (other) {
+                inline else => |shape| self.circleAndRect(shape),
+            },
             else => @compileError("unsupported AxisCapsule collision type"),
         };
         const min = target.min.sub(axis.size.scale(0.5));
@@ -576,20 +598,16 @@ pub const Shape = union(enum) {
         };
     }
 
-    pub fn intersect(self: Shape, other: Shape) bool {
+    pub fn intersect(self: Shape, other: anytype) bool {
         return switch (self) {
-            inline else => |a| switch (other) {
-                inline else => |b| a.intersect(b),
-            },
+            inline else => |shape| shape.intersect(other),
         };
     }
 
     /// 返回把 self 推出 other 的最短位移；不重叠或相切时返回 null。
-    pub fn separate(self: Shape, other: Shape) ?Vector2 {
+    pub fn separate(self: Shape, other: anytype) ?Vector2 {
         return switch (self) {
-            inline else => |a| switch (other) {
-                inline else => |b| a.separate(b),
-            },
+            inline else => |shape| shape.separate(other),
         };
     }
 
@@ -603,11 +621,9 @@ pub const Shape = union(enum) {
 
     /// self 沿 delta 平移，other 固定。
     /// 允许沿边滑动和相切。重叠时允许朝最近的边界退开。
-    pub fn sweep(self: Shape, other: Shape, delta: Vector2) ?Hit {
+    pub fn sweep(self: Shape, other: anytype, delta: Vector2) ?Hit {
         return switch (self) {
-            inline else => |a| switch (other) {
-                inline else => |b| a.sweep(b, delta),
-            },
+            inline else => |shape| shape.sweep(other, delta),
         };
     }
 };
