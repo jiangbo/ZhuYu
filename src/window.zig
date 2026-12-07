@@ -344,12 +344,23 @@ fn finishInput() void {
     while (changed.next()) |code| key.recordEdge(code, key.virtualNext.isSet(code));
     key.virtualState = key.virtualNext;
     key.virtualNext = .empty;
+
+    const previous = action.state;
+    const next = action.next;
+    press.pressed = press.pressed or !next.subsetOf(previous);
+    press.released = press.released or !previous.subsetOf(next);
+    action.previous = previous;
+    action.state = next;
+    action.next = .empty;
     resized = false;
 }
 
 pub const testing = if (builtin.is_test) struct {
     pub const init = sk.time.setup;
     pub const setKey = key.set;
+
+    /// 立即设置当帧的动作状态。
+    pub const setAction = action.setHeld;
 
     pub fn beginInput() void {
         frameCount +%= 1;
@@ -367,6 +378,9 @@ pub fn resetInput() void {
     key.releasedState = .empty;
     key.virtualState = .empty;
     key.virtualNext = .empty;
+    action.previous = .empty;
+    action.state = .empty;
+    action.next = .empty;
     mouse.scrollY = 0;
     press = .{};
     mouse.moved = false;
@@ -474,6 +488,11 @@ pub const action = struct {
     pub const Action = std.meta.FieldEnum(@TypeOf(@import("action")));
     var bindings: std.EnumArray(Action, []const key.Code) = .init(@import("action"));
 
+    // 保存由 submit 提交的动作状态。
+    var previous: std.EnumSet(Action) = .empty;
+    var state: std.EnumSet(Action) = .empty;
+    var next: std.EnumSet(Action) = .empty;
+
     pub fn get(id: Action) []const key.Code {
         return bindings.get(id);
     }
@@ -483,16 +502,31 @@ pub const action = struct {
         bindings.set(id, keys);
     }
 
+    /// 提交下一帧保持按下的动作。可由多个控件提交。
+    pub fn submit(id: Action) void {
+        next.insert(id);
+    }
+
+    fn setHeld(id: Action, down: bool) void {
+        if (state.contains(id) == down) return;
+        state.setPresent(id, down);
+        previous.setPresent(id, !down);
+        press.pressed = press.pressed or down;
+        press.released = press.released or !down;
+    }
+
     pub fn held(id: Action) bool {
-        return key.anyHeld(get(id));
+        return state.contains(id) or key.anyHeld(get(id));
     }
 
     pub fn pressed(id: Action) bool {
-        return key.anyPressed(get(id));
+        const fromState = state.contains(id) and !previous.contains(id);
+        return fromState or key.anyPressed(get(id));
     }
 
     pub fn released(id: Action) bool {
-        return key.anyReleased(get(id));
+        const fromState = previous.contains(id) and !state.contains(id);
+        return fromState or key.anyReleased(get(id));
     }
 };
 
