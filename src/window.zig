@@ -11,6 +11,7 @@ const camera = @import("camera.zig");
 const touch = @import("touch.zig");
 
 const Vector = math.Vector;
+const Direction = math.Direction;
 
 pub const Event = sk.app.Event;
 
@@ -352,6 +353,8 @@ fn finishInput() void {
     action.previous = previous;
     action.state = next;
     action.next = .empty;
+    action.stickState = action.stickNext;
+    action.stickNext = .zero;
     resized = false;
 }
 
@@ -381,6 +384,8 @@ pub fn resetInput() void {
     action.previous = .empty;
     action.state = .empty;
     action.next = .empty;
+    action.stickState = .zero;
+    action.stickNext = .zero;
     mouse.scrollY = 0;
     press = .{};
     mouse.moved = false;
@@ -488,10 +493,22 @@ pub const action = struct {
     pub const Action = std.meta.FieldEnum(@TypeOf(@import("action")));
     var bindings: std.EnumArray(Action, []const key.Code) = .init(@import("action"));
 
+    // 四向输入使用 action.zon 中的同名动作，缺省方向为空。
+    var directionActions = blk: {
+        var map: std.EnumArray(Direction, ?Action) = .initUndefined();
+        for (std.enums.values(Direction)) |dir| {
+            map.set(dir, std.meta.stringToEnum(Action, @tagName(dir)));
+        }
+        break :blk map;
+    };
+
     // 保存由 submit 提交的动作状态。
     var previous: std.EnumSet(Action) = .empty;
     var state: std.EnumSet(Action) = .empty;
     var next: std.EnumSet(Action) = .empty;
+
+    var stickState: Vector = .zero;
+    var stickNext: Vector = .zero;
 
     pub fn get(id: Action) []const key.Code {
         return bindings.get(id);
@@ -502,9 +519,40 @@ pub const action = struct {
         bindings.set(id, keys);
     }
 
+    /// 设置方向对应的动作。传 null 清除该方向的动作映射。
+    pub fn setDirection(dir: Direction, id: ?Action) void {
+        directionActions.set(dir, id);
+    }
+
     /// 提交下一帧保持按下的动作。可由多个控件提交。
     pub fn submit(id: Action) void {
         next.insert(id);
+    }
+
+    /// 提交下一帧的虚拟摇杆输入。同帧保留力度最大的向量。
+    pub fn submitStick(value: Vector) void {
+        const clamped = if (value.length2() > 1) value.normalize() else value;
+        if (clamped.length2() > stickNext.length2()) stickNext = clamped;
+    }
+
+    /// 合并四向动作、实体左摇杆和虚拟摇杆，返回方向与力度。
+    /// 相反按键抵消，有效按键优先于摇杆。
+    pub fn vector() Vector {
+        var digital: Vector = .zero;
+        for (std.enums.values(Direction)) |dir| {
+            const id = directionActions.get(dir) orelse continue;
+            if (held(id)) digital = digital.add(dir.toVector());
+        }
+        if (digital.length2() > 0) return digital.normalize();
+
+        const pad = gamepad.stick();
+        const useVirtual = stickState.length2() > pad.length2();
+        return if (useVirtual) stickState else pad;
+    }
+
+    /// 无输入时返回 null，斜向等分时优先横轴。
+    pub fn direction() ?Direction {
+        return Direction.fromVector(vector());
     }
 
     fn setHeld(id: Action, down: bool) void {

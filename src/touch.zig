@@ -3,6 +3,7 @@ const sk = @import("sokol");
 
 const window = @import("window.zig");
 const camera = @import("camera.zig");
+const enums = @import("internal/core.zig").enums;
 const math = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
 const batch = @import("batch.zig");
@@ -469,8 +470,12 @@ pub const Gamepad = struct {
 
         pub const hidden: Option = .{ .visible = false };
 
-        pub fn init(binding: Binding, label: []const u8) Option {
-            return .{ .binding = binding, .label = label };
+        pub fn initKey(code: window.key.Code, label: []const u8) Option {
+            return .{ .binding = .{ .key = code }, .label = label };
+        }
+
+        pub fn initAction(id: window.action.Action, label: []const u8) Option {
+            return .{ .binding = .{ .action = id }, .label = label };
         }
     };
 
@@ -485,14 +490,14 @@ pub const Gamepad = struct {
     /// 按钮配置由输入和绘制共用。在 update 前修改影响输入的字段。
     /// 同时修改绑定和文字时，在 update 前一起设置。
     buttons: std.EnumArray(Button, Option) = .init(.{
-        .enter = .init(.{ .key = .F }, "确定"),
-        .menu = .init(.{ .key = .E }, "菜单"),
-        .action = .init(.{ .key = .G }, "功能"),
+        .enter = .initKey(.F, "确定"),
+        .menu = .initKey(.E, "菜单"),
+        .action = .initKey(.G, "功能"),
         .extra = .hidden,
-        .up = .init(.{ .key = .UP }, "上"),
-        .left = .init(.{ .key = .LEFT }, "左"),
-        .right = .init(.{ .key = .RIGHT }, "右"),
-        .down = .init(.{ .key = .DOWN }, "下"),
+        .up = .initKey(.UP, "上"),
+        .left = .initKey(.LEFT, "左"),
+        .right = .initKey(.RIGHT, "右"),
+        .down = .initKey(.DOWN, "下"),
     }),
     /// 按钮和摇杆共用的配色。
     colors: Colors = .{},
@@ -504,8 +509,8 @@ pub const Gamepad = struct {
         area: ?math.Rect = null,
         deadZone: f32 = 12, // 使用界面坐标单位。
         radius: f32 = 56, // 绘制半径，原始位移可超过此距离。
-        // 使用方向按钮的绑定。关闭时仍可直接查询位移和方向。
-        emitBindings: bool = true,
+        // 选择摇杆输出。none 时仍可直接查询摇杆状态。
+        emit: enum { none, bindings, stick } = .bindings,
         active: ?struct { press: Capture, center: Vector, offset: Vector } = null,
     } = .{},
 
@@ -555,6 +560,11 @@ pub const Gamepad = struct {
         self.buttons.getPtr(role).binding = binding;
     }
 
+    /// 判断待设置的绑定是否与当前绑定不同。
+    pub fn bindingChanged(self: *const Gamepad, role: Button, binding: ?Binding) bool {
+        return !std.meta.eql(self.buttons.get(role).binding, binding);
+    }
+
     /// 查询当帧状态。摇杆方向由 updateStick 更新。
     pub fn held(self: *const Gamepad, role: Button) bool {
         const state = self.stateFor(role);
@@ -599,7 +609,11 @@ pub const Gamepad = struct {
     pub fn updateStick(self: *Gamepad) void {
         if (!self.enabled or self.mode != .stick) return;
         var directions: ButtonSet = .empty;
-        defer self.stickState.update(directions);
+        defer {
+            self.stickState.update(directions);
+            if (self.stick.emit == .stick)
+                window.action.submitStick(self.stickValue());
+        }
         self.buttonCamera = .windowDpi();
         self.trackStick();
         const shift = self.stickOffset() orelse return;
@@ -607,19 +621,28 @@ pub const Gamepad = struct {
         // 先按圆形死区判定，再取偏移较大的轴，一次仅产生一个方向。
         const deadZone = self.stick.deadZone;
         if (shift.length2() <= deadZone * deadZone) return;
-        const horizontal = @abs(shift.x) > @abs(shift.y);
-        const axis = if (horizontal) shift.x else shift.y;
-        const button: Button = if (horizontal)
-            (if (axis < 0) .left else .right)
-        else
-            (if (axis < 0) .up else .down);
+        const direction = math.Direction.fromVector(shift) orelse return;
+        const button = enums.fromTag(Button, direction);
         directions.insert(button);
-        if (self.stick.emitBindings) self.submitBinding(button);
+        if (self.stick.emit == .bindings) self.submitBinding(button);
     }
 
     /// 读取最近一次采样的摇杆位移，单位为界面坐标。空闲时返回 null。
     pub fn stickOffset(self: *const Gamepad) ?Vector {
         return if (self.stick.active) |active| active.offset else null;
+    }
+
+    /// 读取当帧的摇杆方向和力度，死区内返回零。
+    pub fn stickValue(self: *const Gamepad) Vector {
+        if (self.stickState.frame != window.frameCount) return .zero;
+        const shift = self.stickOffset() orelse return .zero;
+        const deadZone = self.stick.deadZone;
+        const range = self.stick.radius - deadZone;
+        std.debug.assert(deadZone >= 0 and range > 0);
+        const length = shift.length();
+        if (length <= deadZone) return .zero;
+        const strength = @min(length - deadZone, range) / range;
+        return shift.scale(strength / length);
     }
 
     /// 读取最近一次采样的摇杆单位方向，死区内返回零。

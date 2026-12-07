@@ -448,10 +448,13 @@ pub const enums = struct {
         unreachable;
     }
 
-    pub fn to(E: type, value: anytype) E {
-        const T = @TypeOf(value);
-        if (T == []const u8) return std.meta.stringToEnum(E, value).?;
-        return @fromBackingInt(@intCast(value));
+    /// 按标签名转换枚举值或字符串。目标枚举须包含源标签。
+    pub fn fromTag(E: type, value: anytype) E {
+        const isEnum = @typeInfo(@TypeOf(value)) == .@"enum";
+        if (isEnum) return switch (value) {
+            inline else => |tag| @field(E, @tagName(tag)),
+        };
+        return std.meta.stringToEnum(E, value).?;
     }
 
     /// 按 V 的枚举字段 key 构造数组。每个键必须配置一次。

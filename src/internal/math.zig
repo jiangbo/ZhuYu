@@ -18,6 +18,39 @@ pub fn sinInt(T: type, angle: f32, min: T, max: T) T {
 
 pub const epsilon = 1e-4;
 
+pub const Direction = enum {
+    left,
+    right,
+    up,
+    down,
+
+    /// 零向量返回 null，斜向等分时优先横轴。
+    pub fn fromVector(value: Vector2) ?Direction {
+        if (value.equal(.zero)) return null;
+        const horizontal = @abs(value.x) >= @abs(value.y);
+        if (horizontal) return if (value.x < 0) .left else .right;
+        return if (value.y < 0) .up else .down;
+    }
+
+    pub fn toVector(self: Direction) Vector2 {
+        return switch (self) {
+            .left => .xy(-1, 0),
+            .right => .xy(1, 0),
+            .up => .xy(0, -1),
+            .down => .xy(0, 1),
+        };
+    }
+
+    pub fn opposite(self: Direction) Direction {
+        return switch (self) {
+            .left => .right,
+            .right => .left,
+            .up => .down,
+            .down => .up,
+        };
+    }
+};
+
 pub const Vector = Vector2;
 pub const Vector2 = extern struct {
     x: f32 = 0,
