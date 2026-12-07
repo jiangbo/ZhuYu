@@ -47,8 +47,6 @@ zig build run
 
 See the [Sokol window implementation] and [AAudio requirements] for details.
 
-See [VxKex](https://github.com/i486/VxKex) for Windows 7 compatibility options.
-
 Linux uses X11 and PulseAudio. Wayland desktops need XWayland.
 
 ## Cross-compilation
@@ -57,17 +55,20 @@ ZhuYu downloads and caches the SDK files required by the build target. The
 current dependency is [ZhuYu SDK v0.3.1]. Native builds on Linux, macOS, and
 Windows use the host development environment.
 
-The following cross-compilation targets come from the clear-screen example's CI
-build matrix. Specify the minimum system version explicitly where required.
+Specify the minimum system version explicitly where required.
 
 | Build target | `-Dtarget` |
 | --- | --- |
-| Windows x86 GNU | `x86-windows.win8-gnu` |
-| Windows x86_64 GNU | `x86_64-windows.win8-gnu` |
-| Windows ARM64 GNU | `aarch64-windows.win8-gnu` |
-| Windows x86 MSVC | `x86-windows.win8-msvc` |
-| Windows x86_64 MSVC | `x86_64-windows.win8-msvc` |
-| Windows ARM64 MSVC | `aarch64-windows.win8-msvc` |
+| Windows 7 x86 GNU | `x86-windows.win7-gnu` |
+| Windows 7 x86_64 GNU | `x86_64-windows.win7-gnu` |
+| Windows 7 x86 MSVC | `x86-windows.win7-msvc` |
+| Windows 7 x86_64 MSVC | `x86_64-windows.win7-msvc` |
+| Windows 8 x86 GNU | `x86-windows.win8-gnu` |
+| Windows 8 x86_64 GNU | `x86_64-windows.win8-gnu` |
+| Windows 8 ARM64 GNU | `aarch64-windows.win8-gnu` |
+| Windows 8 x86 MSVC | `x86-windows.win8-msvc` |
+| Windows 8 x86_64 MSVC | `x86_64-windows.win8-msvc` |
+| Windows 8 ARM64 MSVC | `aarch64-windows.win8-msvc` |
 | Linux x86 GNU | `x86-linux.2.6.4-gnu.2.16` |
 | Linux x86_64 GNU | `x86_64-linux.2.6.4-gnu.2.16` |
 | Linux x86 musl | `x86-linux.2.6.4-musl` |

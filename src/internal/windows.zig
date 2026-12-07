@@ -162,6 +162,8 @@ comptime {
     if (x86 and !builtin.os.version_range.windows.min.isAtLeast(.win8)) {
         @export(&systemTimePrecise, .{ .name = "RtlGetSystemTimePrecise" });
         @export(&setVirtualMemory, .{ .name = "NtSetInformationVirtualMemory" });
+        @export(&ThreadAlert.wait, .{ .name = "NtWaitForAlertByThreadId" });
+        @export(&ThreadAlert.alert, .{ .name = "NtAlertThreadByThreadId" });
     }
 }
 
@@ -207,6 +209,148 @@ fn setVirtualMemory(
     if (class == .Prefetch and process == Win.current_process) return .SUCCESS;
     return .NOT_SUPPORTED;
 }
+
+const ThreadAlert = struct {
+    const Status = Win.NTSTATUS;
+    const Wait = *const @TypeOf(Win.ntdll.NtWaitForAlertByThreadId);
+    const Alert = *const @TypeOf(Win.ntdll.NtAlertThreadByThreadId);
+    const Api = struct { wait: Wait, alert: Alert };
+    const Entry = struct { id: Win.DWORD, thread: Win.HANDLE, event: Win.HANDLE };
+
+    var once: Win.INIT_ONCE = Win.INIT_ONCE_STATIC_INIT;
+    var api: Api = undefined;
+    var lock: Win.SRWLOCK = Win.SRWLOCK_INIT;
+    var entries: std.ArrayList(Entry) = .empty;
+
+    fn select(
+        _: *Win.INIT_ONCE,
+        _: ?*anyopaque,
+        _: ?*anyopaque,
+    ) callconv(.winapi) Win.BOOL {
+        const nativeWait: ?Wait = @ptrCast(ntdllProc("NtWaitForAlertByThreadId"));
+        const nativeAlert: ?Alert = @ptrCast(ntdllProc("NtAlertThreadByThreadId"));
+        // 两个入口必须共用同一套线程通知状态。
+        api = if (nativeWait != null and nativeAlert != null)
+            .{ .wait = nativeWait.?, .alert = nativeAlert.? }
+        else
+            .{ .wait = waitFallback, .alert = alertFallback };
+        return .TRUE;
+    }
+
+    fn init() void {
+        const ready = InitOnceExecuteOnce(&once, select, null, null);
+        if (!ready.toBool()) std.process.abort();
+    }
+
+    fn wait(addr: ?Win.LPCVOID, timeout: ?*const i64) callconv(.winapi) Status {
+        init();
+        return api.wait(addr, timeout);
+    }
+
+    fn alert(id: Win.DWORD) callconv(.winapi) Status {
+        init();
+        return api.alert(id);
+    }
+
+    fn waitFallback(_: ?Win.LPCVOID, timeout: ?*const i64) callconv(.winapi) Status {
+        var event: Win.HANDLE = undefined;
+        Win.ntdll.RtlAcquireSRWLockExclusive(&lock);
+        const status = eventLocked(Win.GetCurrentThreadId(), &event);
+        Win.ntdll.RtlReleaseSRWLockExclusive(&lock);
+        if (status != .SUCCESS) std.process.abort();
+
+        // 只回收已退出线程的事件，当前线程可以在锁外等待。
+        return switch (Win.ntdll.NtWaitForSingleObject(event, .FALSE, timeout)) {
+            .SUCCESS => .ALERTED,
+            .TIMEOUT => .TIMEOUT,
+            else => std.process.abort(),
+        };
+    }
+
+    fn alertFallback(id: Win.DWORD) callconv(.winapi) Status {
+        if (id == 0) return .INVALID_CID;
+        const status = signal: {
+            Win.ntdll.RtlAcquireSRWLockExclusive(&lock);
+            defer Win.ntdll.RtlReleaseSRWLockExclusive(&lock);
+            var event: Win.HANDLE = undefined;
+            const lookup = eventLocked(id, &event);
+            if (lookup != .SUCCESS) break :signal lookup;
+            break :signal Win.ntdll.NtSetEvent(event, null);
+        };
+        return switch (status) {
+            .SUCCESS, .INVALID_CID, .ACCESS_DENIED, .THREAD_IS_TERMINATING => status,
+            // Zig 忽略唤醒结果，分配失败时无法保证进度。
+            else => std.process.abort(),
+        };
+    }
+
+    fn eventLocked(id: Win.DWORD, event: *Win.HANDLE) Status {
+        for (entries.items) |entry| {
+            if (entry.id != id) continue;
+            if (exited(entry.thread)) break;
+            event.* = entry.event;
+            return .SUCCESS;
+        }
+
+        // 新建条目前回收已退出线程，避免复用 ID 时读到旧通知。
+        var index: usize = 0;
+        while (index < entries.items.len) {
+            const entry = entries.items[index];
+            if (exited(entry.thread)) {
+                Win.CloseHandle(entry.event);
+                Win.CloseHandle(entry.thread);
+                _ = entries.swapRemove(index);
+            } else index += 1;
+        }
+
+        entries.ensureUnusedCapacity(std.heap.page_allocator, 1) catch {
+            return .NO_MEMORY;
+        };
+        const cid: Win.CLIENT_ID = .{
+            .UniqueProcess = Win.teb().ClientId.UniqueProcess,
+            .UniqueThread = @ptrFromInt(id),
+        };
+        var thread: Win.HANDLE = undefined;
+        const openStatus = Win.ntdll.NtOpenThread(
+            &thread,
+            .{ .STANDARD = .{ .SYNCHRONIZE = true } },
+            &.{ .ObjectName = null },
+            &cid,
+        );
+        if (openStatus != .SUCCESS) return openStatus;
+        if (exited(thread)) {
+            Win.CloseHandle(thread);
+            return .THREAD_IS_TERMINATING;
+        }
+
+        const access: Win.ACCESS_MASK = .{
+            .STANDARD = .{ .SYNCHRONIZE = true },
+            .SPECIFIC = .{ .EVENT = .{ .MODIFY_STATE = true } },
+        };
+        const createStatus = Win.ntdll.NtCreateEvent(
+            event,
+            access,
+            null,
+            .Synchronization,
+            .FALSE,
+        );
+        if (createStatus != .SUCCESS) {
+            Win.CloseHandle(thread);
+            return createStatus;
+        }
+        entries.appendAssumeCapacity(.{ .id = id, .thread = thread, .event = event.* });
+        return .SUCCESS;
+    }
+
+    fn exited(thread: Win.HANDLE) bool {
+        const poll: i64 = 0;
+        return switch (Win.ntdll.NtWaitForSingleObject(thread, .FALSE, &poll)) {
+            .SUCCESS => true,
+            .TIMEOUT => false,
+            else => std.process.abort(),
+        };
+    }
+};
 
 // COM 接口的首字段都是虚表指针，前三个方法共用 IUnknown ABI。
 fn releaseObject(object: *anyopaque) void {
@@ -808,3 +952,9 @@ extern "kernel32" fn GetProcAddress(
     [*:0]const u8,
 ) callconv(.winapi) ?Win.FARPROC;
 extern "kernel32" fn FreeLibrary(Win.HMODULE) callconv(.winapi) Win.BOOL;
+extern "kernel32" fn InitOnceExecuteOnce(
+    *Win.INIT_ONCE,
+    Win.INIT_ONCE_FN,
+    ?*anyopaque,
+    ?*anyopaque,
+) callconv(.winapi) Win.BOOL;

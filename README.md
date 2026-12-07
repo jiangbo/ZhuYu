@@ -42,8 +42,6 @@ zig build run
 
 Windows 和 macOS 的依据见 [Sokol 窗口实现]，Android 的依据见 [AAudio 系统要求]。
 
-Windows 7 支持可参考 [VxKex 项目](https://github.com/i486/VxKex)。
-
 Linux 使用 X11 和 PulseAudio。Wayland 桌面需要 XWayland。
 
 ## 交叉编译
@@ -51,16 +49,20 @@ Linux 使用 X11 和 PulseAudio。Wayland 桌面需要 XWayland。
 ZhuYu 按构建目标下载并缓存所需的 SDK。当前依赖为 [ZhuYu SDK v0.3.1]。
 Linux、macOS 和 Windows 的本机构建使用本机开发环境。
 
-以下是清屏示例流水线使用的交叉编译目标。有最低系统版本要求的平台需显式指定版本。
+以下是交叉编译目标。有最低系统版本要求的平台需显式指定版本。
 
 | 构建目标 | `-Dtarget` |
 | --- | --- |
-| Windows x86 GNU | `x86-windows.win8-gnu` |
-| Windows x86_64 GNU | `x86_64-windows.win8-gnu` |
-| Windows ARM64 GNU | `aarch64-windows.win8-gnu` |
-| Windows x86 MSVC | `x86-windows.win8-msvc` |
-| Windows x86_64 MSVC | `x86_64-windows.win8-msvc` |
-| Windows ARM64 MSVC | `aarch64-windows.win8-msvc` |
+| Windows 7 x86 GNU | `x86-windows.win7-gnu` |
+| Windows 7 x86_64 GNU | `x86_64-windows.win7-gnu` |
+| Windows 7 x86 MSVC | `x86-windows.win7-msvc` |
+| Windows 7 x86_64 MSVC | `x86_64-windows.win7-msvc` |
+| Windows 8 x86 GNU | `x86-windows.win8-gnu` |
+| Windows 8 x86_64 GNU | `x86_64-windows.win8-gnu` |
+| Windows 8 ARM64 GNU | `aarch64-windows.win8-gnu` |
+| Windows 8 x86 MSVC | `x86-windows.win8-msvc` |
+| Windows 8 x86_64 MSVC | `x86_64-windows.win8-msvc` |
+| Windows 8 ARM64 MSVC | `aarch64-windows.win8-msvc` |
 | Linux x86 GNU | `x86-linux.2.6.4-gnu.2.16` |
 | Linux x86_64 GNU | `x86_64-linux.2.6.4-gnu.2.16` |
 | Linux x86 musl | `x86-linux.2.6.4-musl` |
