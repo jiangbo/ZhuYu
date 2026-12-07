@@ -19,7 +19,6 @@ pub fn build(b: *std.Build) !void {
     const fontMode = b.option(FontMode, "font", "Font mode") orelse .static;
     // 仅切换 Linux 桌面后端，Android 和 Web 继续使用各自的默认后端。
     const gles = b.option(bool, "gles3", "Use GLES3 on Linux") orelse false;
-    const appendAssets = b.option(bool, "append", "Append asset pack") orelse false;
     // 默认按纹理绑定一个采样器，开启后允许实例分别选择过滤方式。
     const samplers = b.option(bool, "samplers", "Use two samplers") orelse false;
     const imgui = b.option(bool, "imgui", "Enable ImGui") orelse false;
@@ -27,12 +26,6 @@ pub fn build(b: *std.Build) !void {
         b.addWriteFiles().add("action.zon", ".{}");
     const options = b.addOptions();
     options.addOption(FontMode, "font", fontMode);
-    // append 只对桌面目标生效，其他目标继续使用各自的资产加载方式。
-    options.addOption(bool, "append", switch (target.result.os.tag) {
-        .windows, .macos => appendAssets,
-        .linux => appendAssets and !target.result.abi.isAndroid(),
-        else => false,
-    });
     options.addOption(bool, "samplers", samplers);
 
     // 参数读取完成后，统一计算平台和构建方式。
@@ -242,9 +235,8 @@ pub const tiled = @import("tools/tiled.zig");
 // 根据应用模块的目标注册编译和打包步骤。
 pub const package = @import("sdk/package.zig");
 
-// 生成独立资源包或将资源包追加到桌面程序。
+// 生成独立资源包。
 pub const pack = @import("tools/pack.zig");
-pub const append = @import("sdk/append.zig");
 
 // 安卓构建的类型和实现统一放在平台模块中。
 pub const AndroidOptions = androidSdk.AndroidOptions;

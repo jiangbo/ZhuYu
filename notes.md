@@ -212,4 +212,16 @@ python3 "$patch_dir/verify.py"
 - 处理：Mach-O 目标将 `sokol_clib` 的 `lto` 设为 `.none`。
   上述三个目标的 `-Doptimize=fast` 构建均已通过。
 
+## 13. 考虑让音频工具直接调用 FFmpeg 库
+
+- 截至 2026-12-07，候选包要求尚未发布的 Zig 0.18，ZhuYu 使用 Zig 0.17.1。
+  等候选包与 ZhuYu 所用的 Zig 版本兼容后再评估。
+  [allyourcodebase/ffmpeg 的 Zig 版本要求][ffmpeg-zig-version]
+- 可以只在宿主工具 `zhuyu-audio` 中静态链接 FFmpeg，通过 `av` 模块读取
+  音频流参数并执行转码。这样 `zig build audio` 无需安装或打包独立的
+  `ffmpeg` 和 `ffprobe` 可执行文件，游戏产物也无需链接 FFmpeg。
+- 迁移前，在未安装这两个命令的宿主环境验证 MP3 和 WAV 转 Ogg Vorbis、
+  符合条件的 OGG 直接复制，以及 OGG 的重采样和声道转换。
+
+[ffmpeg-zig-version]: https://github.com/allyourcodebase/ffmpeg/blob/main/build.zig.zon
 [zig-cache-clean-report]: https://codeberg.org/ziglang/zig/issues/30193#issuecomment-10077444

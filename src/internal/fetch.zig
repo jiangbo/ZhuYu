@@ -6,7 +6,6 @@
 //! 对应 sokol-zig 提交：3990b6629704f988041ac7e76ed010348eabd098。
 const std = @import("std");
 const builtin = @import("builtin");
-const options = @import("options");
 
 const platform = @import("platform.zig");
 const web = @import("web.zig");
@@ -79,7 +78,6 @@ var io: std.Io = undefined;
 // 仅主线程访问。
 var records: std.AutoHashMapUnmanaged(Id, Record) = .empty;
 var ownedPacks: std.ArrayList([]const u8) = .empty;
-var mapping: ?std.Io.File.MemoryMap = null;
 
 // 仅主线程访问的等待队列。
 var queue: std.ArrayList(Request) = .empty;
@@ -95,15 +93,9 @@ pub fn setup(fileIo: std.Io, gpa_: std.mem.Allocator) void {
     gpa = gpa_;
 }
 
-// 加载文件包或可执行文件末尾的资源包。
+// 加载外置资源包。
 pub fn init(pack_: ?Pack) void {
     std.debug.assert(!started);
-    if (options.append) {
-        std.debug.assert(pack_ == null);
-        return initExecutable() catch |err| {
-            std.debug.panic("asset pack init failed: {}", .{err});
-        };
-    }
     const cfg = pack_ orelse return;
     if (records.contains(id(cfg.path))) @panic("duplicate pack path");
     tryLoad(cfg.path, 0, packLoaded, .{
@@ -118,20 +110,6 @@ fn packLoaded(_: u64, path: [:0]const u8, result: anyerror!Content) void {
     const bytes = content.bytes;
     addOwnedPack(bytes, pack.?) catch |err| loadFailed(path, err);
     packBytes = bytes;
-}
-
-fn initExecutable() !void {
-    const exe = try std.process.openExecutable(io, .{});
-    errdefer exe.close(io);
-    const stat = try exe.stat(io);
-    var mapped = try exe.createMemoryMap(io, .{
-        .len = @intCast(stat.size),
-        .protection = .{ .read = true },
-        .populate = false,
-    });
-    errdefer mapped.destroy(io);
-    try addPack(mapped.memory);
-    mapping = mapped;
 }
 
 pub fn addZpk(bytes: []const u8) !void {
@@ -287,11 +265,6 @@ pub fn update() void {
             const request = popReadyRequest() orelse continue;
             slot.request = request;
             slot.needsFree = false;
-            if (options.append and request.data == null) {
-                slot.result = error.FileNotFound;
-                slot.state.store(.done, .release);
-                continue;
-            }
             slot.state.store(.load, .release);
             needWake = true;
             if (!platform.isWeb) continue;
@@ -335,11 +308,6 @@ pub fn deinit() void {
     for (ownedPacks.items) |bytes| gpa.free(bytes);
     ownedPacks.deinit(gpa);
     gpa.free(zlibBuffer);
-    if (mapping) |*mapped| {
-        const exe = mapped.file;
-        mapped.destroy(io);
-        exe.close(io);
-    }
 }
 
 // 与主线程通过槽位状态交接所有权，保持一个后台读取线程。
