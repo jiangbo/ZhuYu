@@ -1,5 +1,6 @@
 //! Windows 平台接口，字体实现放在内部模块中。
 const std = @import("std");
+const builtin = @import("builtin");
 
 const core = @import("core.zig");
 const platform = @import("platform.zig");
@@ -154,6 +155,57 @@ pub fn localTime(seconds: i64) DateTime {
         .second = result.second,
         .utcOffset = @intCast(@divTrunc(localTicks - ticks, 10000000)),
     };
+}
+
+comptime {
+    const x86 = builtin.cpu.arch == .x86 or builtin.cpu.arch == .x86_64;
+    if (x86 and !builtin.os.version_range.windows.min.isAtLeast(.win8)) {
+        @export(&systemTimePrecise, .{ .name = "RtlGetSystemTimePrecise" });
+        @export(&setVirtualMemory, .{ .name = "NtSetInformationVirtualMemory" });
+    }
+}
+
+fn ntdllProc(name: [*:0]const u8) ?Win.FARPROC {
+    const dllName = std.unicode.utf8ToUtf16LeStringLiteral("ntdll.dll");
+    const dll = GetModuleHandleW(dllName).?;
+    return GetProcAddress(dll, name);
+}
+
+const SystemTimeFn = *const @TypeOf(Win.ntdll.RtlGetSystemTimePrecise);
+var systemTimeSource: std.atomic.Value(?SystemTimeFn) = .init(null);
+
+fn systemTimePrecise() callconv(.winapi) Win.LARGE_INTEGER {
+    if (systemTimeSource.load(.monotonic)) |get| return get();
+    const native: ?SystemTimeFn = @ptrCast(ntdllProc("RtlGetSystemTimePrecise"));
+    const get = native orelse &systemTimeFallback;
+    // 并发首次查找会选中同一个入口。
+    systemTimeSource.store(get, .monotonic);
+    return get();
+}
+
+fn systemTimeFallback() callconv(.winapi) Win.LARGE_INTEGER {
+    var time: FileTime = undefined;
+    GetSystemTimeAsFileTime(&time);
+    const ticks = (@as(u64, time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    return @bitCast(ticks);
+}
+
+fn setVirtualMemory(
+    process: Win.HANDLE,
+    class: Win.VIRTUAL_MEMORY.INFORMATION_CLASS,
+    count: Win.SIZE_T,
+    ranges: [*]const Win.MEMORY_RANGE_ENTRY,
+    info: *anyopaque,
+    len: Win.DWORD,
+) callconv(.winapi) Win.NTSTATUS {
+    if (ntdllProc("NtSetInformationVirtualMemory")) |proc| {
+        const native: *const @TypeOf(Win.ntdll.NtSetInformationVirtualMemory) =
+            @ptrCast(proc);
+        return native(process, class, count, ranges, info, len);
+    }
+    // 旧系统按需读取映射页，可以跳过当前进程的预读。
+    if (class == .Prefetch and process == Win.current_process) return .SUCCESS;
+    return .NOT_SUPPORTED;
 }
 
 // COM 接口的首字段都是虚表指针，前三个方法共用 IUnknown ABI。
@@ -749,6 +801,7 @@ extern "kernel32" fn LoadLibraryExW(
     Win.DWORD,
 ) callconv(.winapi) ?Win.HMODULE;
 extern "kernel32" fn GetSystemDirectoryW([*]u16, Win.UINT) callconv(.winapi) Win.UINT;
+extern "kernel32" fn GetSystemTimeAsFileTime(*FileTime) callconv(.winapi) void;
 extern "kernel32" fn GetModuleHandleW(Win.LPCWSTR) callconv(.winapi) ?Win.HMODULE;
 extern "kernel32" fn GetProcAddress(
     Win.HMODULE,
