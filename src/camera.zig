@@ -16,8 +16,8 @@ pub const ScaleMode = enum {
 /// 初始化默认视口与主相机。
 pub fn init(size_: Vector2) void {
     std.debug.assert(size_.x > 0 and size_.y > 0);
-    size, bound, main = .{ size_, size_, .window };
-    pixel.scaleMode, pixel.alignment = .{ .stretch, .center };
+    logicSize, bound, main = .{ size_, size_, .window };
+    pixel.scaleMode, pixel.alignment = .{ .fit, .center };
     pixel.rect = .init(.zero, size_);
     pixel.ratio = .one;
 }
@@ -59,37 +59,37 @@ pub const Camera = struct {
 
 pub var main: Camera = .window;
 pub var bound: Vector2 = undefined; // 主相机跟随时使用的世界尺寸。
-var size: Vector2 = undefined;
+var logicSize: Vector2 = undefined;
 
 /// 返回默认游戏画面的逻辑尺寸。
-pub fn logicSize() Vector2 {
-    return size;
+pub fn size() Vector2 {
+    return logicSize;
 }
 
 /// 返回默认游戏画面的逻辑矩形。
 pub fn windowRect() math.Rect {
-    return .init(.zero, size);
+    return .init(.zero, logicSize);
 }
 
 /// 按对齐比例返回指定尺寸在默认逻辑画面中的左上角坐标。
 pub fn place(rectSize: Vector2, alignment: Vector2) Vector2 {
-    return size.sub(rectSize).mul(alignment);
+    return logicSize.sub(rectSize).mul(alignment);
 }
 
 /// 返回主相机在世界坐标中的可见矩形。
 pub fn worldRect() math.Rect {
-    return main.worldRect(size);
+    return main.worldRect(logicSize);
 }
 
 pub fn clampBound() void {
-    const space = bound.sub(size.div(main.scale));
+    const space = bound.sub(logicSize.div(main.scale));
     const min = space.min(.zero).scale(0.5);
     const max = space.max(.zero).add(min);
     main.position = main.position.clamp(min, max);
 }
 
 pub fn directFollow(pos: Vector2) void {
-    main.position = pos.sub(size.div(main.scale).scale(0.5));
+    main.position = pos.sub(logicSize.div(main.scale).scale(0.5));
     clampBound();
 }
 
@@ -108,7 +108,7 @@ pub fn deadFollow(pos: Vector2, deadSize: Vector2) void {
 
 // speed * delta 为本次跟随比例，delta 使用秒；保留最小移动和临近吸附。
 pub fn smoothFollow(pos: Vector2, speed: f32, delta: f32) void {
-    const target = pos.sub(size.div(main.scale).scale(0.5));
+    const target = pos.sub(logicSize.div(main.scale).scale(0.5));
     const distance = target.sub(main.position);
     const smooth = std.math.clamp(speed * delta, 0, 1);
 
@@ -137,19 +137,19 @@ pub const pixel = struct {
     pub fn resize(target: Vector2, mode: ?ScaleMode, align_: ?Vector2) void {
         if (mode) |value| scaleMode = value;
         if (align_) |value| alignment = value;
-        const stretch = target.div(size);
+        const stretch = target.div(logicSize);
         const fit = @min(stretch.x, stretch.y);
         const extent = switch (scaleMode) {
-            .none => size,
+            .none => logicSize,
             .stretch => target,
-            .fit => size.scale(fit),
-            .fill => size.scale(stretch.maxAxis()),
-            .integer => size.scale(if (fit < 1) fit else @trunc(fit)),
+            .fit => logicSize.scale(fit),
+            .fill => logicSize.scale(stretch.maxAxis()),
+            .integer => logicSize.scale(if (fit < 1) fit else @trunc(fit)),
         };
         const pixels = extent.round().max(.one);
         const origin = target.sub(pixels).mul(alignment).round();
         rect = .init(origin, pixels);
-        ratio = pixels.div(size);
+        ratio = pixels.div(logicSize);
     }
 
     /// 返回默认游戏画面在窗口中的像素矩形。

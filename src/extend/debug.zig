@@ -305,7 +305,7 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
         "间隔", "{d:.2} ms", .{frameTime},
         "用时", "{s}", .{timeLabel catch unreachable});
     const pixelSize = window.size();
-    const logicSize = camera.logicSize();
+    const logicSize = camera.size();
     drawStat(.window, "窗口",
         "像素", "{d:.0}x{d:.0}", .{ pixelSize.x, pixelSize.y },
         "逻辑", "{d:.0}x{d:.0}", .{ logicSize.x, logicSize.y });

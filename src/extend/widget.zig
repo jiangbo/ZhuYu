@@ -259,7 +259,7 @@ pub const Popup = struct {
 };
 
 pub fn popupPosition(popup: Popup) Vector2 {
-    const bounds = popup.bounds orelse camera.logicSize();
+    const bounds = popup.bounds orelse camera.size();
     const max = popup.maxSize orelse popup.size;
     var pos = popup.anchor.add(popup.offset);
 

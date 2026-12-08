@@ -528,7 +528,7 @@ pub const RenderPass = struct {
     pub fn querySize(self: RenderPass) Vector2 {
         if (self.viewport) |view| return view.size;
         if (self.target) |target| return target.image.size;
-        return camera.logicSize();
+        return camera.size();
     }
 };
 
