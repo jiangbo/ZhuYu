@@ -111,7 +111,7 @@ pub const Button = struct {
         if (visual.color) |color| switch (shape) {
             .rect => |rect| batch.drawRect(rect, .{ .color = color }),
             .circle => |circle| batch.drawCircle(circle, color),
-            .capsule => |capsule| batch.drawCapsule(capsule, color),
+            .roundRect => |round| batch.drawRoundRect(round, color),
         };
 
         var image = assets.getImageById(visual.image orelse return).?;

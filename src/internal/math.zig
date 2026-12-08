@@ -356,7 +356,7 @@ pub const Rect = extern struct {
         const T = @TypeOf(other);
         if (T == Rect) return self.intersectRect(other);
         if (T == Circle) return self.intersectCircle(other);
-        if (T == AxisCapsule) return other.intersect(self);
+        if (T == RoundRect) return other.intersect(self);
         if (T == Shape) return switch (other) {
             inline else => |shape| self.intersect(shape),
         };
@@ -378,7 +378,8 @@ pub const Rect = extern struct {
     pub fn separate(self: Rect, other: anytype) ?Vector2 {
         const T = @TypeOf(other);
         if (T == Rect) return self.separateRect(other);
-        if (T == Circle or T == AxisCapsule) {
+        if (T == RoundRect and other.radius == 0) return self.separateRect(other.rect);
+        if (T == Circle or T == RoundRect) {
             return if (other.separate(self)) |push| push.neg() else null;
         }
         if (T == Shape) return switch (other) {
@@ -419,10 +420,11 @@ pub const Rect = extern struct {
             hit.rectPair = true;
             return hit;
         }
-        if (T == Circle or T == AxisCapsule) {
+        if (T == Circle or T == RoundRect) {
             // 交换移动方和目标后，位移和返回的法线都反向。
-            const hit = other.sweep(self, delta.neg()) orelse return null;
-            return .{ .fraction = hit.fraction, .normal = hit.normal.neg() };
+            var hit = other.sweep(self, delta.neg()) orelse return null;
+            hit.normal = hit.normal.neg();
+            return hit;
         }
         if (T == Shape) return switch (other) {
             inline else => |shape| self.sweep(shape, delta),
@@ -464,7 +466,7 @@ pub const Circle = struct {
             const d2 = self.center.sub(other.center).length2();
             return d2 <= radius * radius;
         };
-        if (T == AxisCapsule) return other.intersect(self);
+        if (T == RoundRect) return other.intersect(self);
         if (T == Shape) return switch (other) {
             inline else => |shape| self.intersect(shape),
         };
@@ -476,7 +478,7 @@ pub const Circle = struct {
         const T = @TypeOf(other);
         if (T == Rect) return self.separateRect(other);
         if (T == Circle) return self.separateCircle(other);
-        if (T == AxisCapsule) {
+        if (T == RoundRect) {
             return if (other.separate(self)) |push| push.neg() else null;
         }
         if (T == Shape) return switch (other) {
@@ -535,9 +537,10 @@ pub const Circle = struct {
             const target = Circle.init(other.center, self.radius + other.radius);
             return castCircle(self.center, delta, target, false);
         }
-        if (T == AxisCapsule) {
-            const hit = other.sweep(self, delta.neg()) orelse return null;
-            return .{ .fraction = hit.fraction, .normal = hit.normal.neg() };
+        if (T == RoundRect) {
+            var hit = other.sweep(self, delta.neg()) orelse return null;
+            hit.normal = hit.normal.neg();
+            return hit;
         }
         if (T == Shape) return switch (other) {
             inline else => |shape| self.sweep(shape, delta),
@@ -546,81 +549,94 @@ pub const Circle = struct {
     }
 };
 
-pub const AxisCapsule = struct {
-    /// 胶囊的外接矩形。短边为直径，长边决定轴向。
-    rect: Rect = .{},
+pub const RoundRect = struct {
+    rect: Rect = .{}, // 外接矩形，尺寸有限且非负。
+    radius: f32 = 0, // 有限且位于 [0, 短边的一半]。
 
-    pub fn init(rect: Rect) AxisCapsule {
-        return .{ .rect = rect };
+    pub fn init(rect: Rect, radius: f32) RoundRect {
+        const limit = @min(rect.size.x, rect.size.y) * 0.5;
+        std.debug.assert(radius >= 0 and radius <= limit);
+        return .{ .rect = rect, .radius = radius };
     }
 
-    pub fn move(self: *AxisCapsule, delta: Vector2) void {
+    /// 以短边一半为圆角半径，构造轴对齐胶囊。
+    pub fn capsule(rect: Rect) RoundRect {
+        return .init(rect, @min(rect.size.x, rect.size.y) * 0.5);
+    }
+
+    pub fn move(self: *RoundRect, delta: Vector2) void {
         self.* = self.offset(delta);
     }
 
-    pub fn offset(self: AxisCapsule, delta: Vector2) AxisCapsule {
-        return .init(self.rect.offset(delta));
+    pub fn offset(self: RoundRect, delta: Vector2) RoundRect {
+        return .{ .rect = self.rect.offset(delta), .radius = self.radius };
     }
 
-    pub fn toRect(self: AxisCapsule) Rect {
+    pub fn toRect(self: RoundRect) Rect {
         return self.rect;
     }
 
-    pub fn contains(self: AxisCapsule, point: Vector2) bool {
-        const axis, const radius = self.spine();
-        return Circle.init(point, radius).intersect(axis);
+    pub fn contains(self: RoundRect, point: Vector2) bool {
+        const inner, const radius = self.core();
+        if (radius == 0) return self.rect.contains(point);
+        return Circle.init(point, radius).intersect(inner);
     }
 
-    pub fn intersect(self: AxisCapsule, other: anytype) bool {
+    pub fn intersect(self: RoundRect, other: anytype) bool {
+        if (self.radius == 0) return self.rect.intersect(other);
         const circle, const target = self.circleAndRect(other);
         return circle.intersect(target);
     }
 
-    pub fn separate(self: AxisCapsule, other: anytype) ?Vector2 {
+    pub fn separate(self: RoundRect, other: anytype) ?Vector2 {
+        if (self.radius == 0) return self.rect.separate(other);
         const circle, const target = self.circleAndRect(other);
         return circle.separate(target);
     }
 
-    pub fn rayCast(self: AxisCapsule, start: Vector2, delta: Vector2) ?f32 {
-        const axis, const radius = self.spine();
-        const hit = castRoundRect(.init(start, radius), delta, axis, true) orelse
+    pub fn rayCast(self: RoundRect, start: Vector2, delta: Vector2) ?f32 {
+        const inner, const radius = self.core();
+        const hit = castRoundRect(.init(start, radius), delta, inner, true) orelse
             return null;
         return hit.fraction;
     }
 
-    pub fn sweep(self: AxisCapsule, other: anytype, delta: Vector2) ?Shape.Hit {
+    pub fn sweep(self: RoundRect, other: anytype, delta: Vector2) ?Shape.Hit {
+        if (self.radius == 0) return self.rect.sweep(other, delta);
         const circle, const target = self.circleAndRect(other);
         return circle.sweep(target, delta);
     }
 
-    // 用零宽或零高的矩形表示胶囊轴线。宽高相等时轴线退化成一点。
-    fn spine(self: AxisCapsule) struct { Rect, f32 } {
-        const radius = @min(self.rect.size.x, self.rect.size.y) * 0.5;
-        return .{ self.rect.pad(.all(radius)), radius };
+    // 内核矩形按圆角半径向外扩张后即还原为圆角矩形。
+    fn core(self: RoundRect) struct { Rect, f32 } {
+        const rect, const radius = .{ self.rect, self.radius };
+        const limit = @min(rect.size.x, rect.size.y) * 0.5;
+        std.debug.assert(radius >= 0 and radius <= limit);
+        return .{ rect.pad(.all(radius)), radius };
     }
 
-    // 将移动方的轴线长度扩到目标上，半径加到移动的圆上。
-    fn circleAndRect(self: AxisCapsule, other: anytype) struct { Circle, Rect } {
-        const axis, const radius = self.spine();
+    // 将移动方的内核尺寸扩到目标上，圆角半径加到移动的圆上。
+    fn circleAndRect(self: RoundRect, other: anytype) struct { Circle, Rect } {
+        const inner, const radius = self.core();
         const target, const padding = switch (@TypeOf(other)) {
             Rect => .{ other, @as(f32, 0) },
             Circle => .{ Rect.init(other.center, .zero), other.radius },
-            AxisCapsule => other.spine(),
+            RoundRect => other.core(),
             Shape => return switch (other) {
                 inline else => |shape| self.circleAndRect(shape),
             },
-            else => @compileError("unsupported AxisCapsule collision type"),
+            else => @compileError("unsupported RoundRect collision type"),
         };
-        const min = target.min.sub(axis.size.scale(0.5));
+        const min = target.min.sub(inner.size.scale(0.5));
         const circle = Circle.init(self.rect.center(), radius + padding);
-        return .{ circle, .init(min, target.size.add(axis.size)) };
+        return .{ circle, .init(min, target.size.add(inner.size)) };
     }
 };
 
 pub const Shape = union(enum) {
     rect: Rect,
     circle: Circle,
-    capsule: AxisCapsule,
+    roundRect: RoundRect,
 
     pub const Hit = struct {
         /// 首次接触占请求位移的比例，范围为 [0, 1]。
@@ -636,7 +652,7 @@ pub const Shape = union(enum) {
         return switch (self) {
             .rect => |rect| rect.center(),
             .circle => |circle| circle.center,
-            .capsule => |capsule| capsule.rect.center(),
+            .roundRect => |round| round.rect.center(),
         };
     }
 
@@ -655,6 +671,15 @@ pub const Shape = union(enum) {
         return switch (self) {
             .rect => |rect| rect,
             inline else => |shape| shape.toRect(),
+        };
+    }
+
+    /// 形状本身是轴对齐矩形时返回该矩形。
+    pub fn asRect(self: Shape) ?Rect {
+        return switch (self) {
+            .rect => |rect| rect,
+            .roundRect => |round| if (round.radius == 0) round.rect else null,
+            .circle => null,
         };
     }
 

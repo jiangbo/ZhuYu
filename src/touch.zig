@@ -848,11 +848,18 @@ pub const Gamepad = struct {
                 batch.drawRect(rect, .{ .color = border });
                 batch.drawRect(rect.pad(.all(1.5)), .{ .color = fill });
             },
-            .capsule => |capsule| {
-                const rect = capsule.rect;
-                if (down) batch.drawCapsule(.init(rect.pad(.all(-ring))), fill);
-                batch.drawCapsule(capsule, border);
-                batch.drawCapsule(.init(rect.pad(.all(1.5))), fill);
+            .roundRect => |round| {
+                const rect = round.rect;
+                const radius = round.radius;
+                if (down) {
+                    const outer = rect.pad(.all(-ring));
+                    batch.drawRoundRect(.init(outer, radius + ring), fill);
+                }
+                batch.drawRoundRect(round, border);
+                const inner = rect.pad(.all(1.5));
+                if (inner.size.x > 0 and inner.size.y > 0) {
+                    batch.drawRoundRect(.init(inner, @max(0, radius - 1.5)), fill);
+                }
             },
         }
     }

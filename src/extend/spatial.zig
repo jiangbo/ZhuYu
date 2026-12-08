@@ -312,7 +312,7 @@ fn sweepBoundsInRect(bounds: Rect, body: Shape, move: Vector2) ?Contact {
     const box = body.toRect();
     const boxMax = box.max();
     const max = bounds.max();
-    const isRect = std.meta.activeTag(body) == .rect;
+    const isRect = body.asRect() != null;
     var best: ?Contact = null;
     inline for (.{ "x", "y" }) |axis| {
         const delta = @field(move, axis);
@@ -513,10 +513,11 @@ pub const SolidMask = struct {
 
     /// 检查形状是否与任意实心瓦片重叠，相切不算。
     pub fn overlaps(self: SolidMask, body: Shape) bool {
+        const isRect = body.asRect() != null;
         var iter = self.grid.indicesInRect(body.toRect());
         while (iter.next()) |index| {
             if (!self.bits.isSet(index)) continue;
-            if (body == .rect) return true;
+            if (isRect) return true;
             if (overlapsRect(body, self.grid.indexToRect(index))) return true;
         }
         return false;
@@ -836,10 +837,7 @@ fn startOffsets(offsets: []u32) u32 {
 
 fn overlapsRect(body: Shape, rect: Rect) bool {
     if (rect.size.x <= 0 or rect.size.y <= 0) return false;
-    return switch (body) {
-        .rect => |r| r.intersect(rect),
-        inline else => |shape| shape.separate(rect) != null,
-    };
+    return body.separate(rect) != null;
 }
 
 fn fillRectIds(grid: Grid, rect: Rect, id: u32, offsets: []u32, ids: []u32) void {
