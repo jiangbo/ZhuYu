@@ -409,8 +409,8 @@ pub fn anyMoved() bool {
     return moved;
 }
 
-pub fn beginInput(resized: bool) void {
-    moved = moved or resized;
+pub fn beginInput(viewChanged: bool) void {
+    moved = moved or viewChanged;
     if (moved) {
         for (&slots) |*slot| {
             if (slot.*) |*point| point.pos = camera.pixel.toLogic(point.raw);

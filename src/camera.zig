@@ -133,8 +133,9 @@ pub const pixel = struct {
     var scaleMode: ScaleMode = undefined;
     var alignment: Vector2 = undefined;
 
-    /// 根据窗口的渲染像素尺寸重算默认视口。
-    pub fn resize(targetSize: Vector2) void {
+    /// 根据窗口像素尺寸重算默认视口，传 null 时沿用当前对齐方式。
+    pub fn resize(targetSize: Vector2, newAlignment: ?Vector2) void {
+        if (newAlignment) |value| alignment = value;
         const stretch = targetSize.div(size);
         const fit = @min(stretch.x, stretch.y);
         const extent = switch (scaleMode) {

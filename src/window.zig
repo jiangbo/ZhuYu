@@ -42,11 +42,17 @@ pub const Callbacks = struct {
 };
 
 var pixelSize: Vector = .zero;
+var pendingAlignment: ?Vector = null;
 var focused: bool = true;
 
 /// 返回整个窗口的渲染像素尺寸，包含留边。
 pub fn size() Vector {
     return pixelSize;
+}
+
+/// 在下一帧开始时应用默认画面的对齐方式。
+pub fn setViewAlignment(alignment: Vector) void {
+    pendingAlignment = alignment;
 }
 
 // 请求的窗口尺寸在高 DPI 下不等于实际渲染像素。
@@ -123,7 +129,7 @@ fn Handler(comptime option: Option) type {
 
 fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
     pixelSize = .xy(sk.app.widthf(), sk.app.heightf());
-    camera.pixel.resize(pixelSize);
+    camera.pixel.resize(pixelSize, null);
     sk.gfx.setup(.{
         .environment = sk.glue.environment(),
         .logger = .{ .func = sk.log.func },
@@ -133,14 +139,18 @@ fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
 }
 
 fn beginFrame() f32 {
-    if (resized) {
-        pixelSize = .xy(sk.app.widthf(), sk.app.heightf());
-        camera.pixel.resize(pixelSize);
-        mouse.moved = true;
+    if (resized) pixelSize = .xy(sk.app.widthf(), sk.app.heightf());
+    var viewChanged = resized;
+    if (resized or pendingAlignment != null) {
+        const previous = camera.pixel.viewRect();
+        camera.pixel.resize(pixelSize, pendingAlignment);
+        pendingAlignment = null;
+        const current = camera.pixel.viewRect();
+        viewChanged = resized or !std.meta.eql(previous, current);
     }
     frameCount +%= 1;
     assets.update();
-    updateInput();
+    updateInput(viewChanged);
     return @floatCast(sk.app.frameDuration());
 }
 
@@ -308,9 +318,10 @@ pub fn inputChanged() bool {
     return press.changed() or anyMoved();
 }
 
-fn updateInput() void {
+fn updateInput(viewChanged: bool) void {
+    mouse.moved = mouse.moved or viewChanged;
     if (anyMoved()) mouse.pos = camera.pixel.toLogic(mouse.raw);
-    touch.beginInput(resized);
+    touch.beginInput(viewChanged);
 }
 
 // 帧末清除本帧变化，并更新下一帧的虚拟按键。
@@ -352,7 +363,7 @@ pub const testing = if (builtin.is_test) struct {
 
     pub fn beginInput() void {
         frameCount +%= 1;
-        updateInput();
+        updateInput(resized);
     }
 
     pub const endInput = finishInput;
