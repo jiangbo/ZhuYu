@@ -8,6 +8,7 @@ const math = @import("internal/math.zig");
 const assets = @import("assets.zig");
 const audio = @import("audio.zig");
 const camera = @import("camera.zig");
+const Camera = camera.Camera;
 const touch = @import("touch.zig");
 
 const Vector = math.Vector;
@@ -20,19 +21,12 @@ pub const InputDevice = enum { keyboard, mouse, touch, gamepad };
 /// 最近收到输入的设备。实体手柄在窗口事件之后采样。
 pub var lastDevice: InputDevice = .keyboard;
 
-/// 缩放模式枚举
-pub const ScaleEnum = enum {
-    none, // 无缩放，使用原始尺寸
-    stretch, // 拉伸缩放，忽略宽高比填满屏幕
-    fit, // 适配缩放，保持宽高比可能有黑边
-    fill, // 填充缩放，保持宽高比可能超出屏幕
-    integer, // 整数缩放，整数倍数（无滤镜失真）
-};
+pub const ScaleMode = camera.ScaleMode;
 
 pub const Option = struct {
     pack: ?assets.Pack = null,
     logicSize: ?Vector = null, // 默认游戏逻辑尺寸，省略时使用请求的窗口尺寸。
-    scaleEnum: ScaleEnum = .stretch, // 缩放模式
+    scaleMode: ScaleMode = .stretch, // 缩放模式
     disableIME: bool = true, // 禁用输入法
     enableClipboard: bool = false, // 启用系统剪贴板
     alignment: Vector = .center, // 对齐方式
@@ -47,21 +41,19 @@ pub const Callbacks = struct {
     deinit: ?fn () void = null,
 };
 
-pub var size: Vector = .zero; // 实际窗口渲染像素尺寸，包含黑边，随窗口变化。
-// 默认游戏画面在窗口中的像素区域，由缩放模式计算，不随绘制切换而改变。
-pub var viewRect: math.Rect = .zero;
-pub var scale: Vector = .one; // 默认游戏画面从逻辑坐标到窗口像素的比例。
-var scaleEnum: ScaleEnum = undefined;
-var alignment: Vector = undefined;
+var pixelSize: Vector = .zero;
 var focused: bool = true;
+
+/// 返回整个窗口的渲染像素尺寸，包含留边。
+pub fn size() Vector {
+    return pixelSize;
+}
 
 // 请求的窗口尺寸在高 DPI 下不等于实际渲染像素。
 pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
     sk.time.setup();
-    scaleEnum = option.scaleEnum;
-    alignment = option.alignment;
-    camera.init(option.logicSize orelse size_);
-    viewRect = .init(.zero, camera.size);
+    const logicalSize = option.logicSize orelse size_;
+    camera.init(logicalSize, option.scaleMode, option.alignment);
 
     const cb = Handler(option);
     const desc: sk.app.Desc = .{
@@ -97,6 +89,7 @@ fn Handler(comptime option: Option) type {
         fn event(raw: ?*const Event) callconv(.c) void {
             const ev = raw orelse return;
             switch (ev.type) {
+                .RESIZED => resized = true,
                 .FOCUSED => focused = true,
                 .UNFOCUSED => {
                     focused = false;
@@ -129,7 +122,8 @@ fn Handler(comptime option: Option) type {
 }
 
 fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
-    computeViewRect();
+    pixelSize = .xy(sk.app.widthf(), sk.app.heightf());
+    camera.pixel.resize(pixelSize);
     sk.gfx.setup(.{
         .environment = sk.glue.environment(),
         .logger = .{ .func = sk.log.func },
@@ -139,9 +133,13 @@ fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
 }
 
 fn beginFrame() f32 {
+    if (resized) {
+        pixelSize = .xy(sk.app.widthf(), sk.app.heightf());
+        camera.pixel.resize(pixelSize);
+        mouse.moved = true;
+    }
     frameCount +%= 1;
     assets.update();
-    if (resized) computeViewRect();
     updateInput();
     return @floatCast(sk.app.frameDuration());
 }
@@ -161,13 +159,10 @@ fn windowDeinit() void {
 // 本帧窗口尺寸是否变化，供游戏读取，帧末清除。
 pub var resized: bool = false;
 
-// 默认窗口和输入处理；应用覆盖 event 后可按需转发。
+// 默认输入处理；应用覆盖 event 后可按需转发。
 pub fn handleEvent(ev: *const Event) void {
     touch.handleWindowEvent(ev);
     switch (ev.type) {
-        .RESIZED => {
-            resized, mouse.moved = .{ true, true };
-        },
         .KEY_DOWN, .KEY_UP => {
             lastDevice = .keyboard;
             // 键盘编号保持 Sokol 原值。
@@ -196,43 +191,21 @@ pub fn handleEvent(ev: *const Event) void {
     }
 }
 
-// 按实际窗口像素和默认逻辑尺寸计算画面区域及输入、字体共用的缩放比例。
-fn computeViewRect() void {
-    size = .xy(sk.app.widthf(), sk.app.heightf());
-    const logicSize = camera.size;
-    const ratio = size.div(logicSize);
-    viewRect = switch (scaleEnum) {
-        .none => .init(size.sub(logicSize).mul(alignment), logicSize),
-        .stretch => .init(.zero, size),
-        .fit => blk: {
-            const minSize = logicSize.scale(@min(ratio.x, ratio.y));
-            const position = size.sub(minSize).mul(alignment);
-            break :blk .init(position, minSize);
-        },
-        .fill => blk: {
-            const maxSize = logicSize.scale(@max(ratio.x, ratio.y));
-            const position = size.sub(maxSize).mul(alignment);
-            break :blk .init(position, maxSize);
-        },
-        .integer => blk: {
-            const min = @min(ratio.x, ratio.y);
-            const usedScale = if (min < 1) min else @trunc(min);
-            const intSize = logicSize.scale(usedScale);
-            const position = size.sub(intSize).mul(alignment);
-            break :blk .init(position, intSize);
-        },
-    };
-    // 先对齐尺寸，再按最终尺寸计算整数像素位置。
-    viewRect.size = viewRect.size.round().max(.one);
-    viewRect.min = size.sub(viewRect.size).mul(alignment).round();
-    scale = viewRect.size.div(logicSize);
-}
-
 pub var frameCount: u64 = 0; // 当前帧号，从 1 开始。
 pub var frameCost: u64 = 0; // 上一帧回调耗时，单位为计时器 tick。
 
 // 返回界面单位到渲染像素的倍率。
 pub const dpi = sk.app.dpiScale;
+
+/// 返回以界面单位表示的窗口尺寸，即渲染像素尺寸除以 DPI 倍率。
+pub fn dpiSize() Vector {
+    return size().div(.all(dpi()));
+}
+
+/// 将窗口界面坐标映射到渲染像素的相机。
+pub fn dpiCamera() Camera {
+    return .{ .scale = .all(dpi()) };
+}
 
 pub const showCursor = sk.app.showMouse;
 pub const toggleFullScreen = sk.app.toggleFullscreen;
@@ -336,7 +309,7 @@ pub fn inputChanged() bool {
 }
 
 fn updateInput() void {
-    if (anyMoved()) mouse.pos = mouse.raw.sub(viewRect.min).div(scale);
+    if (anyMoved()) mouse.pos = camera.pixel.toLogic(mouse.raw);
     touch.beginInput(resized);
 }
 

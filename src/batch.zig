@@ -6,8 +6,8 @@ const options = @import("options");
 const math = @import("internal/math.zig");
 const graphics = @import("graphics.zig");
 const assets = @import("assets.zig");
-const camera = @import("camera.zig");
 
+const Camera = @import("camera.zig").Camera;
 const Image = graphics.Image;
 const ImageId = graphics.ImageId;
 const Color = graphics.Color;
@@ -49,13 +49,13 @@ const DrawCommand = struct {
     end: ?u32 = null, // 结束顶点索引，null 表示未结束。
     view: graphics.View = .{}, // 纹理视图
     pipeline: graphics.Pipeline, // 本批次使用的流水线。
-    camera: camera.Camera, // 本批次的实际渲染相机快照。
+    camera: Camera, // 本批次的实际渲染相机快照。
     filter: graphics.Filter, // 单采样器模式下使用的采样方式。
     size: Vector2, // 本批次绘制的逻辑尺寸。
 };
 
 pub const ViewState = struct {
-    camera: camera.Camera,
+    camera: Camera,
     size: Vector2, // 当前视口的逻辑尺寸。
     viewRect: math.Rect, // 当前绘制目标中的像素区域。
     scissor: ?math.Rect = null, // 视口逻辑坐标，null 表示整个视口。
@@ -76,7 +76,7 @@ var commandPeak: usize = 0;
 pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
 var viewState: ViewState = undefined;
-var sourceCamera: ?camera.Camera = null;
+var sourceCamera: ?Camera = null;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
@@ -118,7 +118,7 @@ pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
     assets.beginDraw();
     commands.clearRetainingCapacity();
     flushed = false;
-    viewState.camera = camera.main;
+    viewState.camera = @import("camera.zig").main;
     beginTarget(clearColor, pass);
 }
 
@@ -144,12 +144,12 @@ pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
 }
 
 // 切换后续批次的基准相机，同值时继续合批。调用前需清除临时源相机。
-pub fn useCamera(view: camera.Camera) camera.Camera {
+pub fn useCamera(camera: Camera) Camera {
     std.debug.assert(!flushed and sourceCamera == null);
     const previous = viewState.camera;
-    if (std.meta.eql(previous, view)) return previous;
+    if (std.meta.eql(previous, camera)) return previous;
     endDrawCommand();
-    viewState.camera = view;
+    viewState.camera = camera;
     return previous;
 }
 
@@ -160,30 +160,30 @@ pub fn queryViewState() ViewState {
 
 /// 切换基准相机、视口和裁剪，并返回旧状态。
 /// 调用前需清除临时源相机。
-pub fn useViewState(view: ViewState) ViewState {
+pub fn useViewState(state: ViewState) ViewState {
     std.debug.assert(sourceCamera == null);
-    const previous = useViewport(view.viewRect, view.size);
-    viewState.camera = view.camera;
-    if (view.scissor != null) _ = useScissor(view.scissor);
+    const previous = useViewport(state.viewRect, state.size);
+    viewState.camera = state.camera;
+    if (state.scissor != null) _ = useScissor(state.scissor);
     return previous;
 }
 
 // 替换绘制的源相机，不切批。null 使用批次坐标。
 // 返回旧相机，供调用方恢复。
-pub fn swapCamera(view: ?camera.Camera) ?camera.Camera {
+pub fn swapCamera(camera: ?Camera) ?Camera {
     const previous = sourceCamera;
-    sourceCamera = view;
+    sourceCamera = camera;
     return previous;
 }
 
-fn currentCamera() camera.Camera {
+fn currentCamera() Camera {
     return sourceCamera orelse viewState.camera;
 }
 
 // 当前绘制相机的位置是否为零、缩放是否为一。
 pub fn isWindowCamera() bool {
-    const view = currentCamera();
-    return view.position.equal(.zero) and view.scale.equal(.one);
+    const camera = currentCamera();
+    return camera.position.equal(.zero) and camera.scale.equal(.one);
 }
 
 // 当前绘制坐标系中每个单位对应的目标像素数。
@@ -192,15 +192,15 @@ pub fn queryPixelScale() Vector2 {
 }
 
 /// 指定相机在当前视口内的逻辑单位到目标像素的比例。
-pub fn pixelScale(view: camera.Camera) Vector2 {
+pub fn pixelScale(camera: Camera) Vector2 {
     const scale = viewState.viewRect.size.div(viewState.size);
-    return scale.mul(view.scale);
+    return scale.mul(camera.scale);
 }
 
 /// 抵消当前视口缩放，返回按平台界面单位绘制的相机。
-pub fn viewDpi() camera.Camera {
-    const scale = camera.Camera.windowDpi().scale;
-    return .{ .scale = scale.div(pixelScale(.window)) };
+pub fn viewDpi() Camera {
+    const dpiScale = Vector2.all(sk.app.dpiScale());
+    return .{ .scale = dpiScale.div(pixelScale(.window)) };
 }
 
 /// 设置视口并重置裁剪。返回的旧状态可用 useViewState 恢复。
@@ -272,13 +272,13 @@ fn ensureDraw(image: Image) *DrawCommand {
         if (same(draw.view, draw.filter, image)) return draw;
         draw.end = vertexCount();
     }
-    var view = viewState.camera;
+    var camera = viewState.camera;
     const area = viewState.viewRect.size;
     const pixels: Vector2 = .xy(@trunc(area.x), @trunc(area.y));
-    if (view.snap and pixels.x > 0 and pixels.y > 0) {
+    if (camera.snap and pixels.x > 0 and pixels.y > 0) {
         // 坐标转换与 GPU 投影共用同一份按实际视口像素对齐的相机。
-        const scale = view.scale.mul(pixels.div(viewState.size));
-        view.position = view.position.mul(scale).round().div(scale);
+        const scale = camera.scale.mul(pixels.div(viewState.size));
+        camera.position = camera.position.mul(scale).round().div(scale);
     }
     const pip = currentPipeline orelse
         assets.gpu.getViewPipeline(image.view) orelse defaultPipeline;
@@ -286,7 +286,7 @@ fn ensureDraw(image: Image) *DrawCommand {
         .start = vertexCount(),
         .view = image.view,
         .pipeline = pip,
-        .camera = view,
+        .camera = camera,
         .filter = image.filter,
         .size = viewState.size,
     } });
@@ -294,7 +294,8 @@ fn ensureDraw(image: Image) *DrawCommand {
 }
 
 fn same(view: graphics.View, filter: graphics.Filter, image: Image) bool {
-    return view.id == image.view.id and (options.samplers or filter == image.filter);
+    return view.id == image.view.id and
+        (options.samplers or filter == image.filter);
 }
 
 const Transform = struct {
@@ -306,7 +307,7 @@ const Transform = struct {
 pub const ImageGroup = struct {
     view: graphics.View = undefined,
     filter: graphics.Filter = undefined,
-    source: ?camera.Camera,
+    source: ?Camera,
     id: Id,
     start: ?u32 = null,
     transform: ?Transform = null,
@@ -319,9 +320,9 @@ pub const ImageGroup = struct {
         std.debug.assert(!flushed and (!safety or self.id == currentId));
         if (self.start == null) {
             const target = ensureDraw(image).camera;
-            if (self.source) |view| self.transform = .{
-                .scale = view.scale.div(target.scale),
-                .source = view.position,
+            if (self.source) |source| self.transform = .{
+                .scale = source.scale.div(target.scale),
+                .source = source.position,
                 .target = target.position,
             };
 
@@ -369,7 +370,7 @@ pub fn imageGroup() ImageGroup {
     return imageGroupCamera(sourceCamera);
 }
 
-pub fn imageGroupCamera(source: ?camera.Camera) ImageGroup {
+pub fn imageGroupCamera(source: ?Camera) ImageGroup {
     std.debug.assert(!flushed);
     if (ImageGroup.safety) ImageGroup.currentId +%= 1;
     return .{ .source = source, .id = ImageGroup.currentId };
@@ -527,7 +528,7 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
 }
 
 // 使用指定的源相机绘制图片，null 直接使用批次坐标。
-pub fn drawCamera(image: Image, pos: Vector2, cam: ?camera.Camera, opt: Option) void {
+pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, opt: Option) void {
     var single = imageGroupCamera(cam);
     single.draw(image, pos, opt);
 }
@@ -554,11 +555,11 @@ pub fn flush() void {
                 pipeline = .{};
                 activePass = true;
             },
-            .viewport => |view| {
-                viewport, scissor = .{ view, view };
-                applyViewport(view);
+            .viewport => |rect| {
+                viewport, scissor = .{ rect, rect };
+                applyViewport(rect);
                 // 切换视口时恢复完整裁剪，避免沿用旧视口的局部裁剪。
-                applyScissor(view);
+                applyScissor(rect);
             },
             .scissor => |clip| {
                 var pos = clip.min;
@@ -611,10 +612,10 @@ fn beginPass(clearColor: ?Color, renderPass: RenderPass) math.Rect {
         sk.gfx.beginPass(.{ .action = action, .swapchain = chain });
     }
 
-    const view = renderPass.queryViewport();
-    applyViewport(view);
-    applyScissor(view);
-    return view;
+    const viewport = renderPass.queryViewport();
+    applyViewport(viewport);
+    applyScissor(viewport);
+    return viewport;
 }
 
 // 视口和裁剪区域都使用目标左上角为原点的像素坐标。

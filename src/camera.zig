@@ -5,6 +5,23 @@ const math = @import("internal/math.zig");
 
 const Vector2 = math.Vector2;
 
+pub const ScaleMode = enum {
+    none, // 使用原始尺寸。
+    stretch, // 拉伸至目标尺寸。
+    fit, // 保持宽高比，完整显示画面。
+    fill, // 保持宽高比，填满目标区域。
+    integer, // 目标足够大时使用整数倍率，否则等比缩小。
+};
+
+/// 初始化默认视口与主相机。
+pub fn init(size_: Vector2, mode: ScaleMode, alignment: Vector2) void {
+    std.debug.assert(size_.x > 0 and size_.y > 0);
+    size, bound, main = .{ size_, size_, .window };
+    pixel.scaleMode, pixel.alignment = .{ mode, alignment };
+    pixel.rect = .init(.zero, size_);
+    pixel.ratio = .one;
+}
+
 pub const Camera = struct {
     position: Vector2 = .zero,
     scale: Vector2 = .one,
@@ -15,11 +32,6 @@ pub const Camera = struct {
     // 重置位置和缩放，保留 snap 设置。
     pub fn reset(self: *Camera) void {
         self.position, self.scale = .{ .zero, .one };
-    }
-
-    // 将平台界面尺寸转换为渲染像素，供触摸控件布局和绘制共用。
-    pub fn windowDpi() Camera {
-        return .{ .scale = .all(@import("window.zig").dpi()) };
     }
 
     pub fn windowAt(origin: Vector2) Camera {
@@ -46,28 +58,25 @@ pub const Camera = struct {
 };
 
 pub var main: Camera = .window;
-pub var size: Vector2 = undefined; // 默认游戏逻辑尺寸，不随窗口像素尺寸变化。
-pub var bound: Vector2 = undefined;
+pub var bound: Vector2 = undefined; // 主相机跟随时使用的世界尺寸。
+var size: Vector2 = undefined;
 
-pub fn init(cameraSize: Vector2) void {
-    main = .window;
-    size, bound = .{ cameraSize, cameraSize };
+/// 返回默认游戏画面的逻辑尺寸。
+pub fn logicSize() Vector2 {
+    return size;
 }
 
-pub fn toWindow(point: Vector2) Vector2 {
-    return main.toWindow(point);
-}
-
-pub fn toWorld(point: Vector2) Vector2 {
-    return main.toWorld(point);
-}
-
-/// 返回默认游戏画面在窗口逻辑坐标中的矩形。
+/// 返回默认游戏画面的逻辑矩形。
 pub fn windowRect() math.Rect {
     return .init(.zero, size);
 }
 
-// 返回主相机在世界坐标中的可见矩形。
+/// 按对齐比例返回指定尺寸在默认逻辑画面中的左上角坐标。
+pub fn place(rectSize: Vector2, alignment: Vector2) Vector2 {
+    return size.sub(rectSize).mul(alignment);
+}
+
+/// 返回主相机在世界坐标中的可见矩形。
 pub fn worldRect() math.Rect {
     return main.worldRect(size);
 }
@@ -87,7 +96,7 @@ pub fn directFollow(pos: Vector2) void {
 // 目标使用世界坐标，死区大小使用画面逻辑单位，越界后立即跟随。
 pub fn deadFollow(pos: Vector2, deadSize: Vector2) void {
     // 死区居中，画面上的宽高不受相机缩放影响。
-    const min = size.sub(deadSize).scale(0.5);
+    const min = place(deadSize, .center);
     const max = min.add(deadSize);
     const point = main.toWindow(pos);
 
@@ -116,6 +125,51 @@ pub fn smoothFollow(pos: Vector2, speed: f32, delta: f32) void {
     }
     clampBound();
 }
+
+/// 默认游戏画面在窗口中的像素映射。
+pub const pixel = struct {
+    var rect: math.Rect = undefined;
+    var ratio: Vector2 = undefined;
+    var scaleMode: ScaleMode = undefined;
+    var alignment: Vector2 = undefined;
+
+    /// 根据窗口的渲染像素尺寸重算默认视口。
+    pub fn resize(targetSize: Vector2) void {
+        const stretch = targetSize.div(size);
+        const fit = @min(stretch.x, stretch.y);
+        const extent = switch (scaleMode) {
+            .none => size,
+            .stretch => targetSize,
+            .fit => size.scale(fit),
+            .fill => size.scale(stretch.maxAxis()),
+            .integer => size.scale(if (fit < 1) fit else @trunc(fit)),
+        };
+        const pixels = extent.round().max(.one);
+        const origin = targetSize.sub(pixels).mul(alignment).round();
+        rect = .init(origin, pixels);
+        ratio = pixels.div(size);
+    }
+
+    /// 返回默认游戏画面在窗口中的像素矩形。
+    pub fn viewRect() math.Rect {
+        return rect;
+    }
+
+    /// 逻辑单位到窗口像素的倍率。
+    pub fn scale() Vector2 {
+        return ratio;
+    }
+
+    /// 两轴像素倍率中的较大值。
+    pub fn maxScale() f32 {
+        return ratio.maxAxis();
+    }
+
+    /// 将窗口像素坐标换算为画面的逻辑坐标。
+    pub fn toLogic(point: Vector2) Vector2 {
+        return point.sub(rect.min).div(ratio);
+    }
+};
 
 /// 独立的震屏状态。先触发和更新，再用 apply 取得绘制相机。
 pub const Shake = struct {

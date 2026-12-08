@@ -157,7 +157,7 @@ fn capturePress(area: anytype) ?touch.Capture {
     for (touch.points(), 0..) |slot, index| {
         const point = slot orelse continue;
         if (!point.canCapture()) continue;
-        const contains = area.contains(point.startPos());
+        const contains = area.contains(point.startPosition());
         if (contains) return touch.capture(index);
     }
     return null;
@@ -231,7 +231,7 @@ pub const Drag = struct {
         }
 
         self.position = point.pos;
-        self.offset = self.position.sub(point.startPos());
+        self.offset = self.position.sub(point.startPosition());
         // 超过阈值后不再退回点击，即使指针回到起点。
         if (self.offset.length2() >= threshold * threshold) self.started = true;
         if (point.state == .held) return if (self.started) .move else .held;
@@ -259,7 +259,7 @@ pub const Popup = struct {
 };
 
 pub fn popupPosition(popup: Popup) Vector2 {
-    const bounds = popup.bounds orelse camera.size;
+    const bounds = popup.bounds orelse camera.logicSize();
     const max = popup.maxSize orelse popup.size;
     var pos = popup.anchor.add(popup.offset);
 
@@ -341,7 +341,7 @@ pub const Menu = struct {
 
     // 在默认游戏逻辑画面内居中，不受窗口像素尺寸变化影响。
     pub fn centerInWindow(self: *Menu) void {
-        self.position = camera.size.sub(self.panel.size).scale(0.5);
+        self.position = camera.place(self.panel.size, .center);
     }
 
     pub fn update(self: *Menu, option: Option) ?u16 {

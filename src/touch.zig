@@ -3,6 +3,7 @@ const sk = @import("sokol");
 
 const window = @import("window.zig");
 const camera = @import("camera.zig");
+const Camera = camera.Camera;
 const enums = @import("internal/core.zig").enums;
 const math = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
@@ -32,8 +33,8 @@ pub const Point = struct {
     captured: bool = false,
 
     /// 按下位置，使用与 pos 相同的游戏逻辑坐标。
-    pub fn startPos(self: Point) Vector {
-        return self.start.sub(window.viewRect.min).div(window.scale);
+    pub fn startPosition(self: Point) Vector {
+        return camera.pixel.toLogic(self.start);
     }
 
     // 只认领本帧按下的触点，同帧松手仍可认领。
@@ -228,7 +229,7 @@ pub const gesture = struct {
         const limit = 10 * dpi;
         const dragged = session.kind == .drag or point.maxDistance2 >= limit * limit;
         const travel = point.raw.sub(point.start);
-        const delta = travel.div(window.scale);
+        const delta = travel.div(camera.pixel.scale());
         const time = if (point.state == .ended) point.endTime else sk.time.now();
         const ticks = sk.time.diff(time, point.startTime);
         const elapsed: f32 = @floatCast(sk.time.sec(ticks));
@@ -411,9 +412,8 @@ pub fn anyMoved() bool {
 pub fn beginInput(resized: bool) void {
     moved = moved or resized;
     if (moved) {
-        const origin, const scale = .{ window.viewRect.min, window.scale };
         for (&slots) |*slot| {
-            if (slot.*) |*point| point.pos = point.raw.sub(origin).div(scale);
+            if (slot.*) |*point| point.pos = camera.pixel.toLogic(point.raw);
         }
     }
     // 已认领的两指使用最新坐标，游戏当帧就能读到倍率。
@@ -519,7 +519,7 @@ pub const Gamepad = struct {
     enabled: bool,
     buttonState: ButtonState = .{},
     stickState: ButtonState = .{},
-    buttonCamera: camera.Camera = .window,
+    buttonCamera: Camera = .window,
     buttonTouches: [slots.len]?Capture = @splat(null),
 
     const ButtonSet = std.EnumSet(Button);
@@ -615,7 +615,7 @@ pub const Gamepad = struct {
             if (self.stick.emit == .stick)
                 window.action.submitStick(self.stickValue());
         }
-        self.buttonCamera = .windowDpi();
+        self.buttonCamera = window.dpiCamera();
         self.trackStick();
         const shift = self.stickOffset() orelse return;
 
@@ -682,7 +682,7 @@ pub const Gamepad = struct {
 
     fn buttonShape(self: *const Gamepad, role: Button, option: Option) math.Shape {
         if (option.shape) |shape| return shape;
-        const size = self.buttonCamera.toWorld(window.size);
+        const size = window.dpiSize();
         const onLeft = isDirection(role);
         const anchor = if (onLeft) Vector.xy(0, size.y) else size;
         const groupOffset = if (onLeft) self.leftOffset else self.rightOffset;
@@ -705,7 +705,7 @@ pub const Gamepad = struct {
     /// 单独更新按钮，和摇杆各自向下一帧提交绑定输入。
     pub fn updateButtons(self: *Gamepad) void {
         if (!self.enabled) return;
-        self.buttonCamera = .windowDpi();
+        self.buttonCamera = window.dpiCamera();
 
         // 在按钮区域按下后，允许保持按住并滑到其他按钮。
         var buttons: ButtonSet = .empty;
@@ -756,7 +756,7 @@ pub const Gamepad = struct {
             const point = slot orelse continue;
             if (!point.canCapture() or point.state != .held) continue;
             const area = self.stick.area orelse blk: {
-                const size = self.buttonCamera.toWorld(window.size);
+                const size = window.dpiSize();
                 const areaSize = size.mul(.xy(0.25, 2.0 / 3.0));
                 const origin = Vector.xy(0, size.y - areaSize.y).add(self.leftOffset);
                 break :blk math.Rect.init(origin, areaSize);
@@ -777,10 +777,11 @@ pub const Gamepad = struct {
         const frame = window.frameCount;
         const buttonsUpdated = self.buttonState.frame == frame;
         if (!buttonsUpdated and self.stickState.frame != frame) return null;
+        const size = window.size();
         return batch.useViewState(.{
             .camera = self.buttonCamera,
-            .size = window.size,
-            .viewRect = .init(.zero, window.size),
+            .size = size,
+            .viewRect = .init(.zero, size),
         });
     }
 

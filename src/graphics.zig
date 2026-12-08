@@ -6,7 +6,6 @@ const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
 const assets = @import("assets.zig");
 const camera = @import("camera.zig");
-const window = @import("window.zig");
 
 pub const View = sk.gfx.View;
 pub const Pipeline = sk.gfx.Pipeline;
@@ -522,14 +521,14 @@ pub const RenderPass = struct {
     pub fn queryViewport(self: RenderPass) math.Rect {
         if (self.viewport) |view| return view;
         if (self.target) |target| return target.image.rect();
-        return window.viewRect;
+        return camera.pixel.viewRect();
     }
 
     // 返回绘制坐标尺寸；窗口默认使用游戏逻辑尺寸，自定义区域使用像素尺寸。
     pub fn querySize(self: RenderPass) Vector2 {
         if (self.viewport) |view| return view.size;
         if (self.target) |target| return target.image.size;
-        return camera.size;
+        return camera.logicSize();
     }
 };
 

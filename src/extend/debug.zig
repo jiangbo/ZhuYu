@@ -304,13 +304,15 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
     drawStat(.timing, "帧时",
         "间隔", "{d:.2} ms", .{frameTime},
         "用时", "{s}", .{timeLabel catch unreachable});
+    const pixelSize = window.size();
+    const logicSize = camera.logicSize();
     drawStat(.window, "窗口",
-        "像素", "{d:.0}x{d:.0}", .{ window.size.x, window.size.y },
-        "逻辑", "{d:.0}x{d:.0}", .{ camera.size.x, camera.size.y });
+        "像素", "{d:.0}x{d:.0}", .{ pixelSize.x, pixelSize.y },
+        "逻辑", "{d:.0}x{d:.0}", .{ logicSize.x, logicSize.y });
     // 显示触摸控件采用的界面倍率，与按钮相机使用同一计算。
     drawStat(.display, "缩放",
         "界面", "{d:.0}%", .{window.dpi() * 100},
-        "画面", "{d:.0}%", .{window.viewRect.size.x / camera.size.x * 100});
+        "画面", "{d:.0}%", .{camera.pixel.scale().x * 100});
     // 按有效顶点数统计本帧上传的数据量。
     const vertexBytes = stats.vertex * @sizeOf(graphics.Vertex);
     drawStat(.texture, "纹理",

@@ -7,7 +7,7 @@ const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
 const graphics = @import("graphics.zig");
 const batch = @import("batch.zig");
-const window = @import("window.zig");
+const camera = @import("camera.zig");
 
 const Image = graphics.Image;
 const Vertex = graphics.Vertex;
@@ -400,7 +400,7 @@ pub const system = if (options.font == .system) struct {
 
     fn targetSize() f32 {
         // 生成字号不低于逻辑字号，缩放倍率不超过 1 时复用字形缓存。
-        const scale = option.pixelScale orelse window.scale.maxAxis();
+        const scale = option.pixelScale orelse camera.pixel.maxScale();
         return @max(option.size, option.size * scale);
     }
 

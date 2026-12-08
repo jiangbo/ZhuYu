@@ -123,7 +123,7 @@ pub const ImageOption = assetsMod.ImageOption;
 pub const AtlasOption = assetsMod.atlas.Option;
 pub const Color = graphicsMod.Color;
 pub const Animation = graphicsMod.Animation;
-pub const Camera = camera.Camera;
+pub const Camera = cameraMod.Camera;
 
 pub const graphics = struct {
     pub const View = graphicsMod.View;
