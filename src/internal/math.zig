@@ -285,6 +285,39 @@ pub const Rect = extern struct {
         };
     }
 
+    // 从各边切出指定宽高的子矩形，并收缩当前矩形为剩余区域。
+    pub fn cutTop(self: *Rect, height: f32) Rect {
+        std.debug.assert(height >= 0);
+        const cut = @min(height, self.size.y);
+        const top = self.min;
+        self.min.y += cut;
+        self.size.y -= cut;
+        return .init(top, .xy(self.size.x, cut));
+    }
+
+    pub fn cutBottom(self: *Rect, height: f32) Rect {
+        std.debug.assert(height >= 0);
+        const cut = @min(height, self.size.y);
+        self.size.y -= cut;
+        return .init(self.min.addY(self.size.y), .xy(self.size.x, cut));
+    }
+
+    pub fn cutLeft(self: *Rect, width: f32) Rect {
+        std.debug.assert(width >= 0);
+        const cut = @min(width, self.size.x);
+        const left = self.min;
+        self.min.x += cut;
+        self.size.x -= cut;
+        return .init(left, .xy(cut, self.size.y));
+    }
+
+    pub fn cutRight(self: *Rect, width: f32) Rect {
+        std.debug.assert(width >= 0);
+        const cut = @min(width, self.size.x);
+        self.size.x -= cut;
+        return .init(self.min.addX(self.size.x), .xy(cut, self.size.y));
+    }
+
     pub fn contains(self: Rect, other: anytype) bool {
         const T = @TypeOf(other);
         if (T == Vector2) return self.containsPoint(other);
