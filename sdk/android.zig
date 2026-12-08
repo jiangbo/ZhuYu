@@ -160,6 +160,11 @@ pub fn addPackage(b: *Build, dep: *Dependency, options: PackageOptions) !*Build.
 // 生成 Manifest、图标图片及图标颜色配置。
 fn createResources(b: *Build, options: PackageOptions) !*WriteFile {
     const app = options.app;
+    const orientation = switch (options.orientation) {
+        .landscape => "sensorLandscape",
+        .portrait => "portrait",
+        .unspecified => "unspecified",
+    };
     // Manifest 与图标资源仅写入构建缓存，游戏无需维护 XML。
     const xml = b.addWriteFiles();
     _ = xml.add("AndroidManifest.xml", b.fmt(manifestXml, .{
@@ -173,7 +178,7 @@ fn createResources(b: *Build, options: PackageOptions) !*WriteFile {
         if (app.icon != null) " android:icon=\"@mipmap/ic_launcher\"" else "",
         try App.xmlText(b, app.label),
         options.lib.root_module.optimize == .debug,
-        @tagName(options.orientation),
+        orientation,
         try App.xmlText(b, options.lib.name),
     }));
     if (app.icon) |icon| {
