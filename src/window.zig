@@ -26,10 +26,8 @@ pub const ScaleMode = camera.ScaleMode;
 pub const Option = struct {
     pack: ?assets.Pack = null,
     logicSize: ?Vector = null, // 默认游戏逻辑尺寸，省略时使用请求的窗口尺寸。
-    scaleMode: ScaleMode = .stretch, // 缩放模式
     disableIME: bool = true, // 禁用输入法
     enableClipboard: bool = false, // 启用系统剪贴板
-    alignment: Vector = .center, // 对齐方式
     gamepad: bool = false, // 启用实体手柄输入。
     callbacks: Callbacks,
 };
@@ -42,6 +40,7 @@ pub const Callbacks = struct {
 };
 
 var pixelSize: Vector = .zero;
+var pendingScaleMode: ?ScaleMode = null;
 var pendingAlignment: ?Vector = null;
 var focused: bool = true;
 
@@ -50,16 +49,20 @@ pub fn size() Vector {
     return pixelSize;
 }
 
-/// 在下一帧开始时应用默认画面的对齐方式。
-pub fn setViewAlignment(alignment: Vector) void {
+/// 在窗口初始化或下一帧开始时应用默认画面的缩放模式。
+pub fn setScaleMode(mode: ScaleMode) void {
+    pendingScaleMode = mode;
+}
+
+/// 设置默认画面在窗口内的对齐方式，在窗口初始化或下一帧开始时应用。
+pub fn setAlignment(alignment: Vector) void {
     pendingAlignment = alignment;
 }
 
 // 请求的窗口尺寸在高 DPI 下不等于实际渲染像素。
 pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
     sk.time.setup();
-    const logicalSize = option.logicSize orelse size_;
-    camera.init(logicalSize, option.scaleMode, option.alignment);
+    camera.init(option.logicSize orelse size_);
 
     const cb = Handler(option);
     const desc: sk.app.Desc = .{
@@ -129,7 +132,7 @@ fn Handler(comptime option: Option) type {
 
 fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
     pixelSize = .xy(sk.app.widthf(), sk.app.heightf());
-    camera.pixel.resize(pixelSize, null);
+    applyViewSettings();
     sk.gfx.setup(.{
         .environment = sk.glue.environment(),
         .logger = .{ .func = sk.log.func },
@@ -138,13 +141,17 @@ fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
     return assets.init(pack);
 }
 
+fn applyViewSettings() void {
+    camera.pixel.resize(pixelSize, pendingScaleMode, pendingAlignment);
+    pendingScaleMode, pendingAlignment = .{ null, null };
+}
+
 fn beginFrame() f32 {
     if (resized) pixelSize = .xy(sk.app.widthf(), sk.app.heightf());
     var viewChanged = resized;
-    if (resized or pendingAlignment != null) {
+    if (resized or pendingScaleMode != null or pendingAlignment != null) {
         const previous = camera.pixel.viewRect();
-        camera.pixel.resize(pixelSize, pendingAlignment);
-        pendingAlignment = null;
+        applyViewSettings();
         const current = camera.pixel.viewRect();
         viewChanged = resized or !std.meta.eql(previous, current);
     }

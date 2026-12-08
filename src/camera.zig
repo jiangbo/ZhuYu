@@ -14,10 +14,10 @@ pub const ScaleMode = enum {
 };
 
 /// 初始化默认视口与主相机。
-pub fn init(size_: Vector2, mode: ScaleMode, alignment: Vector2) void {
+pub fn init(size_: Vector2) void {
     std.debug.assert(size_.x > 0 and size_.y > 0);
     size, bound, main = .{ size_, size_, .window };
-    pixel.scaleMode, pixel.alignment = .{ mode, alignment };
+    pixel.scaleMode, pixel.alignment = .{ .stretch, .center };
     pixel.rect = .init(.zero, size_);
     pixel.ratio = .one;
 }
@@ -133,20 +133,21 @@ pub const pixel = struct {
     var scaleMode: ScaleMode = undefined;
     var alignment: Vector2 = undefined;
 
-    /// 根据窗口像素尺寸重算默认视口，传 null 时沿用当前对齐方式。
-    pub fn resize(targetSize: Vector2, newAlignment: ?Vector2) void {
-        if (newAlignment) |value| alignment = value;
-        const stretch = targetSize.div(size);
+    /// 根据窗口像素尺寸重算默认视口，省略的设置沿用当前值。
+    pub fn resize(target: Vector2, mode: ?ScaleMode, align_: ?Vector2) void {
+        if (mode) |value| scaleMode = value;
+        if (align_) |value| alignment = value;
+        const stretch = target.div(size);
         const fit = @min(stretch.x, stretch.y);
         const extent = switch (scaleMode) {
             .none => size,
-            .stretch => targetSize,
+            .stretch => target,
             .fit => size.scale(fit),
             .fill => size.scale(stretch.maxAxis()),
             .integer => size.scale(if (fit < 1) fit else @trunc(fit)),
         };
         const pixels = extent.round().max(.one);
-        const origin = targetSize.sub(pixels).mul(alignment).round();
+        const origin = target.sub(pixels).mul(alignment).round();
         rect = .init(origin, pixels);
         ratio = pixels.div(size);
     }
