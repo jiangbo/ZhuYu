@@ -104,7 +104,10 @@ var music: struct {
     paused: bool = false, // 冻结两首曲目的播放位置和淡化进度。
 } = .{};
 
-pub const MusicState = enum { pending, playing, paused, stopped };
+/// idle 表示没有当前曲目和待播请求，stopped 保留已停止的曲目。
+pub const MusicState = enum(u8) { idle, pending, playing, paused, stopped };
+// 持有 musicMutex 时写入，保证快照按音乐状态的更新顺序发布。
+var musicStateSnapshot: std.atomic.Value(MusicState) = .init(.idle);
 
 pub const MusicDecoder = struct {
     extensions: []const []const u8,
@@ -240,6 +243,7 @@ pub fn playMusic(path: []const u8, option: MusicOption) void {
         .immediate = option.immediate,
     };
     if (option.immediate) startPendingMusic();
+    musicStateSnapshot.store(musicState(), .monotonic);
 }
 
 fn musicLoaded(assetId: assets.Id, source: MusicSource) void {
@@ -248,7 +252,10 @@ fn musicLoaded(assetId: assets.Id, source: MusicSource) void {
     if (music.pending) |*request| {
         if (request.assetId != assetId) return;
         request.source = source;
-        if (request.immediate) startPendingMusic();
+        if (request.immediate) {
+            startPendingMusic();
+            musicStateSnapshot.store(musicState(), .monotonic);
+        }
     }
 }
 
@@ -297,7 +304,8 @@ fn setMusicPaused(value: bool) void {
     musicMutex.lockUncancelable(assets.io);
     defer musicMutex.unlock(assets.io);
     const state = musicState();
-    music.paused = value and state != null and state != .stopped;
+    music.paused = value and state != .idle and state != .stopped;
+    musicStateSnapshot.store(musicState(), .monotonic);
 }
 
 /// 取消待播请求，淡化时长以秒为单位。
@@ -309,16 +317,15 @@ pub fn stopMusic(fade: f32) void {
     if (frames != 0 and musicState() == .playing) {
         if (music.stopping == null) music.stopping = newFade(frames);
     } else finishMusic();
+    musicStateSnapshot.store(musicState(), .monotonic);
 }
 
 /// 返回整个音乐播放流程的状态快照。
-pub fn getMusicState() ?MusicState {
-    musicMutex.lockUncancelable(assets.io);
-    defer musicMutex.unlock(assets.io);
-    return musicState();
+pub fn getMusicState() MusicState {
+    return musicStateSnapshot.load(.monotonic);
 }
 
-fn musicState() ?MusicState {
+fn musicState() MusicState {
     if (music.paused) return .paused;
     if (music.current) |track| {
         if (track.playing or music.fading != null or music.stopping != null) {
@@ -326,7 +333,7 @@ fn musicState() ?MusicState {
         }
     }
     if (music.pending != null) return .pending;
-    return if (music.current != null) .stopped else null;
+    return if (music.current != null) .stopped else .idle;
 }
 
 fn finishMusic() void {
@@ -453,6 +460,7 @@ export fn audioCallback(b: [*c]f32, frames: i32, channels: i32) void {
         musicMutex.lockUncancelable(assets.io);
         defer musicMutex.unlock(assets.io);
         fillMusic(buffer, outputChannels);
+        musicStateSnapshot.store(musicState(), .monotonic);
     }
     soundMutex.lockUncancelable(assets.io);
     defer soundMutex.unlock(assets.io);
