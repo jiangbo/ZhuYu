@@ -473,16 +473,34 @@ pub fn drawCircle(circle: math.Circle, color: Color) void {
     drawImage(circleImage, rect.min, .{ .size = rect.size, .color = color });
 }
 
-pub fn drawRoundRect(shape: math.RoundRect, color: Color) void {
+/// clip 与目标形状使用同一源坐标系，不参与形状布局计算。
+pub const ShapeOption = struct {
+    color: Color = .white,
+    clip: ?Rect = null,
+};
+
+fn drawPiece(group: *ImageGroup, image: Image, dest: Rect, option: ShapeOption) void {
+    if (dest.size.x <= 0 or dest.size.y <= 0) return;
+    var part = graphics.Clipped{ .image = image, .rect = dest };
+    if (option.clip) |clip| part = image.clipTo(dest, clip) orelse return;
+
+    group.draw(part.image, part.rect.min, .{
+        .size = part.rect.size,
+        .color = option.color,
+    });
+}
+
+pub fn drawRoundRect(shape: math.RoundRect, option: ShapeOption) void {
     const rect = shape.rect;
     const diameter = @min(rect.size.x, rect.size.y);
-    if (diameter == 0) return;
+    if (diameter <= 0) return;
     const radius = shape.radius;
-    if (radius == 0) return drawRect(rect, .{ .color = color });
-    if (radius * 2 >= diameter) {
+    std.debug.assert(radius >= 0 and radius <= diameter * 0.5);
+    var pieces = imageGroup();
+    if (radius == 0) return drawPiece(&pieces, whiteImage, rect, option);
+    if (radius * 2 == diameter) {
         if (rect.size.x == rect.size.y) {
-            drawCircle(.init(rect.center(), diameter / 2), color);
-            return;
+            return drawPiece(&pieces, circleImage, rect, option);
         }
         const axis: Vector2 = if (rect.size.x > rect.size.y) .xy(1, 0) else .xy(0, 1);
         const halfAxis = axis.scale(0.5);
@@ -490,68 +508,75 @@ pub fn drawRoundRect(shape: math.RoundRect, color: Color) void {
         const capOffset = halfAxis.scale(diameter);
         const capSize = Vector2.all(diameter).sub(capOffset);
         const middleSize = rect.size.sub(axis.scale(diameter));
-        const option = Option{ .size = capSize, .color = color };
-
-        drawImage(circleImage.sub(.init(.zero, sourceSize)), rect.min, option);
-        drawRect(.init(rect.min.add(capOffset), middleSize), .{ .color = color });
         const end = rect.min.add(axis.mul(rect.size).sub(capOffset));
-        const src = circleImage.sub(.init(sourceSize.mul(axis), sourceSize));
-        drawImage(src, end, option);
+        const first = circleImage.sub(.init(.zero, sourceSize));
+        const last = circleImage.sub(.init(sourceSize.mul(axis), sourceSize));
+        const middle = Rect.init(rect.min.add(capOffset), middleSize);
+        drawPiece(&pieces, first, .init(rect.min, capSize), option);
+        drawPiece(&pieces, whiteImage, middle, option);
+        drawPiece(&pieces, last, .init(end, capSize), option);
         return;
     }
 
     const half = circleImage.size.scale(0.5);
-    const corner = Option{ .size = .all(radius), .color = color };
+    const corner = Vector2.all(radius);
     const min = rect.min;
     const end = rect.max().sub(.all(radius));
 
-    drawImage(circleImage.sub(.init(.zero, half)), min, corner);
-    drawImage(circleImage.sub(.init(.xy(half.x, 0), half)), .xy(end.x, min.y), corner);
-    drawImage(circleImage.sub(.init(.xy(0, half.y), half)), .xy(min.x, end.y), corner);
-    drawImage(circleImage.sub(.init(half, half)), end, corner);
+    const corners = [_]struct { src: Vector2, pos: Vector2 }{
+        .{ .src = .zero, .pos = min },
+        .{ .src = .xy(half.x, 0), .pos = .xy(end.x, min.y) },
+        .{ .src = .xy(0, half.y), .pos = .xy(min.x, end.y) },
+        .{ .src = half, .pos = end },
+    };
+    for (corners) |part| {
+        const image = circleImage.sub(.init(part.src, half));
+        drawPiece(&pieces, image, .init(part.pos, corner), option);
+    }
 
     const midW = rect.size.x - radius * 2;
     const midH = rect.size.y - radius * 2;
-    const fill: RectOption = .{ .color = color };
-    drawRect(.init(min.addX(radius), .xy(midW, radius)), fill);
-    drawRect(.init(min.addY(radius), .xy(rect.size.x, midH)), fill);
-    drawRect(.init(.xy(min.x + radius, end.y), .xy(midW, radius)), fill);
+    const fills = [_]Rect{
+        .init(min.addX(radius), .xy(midW, radius)),
+        .init(min.addY(radius), .xy(rect.size.x, midH)),
+        .init(.xy(min.x + radius, end.y), .xy(midW, radius)),
+    };
+    for (fills) |dest| drawPiece(&pieces, whiteImage, dest, option);
 }
 
-pub fn drawNine(nine: graphics.NineImage, rect: math.Rect) void {
-    const left = nine.patch.min.x;
-    const top = nine.patch.min.y;
-    const right = nine.patch.max.x;
-    const bottom = nine.patch.max.y;
+pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: ShapeOption) void {
+    if (rect.size.x <= 0 or rect.size.y <= 0) return;
 
-    std.debug.assert(rect.size.x >= left + right);
-    std.debug.assert(rect.size.y >= top + bottom);
-
-    const centerW = rect.size.x - left - right;
-    const centerH = rect.size.y - top - bottom;
-
-    const srcX = [_]f32{ 0, left, nine.image.size.x - right };
-    const srcY = [_]f32{ 0, top, nine.image.size.y - bottom };
-    const srcW = [_]f32{ left, nine.image.size.x - left - right, right };
-    const srcH = [_]f32{ top, nine.image.size.y - top - bottom, bottom };
-
-    const min = rect.min;
-    const dstX = [_]f32{ min.x, min.x + left, min.x + left + centerW };
-    const dstY = [_]f32{ min.y, min.y + top, min.y + top + centerH };
-    const dstW = [_]f32{ left, centerW, right };
-    const dstH = [_]f32{ top, centerH, bottom };
+    const border = nine.patch.min.add(nine.patch.max);
+    const fit = rect.size.div(rect.size.max(border));
+    const scale = @min(fit.x, fit.y);
+    const innerMin = nine.patch.min.scale(scale).min(rect.size);
+    var innerMax = rect.size.sub(nine.patch.max.scale(scale)).max(innerMin);
+    if (fit.x == scale and rect.size.x <= border.x) innerMax.x = innerMin.x;
+    if (fit.y == scale and rect.size.y <= border.y) innerMax.y = innerMin.y;
+    const sourceEnd = nine.image.size.sub(nine.patch.max);
+    const src = [4]Vector2{ .zero, nine.patch.min, sourceEnd, nine.image.size };
+    const dst = [4]Vector2{ .zero, innerMin, innerMax, rect.size };
 
     var pieces = imageGroup();
     for (0..3) |row| {
         for (0..3) |col| {
-            const srcPos = Vector2.xy(srcX[col], srcY[row]);
-            const srcSize = Vector2.xy(srcW[col], srcH[row]);
-            const pos = Vector2.xy(dstX[col], dstY[row]);
-            pieces.draw(nine.image.sub(.init(srcPos, srcSize)), pos, .{
-                .size = .xy(dstW[col], dstH[row]),
-            });
+            const dstMin = Vector2.xy(dst[col].x, dst[row].y);
+            const dstMax = Vector2.xy(dst[col + 1].x, dst[row + 1].y);
+            const size = dstMax.sub(dstMin);
+            const srcMin = Vector2.xy(src[col].x, src[row].y);
+            const srcMax = Vector2.xy(src[col + 1].x, src[row + 1].y);
+            const image = nine.image.sub(.fromMax(srcMin, srcMax));
+            const dest = Rect.init(rect.min.add(dstMin), size);
+            drawPiece(&pieces, image, dest, option);
         }
     }
+}
+
+/// 按轴对齐目标矩形绘制图片，clip 与 rect 使用同一源坐标系。
+pub fn drawImageRect(image: Image, rect: Rect, option: ShapeOption) void {
+    var single = imageGroup();
+    drawPiece(&single, image, rect, option);
 }
 
 // 使用当前源相机绘制图片，未设置时直接使用批次坐标。

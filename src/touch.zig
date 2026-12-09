@@ -851,14 +851,15 @@ pub const Gamepad = struct {
             .roundRect => |round| {
                 const rect = round.rect;
                 const radius = round.radius;
+                const option = batch.ShapeOption{ .color = fill };
                 if (down) {
                     const outer = rect.pad(.all(-ring));
-                    batch.drawRoundRect(.init(outer, radius + ring), fill);
+                    batch.drawRoundRect(.init(outer, radius + ring), option);
                 }
-                batch.drawRoundRect(round, border);
+                batch.drawRoundRect(round, .{ .color = border });
                 const inner = rect.pad(.all(1.5));
                 if (inner.size.x > 0 and inner.size.y > 0) {
-                    batch.drawRoundRect(.init(inner, @max(0, radius - 1.5)), fill);
+                    batch.drawRoundRect(.init(inner, @max(0, radius - 1.5)), option);
                 }
             },
         }

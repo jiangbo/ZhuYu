@@ -13,6 +13,35 @@ const assets = @import("../assets.zig");
 
 const Vector2 = math.Vector2;
 const Rect = math.Rect;
+const Color = graphics.Color;
+
+/// 控件共用的视觉填充，支持纯色、图片、图集子区域和九宫格。
+pub const Paint = struct {
+    color: ?Color = null,
+    image: ?graphics.ImageId = null,
+    source: ?Rect = null,
+    patch: ?graphics.NineImage.Patch = null,
+
+    pub fn isEmpty(self: Paint) bool {
+        return self.color == null and self.image == null;
+    }
+
+    pub fn draw(self: Paint, shape: math.Shape) void {
+        const rect = shape.toRect();
+        if (rect.size.x <= 0 or rect.size.y <= 0) return;
+        if (self.color) |color| switch (shape) {
+            .rect => |box| batch.drawRect(box, .{ .color = color }),
+            .circle => |circle| batch.drawCircle(circle, color),
+            .roundRect => |round| batch.drawRoundRect(round, .{ .color = color }),
+        };
+        var image = assets.getImageById(self.image orelse return).?;
+        if (self.source) |source| image = image.sub(source);
+        if (self.patch) |patch| {
+            return batch.drawNine(.init(image, patch), rect, .{});
+        }
+        batch.drawImageRect(image, rect, .{});
+    }
+};
 
 /// 管理画面淡出和淡入；遮罩绘制使用调用方的相机和渲染目标。
 pub const Fade = struct {
@@ -77,10 +106,23 @@ pub const Fade = struct {
 pub const Button = struct {
     pub const State = enum { normal, hover, pressed, disabled };
     pub const Style = struct {
-        color: ?graphics.Color = null,
-        image: ?graphics.ImageId = null,
-        source: ?Rect = null,
+        paint: Paint = .{},
         text: text.Option = .{},
+    };
+    pub const Styles = struct {
+        normal: Style = .{},
+        hover: Style = .{},
+        pressed: Style = .{},
+        disabled: Style = .{},
+
+        pub fn get(self: Styles, state: State) Style {
+            return switch (state) {
+                .normal => self.normal,
+                .hover => self.hover,
+                .pressed => self.pressed,
+                .disabled => self.disabled,
+            };
+        }
     };
 
     shape: math.Shape, // 命中和绘制共用的区域。
@@ -88,39 +130,17 @@ pub const Button = struct {
     // 缺省时沿用菜单设置，独立按钮缺省在松开时触发。
     trigger: ?Click.Trigger = null,
     label: []const u8 = "",
-    patch: ?graphics.NineImage.Patch = null,
-    normal: Style = .{},
-    hover: Style = .{},
-    pressed: Style = .{},
-    disabled: Style = .{},
+    styles: Styles = .{},
 
     // 根据状态返回对应样式。
     pub fn style(self: Button, state: State) Style {
-        return switch (state) {
-            .normal => self.normal,
-            .hover => self.hover,
-            .pressed => self.pressed,
-            .disabled => self.disabled,
-        };
+        return self.styles.get(state);
     }
 
     // 根据形状绘制背景，并在区域内绘制图片。
     pub fn drawImage(self: Button, state: State, offset: Vector2) void {
         const visual = self.style(state);
-        const shape = self.shape.offset(offset);
-        if (visual.color) |color| switch (shape) {
-            .rect => |rect| batch.drawRect(rect, .{ .color = color }),
-            .circle => |circle| batch.drawCircle(circle, color),
-            .roundRect => |round| batch.drawRoundRect(round, color),
-        };
-
-        var image = assets.getImageById(visual.image orelse return).?;
-        if (visual.source) |source| image = image.sub(source);
-        const rect = shape.toRect();
-        if (self.patch) |patch| {
-            return batch.drawNine(.init(image, patch), rect);
-        }
-        batch.drawImage(image, rect.min, .{ .size = rect.size });
+        visual.paint.draw(self.shape.offset(offset));
     }
 
     // 在区域中心绘制按钮文字，不切换文字流水线。
@@ -275,6 +295,8 @@ pub fn popupPosition(popup: Popup) Vector2 {
 }
 
 // 选中项和导航使用按钮下标，菜单返回配置的事件编号。
+// 不做按钮样式回退，每个按钮的配置直接决定绘制结果。
+// ZON 中逐项写明样式，重复配置可直接复制，避免隐式继承。
 pub const Menu = struct {
     pub const Nav = struct {
         pub const none: Nav = .{};
@@ -304,9 +326,8 @@ pub const Menu = struct {
     overlay: ?graphics.Color = null,
     panel: struct {
         size: Vector2 = .zero,
-        color: ?graphics.Color = null,
-        image: ?graphics.ImageId = null,
-        source: ?Rect = null,
+        paint: Paint = .{},
+        radius: f32 = 0,
     } = .{},
     title: struct {
         text: []const u8 = "",
@@ -466,7 +487,8 @@ pub const Menu = struct {
         self.drawPanel();
 
         for (self.buttons, 0..) |button, index| {
-            button.drawImage(self.buttonState(index), self.position);
+            const state = self.buttonState(index);
+            button.drawImage(state, self.position);
         }
     }
 
@@ -479,7 +501,8 @@ pub const Menu = struct {
         }
 
         for (self.buttons, 0..) |button, index| {
-            button.drawText(self.buttonState(index), self.position);
+            const state = self.buttonState(index);
+            button.drawText(state, self.position);
         }
     }
 
@@ -491,13 +514,9 @@ pub const Menu = struct {
 
     fn drawPanel(self: Menu) void {
         const rect = Rect.init(self.position, self.panel.size);
-        if (self.panel.color) |color| {
-            batch.drawRect(rect, .{ .color = color });
-        }
-
-        var image = assets.getImageById(self.panel.image orelse return).?;
-        if (self.panel.source) |source| image = image.sub(source);
-        batch.drawImage(image, rect.min, .{ .size = rect.size });
+        const shape: math.Shape = if (self.panel.radius == 0) .{ .rect = rect } //
+            else .{ .roundRect = .init(rect, self.panel.radius) };
+        self.panel.paint.draw(shape);
     }
 
     pub fn buttonState(self: Menu, index: usize) Button.State {
