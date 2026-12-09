@@ -670,6 +670,17 @@ pub const Shape = union(enum) {
         rectPair: bool = false,
     };
 
+    /// 将 Rect、Circle、RoundRect 或 Shape 转为统一形状。
+    pub fn from(value: anytype) Shape {
+        return switch (@TypeOf(value)) {
+            Shape => value,
+            Rect => .{ .rect = value },
+            Circle => .{ .circle = value },
+            RoundRect => .{ .roundRect = value },
+            else => @compileError("unsupported Shape type"),
+        };
+    }
+
     // 返回形状的中心位置。
     pub fn center(self: Shape) Vector2 {
         return switch (self) {

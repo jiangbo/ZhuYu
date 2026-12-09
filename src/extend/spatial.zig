@@ -1,3 +1,4 @@
+//! 查询和移动体接受 Rect、Circle、RoundRect 或 Shape。
 const std = @import("std");
 
 const math = @import("../internal/math.zig");
@@ -105,9 +106,10 @@ pub const Grid = struct {
         return self.indicesInCells(rawMin, Cell.fromVector(last));
     }
 
-    /// 遍历 rect 沿 move 平移的包围范围，返回候选格子下标。
+    /// 遍历 body 沿 move 平移的包围范围，返回候选格子下标。
     /// 宽高必须非负；包含仅接触边界的格子，并按地图边界裁剪。
-    pub fn indicesInSweep(self: Grid, rect: Rect, move: Vector2) IndexIter {
+    pub fn indicesInSweep(self: Grid, body: anytype, move: Vector2) IndexIter {
+        const rect = Shape.from(body).toRect();
         std.debug.assert(rect.size.x >= 0 and rect.size.y >= 0);
         const end = rect.offset(move);
         const min = rect.min.min(end.min);
@@ -133,8 +135,9 @@ pub const Grid = struct {
     }
 
     /// 将 body 限制在网格范围 [0, size) 内，返回撞到边界的最早接触。
-    pub fn sweepBounds(self: Grid, body: Shape, move: Vector2) ?Contact {
-        return sweepBoundsInRect(.init(.zero, self.size()), body, move);
+    pub fn sweepBounds(self: Grid, body: anytype, move: Vector2) ?Contact {
+        const bounds = Rect.init(.zero, self.size());
+        return sweepBoundsInRect(bounds, Shape.from(body), move);
     }
 };
 
@@ -304,8 +307,8 @@ pub fn Navigator(Agent: type, pass: fn (Agent, Vector2, Vector2) bool) type {
 
 /// 将 body 限制在 bounds 矩形内，返回撞到四条内边界的最早接触，无越界返回 null。
 /// 贴边或已越界时允许朝矩形内侧移回，仅阻挡继续向外移动。
-pub fn sweepBounds(bounds: Rect, body: Shape, move: Vector2) ?Contact {
-    return sweepBoundsInRect(bounds, body, move);
+pub fn sweepBounds(bounds: Rect, body: anytype, move: Vector2) ?Contact {
+    return sweepBoundsInRect(bounds, Shape.from(body), move);
 }
 
 fn sweepBoundsInRect(bounds: Rect, body: Shape, move: Vector2) ?Contact {
@@ -398,8 +401,8 @@ pub const Slide = struct {
     prev: ?Vector2 = null,
     stalled: bool = false,
 
-    pub fn init(body: Shape, move: Vector2) Slide {
-        return .{ .body = body, .rem = move };
+    pub fn init(body: anytype, move: Vector2) Slide {
+        return .{ .body = Shape.from(body), .rem = move };
     }
 
     /// 返回当前待扫掠的形状和剩余位移；剩余位移不超过 math.epsilon 时返回 null。
@@ -512,19 +515,20 @@ pub const SolidMask = struct {
     }
 
     /// 检查形状是否与任意实心瓦片重叠，相切不算。
-    pub fn overlaps(self: SolidMask, body: Shape) bool {
-        const isRect = body.asRect() != null;
-        var iter = self.grid.indicesInRect(body.toRect());
+    pub fn overlaps(self: SolidMask, body: anytype) bool {
+        const shape = Shape.from(body);
+        const isRect = shape.asRect() != null;
+        var iter = self.grid.indicesInRect(shape.toRect());
         while (iter.next()) |index| {
             if (!self.bits.isSet(index)) continue;
             if (isRect) return true;
-            if (overlapsRect(body, self.grid.indexToRect(index))) return true;
+            if (overlapsRect(shape, self.grid.indexToRect(index))) return true;
         }
         return false;
     }
 
     /// 按实心瓦片做连续 2D 滑墙移动，返回实际位移。
-    pub fn slide(self: SolidMask, body: Shape, move: Vector2) Vector2 {
+    pub fn slide(self: SolidMask, body: anytype, move: Vector2) Vector2 {
         var s = Slide.init(body, move);
         while (s.next()) |step| s.advance(self.sweep(step.body, step.move));
         return s.moved;
@@ -533,9 +537,9 @@ pub const SolidMask = struct {
     /// body 沿 move 平移，返回实心瓦片的最早阻挡接触，无命中时返回 null。
     /// 允许沿边滑动和相切；初始重叠时允许朝最近的边界退开。
     /// 网格外不阻挡；只查询接触，不修改形状或计算滑墙位移。
-    pub fn sweep(self: SolidMask, body: Shape, move: Vector2) ?Contact {
+    pub fn sweep(self: SolidMask, body: anytype, move: Vector2) ?Contact {
         var best: ?Contact = null;
-        var iter = self.grid.indicesInSweep(body.toRect(), move);
+        var iter = self.grid.indicesInSweep(body, move);
         while (iter.next()) |index| {
             if (!self.bits.isSet(index)) continue;
             const tile = self.grid.indexToRect(index);
@@ -669,20 +673,21 @@ pub const StaticIndex = struct {
     }
 
     /// 检查形状是否与索引中的任意有效矩形重叠，相切不算，忽略空矩形。
-    pub fn overlaps(self: StaticIndex, body: Shape) bool {
-        var iter = self.grid.indicesInRect(body.toRect());
+    pub fn overlaps(self: StaticIndex, body: anytype) bool {
+        const shape = Shape.from(body);
+        var iter = self.grid.indicesInRect(shape.toRect());
         while (iter.next()) |index| {
             for (self.idsAt(index)) |id| {
-                if (overlapsRect(body, self.rects[id])) return true;
+                if (overlapsRect(shape, self.rects[id])) return true;
             }
         }
         return false;
     }
 
     /// body 沿 move 平移，返回索引中有效矩形的最早阻挡接触，无命中返回 null。
-    pub fn sweep(self: StaticIndex, body: Shape, move: Vector2) ?Contact {
+    pub fn sweep(self: StaticIndex, body: anytype, move: Vector2) ?Contact {
         var best: ?Contact = null;
-        var iter = self.grid.indicesInSweep(body.toRect(), move);
+        var iter = self.grid.indicesInSweep(body, move);
         while (iter.next()) |index| {
             for (self.idsAt(index)) |id| {
                 const rect = self.rects[id];
@@ -695,7 +700,7 @@ pub const StaticIndex = struct {
     }
 
     /// 按索引中的有效矩形做连续 2D 滑墙移动，返回实际位移。
-    pub fn slide(self: StaticIndex, body: Shape, move: Vector2) Vector2 {
+    pub fn slide(self: StaticIndex, body: anytype, move: Vector2) Vector2 {
         var s = Slide.init(body, move);
         while (s.next()) |step| s.advance(self.sweep(step.body, step.move));
         return s.moved;
@@ -720,16 +725,17 @@ pub const Static = struct {
         self.mask.?.setCellsInRect(rect, true);
     }
 
-    pub fn overlaps(self: Static, body: Shape) bool {
+    pub fn overlaps(self: Static, body: anytype) bool {
+        const shape = Shape.from(body);
         if (self.bounds) |bounds| {
-            if (!bounds.containsRect(body.toRect())) return true;
+            if (!bounds.contains(shape)) return true;
         }
-        if (self.mask) |mask| if (mask.overlaps(body)) return true;
-        if (self.index) |index| if (index.overlaps(body)) return true;
+        if (self.mask) |mask| if (mask.overlaps(shape)) return true;
+        if (self.index) |index| if (index.overlaps(shape)) return true;
         return false;
     }
 
-    pub fn sweep(self: Static, body: Shape, move: Vector2) ?Contact {
+    pub fn sweep(self: Static, body: anytype, move: Vector2) ?Contact {
         var best: ?Contact = null;
         if (self.mask) |mask| {
             Contact.merge(&best, mask.sweep(body, move));
@@ -743,7 +749,7 @@ pub const Static = struct {
         return best;
     }
 
-    pub fn slide(self: Static, body: Shape, move: Vector2) Vector2 {
+    pub fn slide(self: Static, body: anytype, move: Vector2) Vector2 {
         var s = Slide.init(body, move);
         while (s.next()) |step| s.advance(self.sweep(step.body, step.move));
         return s.moved;
