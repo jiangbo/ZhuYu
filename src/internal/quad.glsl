@@ -75,18 +75,16 @@ flat in uint filterMode;
 out vec4 frag_color;
 
 void main() {
+    // 默认 quad 只采样视图的第 0 级 mip，无需计算导数。
 #ifdef SAMPLERS
-    // 分支之前计算导数，避免混合采样方式时依赖非一致控制流中的导数。
-    vec2 dx = dFdx(uvw.xy);
-    vec2 dy = dFdy(uvw.xy);
     vec4 sampled;
     if (filterMode == 0u) {
-        sampled = textureGrad(sampler2DArray(tex, nearestSmp), uvw, dx, dy);
+        sampled = textureLod(sampler2DArray(tex, nearestSmp), uvw, 0.0);
     } else {
-        sampled = textureGrad(sampler2DArray(tex, linearSmp), uvw, dx, dy);
+        sampled = textureLod(sampler2DArray(tex, linearSmp), uvw, 0.0);
     }
 #else
-    vec4 sampled = texture(sampler2DArray(tex, smp), uvw);
+    vec4 sampled = textureLod(sampler2DArray(tex, smp), uvw, 0.0);
 #endif
     frag_color = sampled * color + vec4(add_color * sampled.a, 0.0);
 }

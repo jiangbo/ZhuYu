@@ -51,6 +51,7 @@ pub const queryBackend = sk.gfx.queryBackend;
 var quadShader: sk.gfx.Shader = .{};
 
 // 使用默认 quad 着色器和指定混合模式创建流水线。
+// 纹理只采样视图的第 0 级 mip。
 pub fn createQuadPipeline(blend: Blend) Pipeline {
     if (quadShader.id == 0) {
         quadShader = sk.gfx.makeShader(shader.quadShaderDesc(queryBackend()));
