@@ -176,6 +176,27 @@ fn windowDeinit() void {
 // 本帧窗口尺寸是否变化，供游戏读取，帧末清除。
 pub var resized: bool = false;
 
+pub const TextEvent = union(enum) { char: u21, backspace };
+var textBuffer: [32]TextEvent = undefined;
+var textEventsOverflowed: bool = false;
+
+/// items 按到达顺序保存本帧的字符和退格，帧末或输入重置时清空。
+/// 默认使用 32 项缓冲，满后忽略后续事件。
+/// 启动前可用 .initBuffer(&buffer) 替换，缓冲由调用方持有。
+pub var textEvents: std.ArrayList(TextEvent) = .initBuffer(&textBuffer);
+
+/// 返回本帧事件。如果缓冲满后丢过事件，.items 仍可读取已保留的部分。
+pub fn checkedTextEvents() error{TextInputOverflow}![]const TextEvent {
+    if (textEventsOverflowed) return error.TextInputOverflow;
+    return textEvents.items;
+}
+
+fn appendTextEvent(event: TextEvent) void {
+    textEvents.appendBounded(event) catch {
+        textEventsOverflowed = true;
+    };
+}
+
 // 默认输入处理；应用覆盖 event 后可按需转发。
 pub fn handleEvent(ev: *const Event) void {
     touch.handleWindowEvent(ev);
@@ -184,7 +205,16 @@ pub fn handleEvent(ev: *const Event) void {
             lastDevice = .keyboard;
             // 键盘编号保持 Sokol 原值。
             const code: key.Code = @fromBackingInt(@backingInt(ev.key_code));
-            key.set(code, ev.type == .KEY_DOWN);
+            const down = ev.type == .KEY_DOWN;
+            key.set(code, down);
+            if (down and code == .BACKSPACE) appendTextEvent(.backspace);
+        },
+        .CHAR => {
+            const value = ev.char_code;
+            if (value < 0x20 or (value >= 0x7F and value <= 0x9F)) return;
+            const code = std.math.cast(u21, value) orelse return;
+            if (std.unicode.utf8ValidCodepoint(code))
+                appendTextEvent(.{ .char = code });
         },
         .MOUSE_MOVE => {
             lastDevice = .mouse;
@@ -225,7 +255,7 @@ pub fn dpiCamera() Camera {
 }
 
 pub const showCursor = sk.app.showMouse;
-pub const toggleFullScreen = sk.app.toggleFullscreen;
+pub const toggleFullscreen = sk.app.toggleFullscreen;
 pub const isFullscreen = sk.app.isFullscreen;
 pub const setTitle = sk.app.setWindowTitle;
 
@@ -320,9 +350,10 @@ pub fn anyMoved() bool {
     return mouse.moved or touch.anyMoved();
 }
 
-// 本帧是否有按压变化、鼠标移动或触点移动。
+// 本帧是否有按压变化、鼠标或触点移动、文本输入或文本溢出。
 pub fn inputChanged() bool {
-    return press.changed() or anyMoved();
+    const textChanged = textEvents.items.len != 0 or textEventsOverflowed;
+    return press.changed() or anyMoved() or textChanged;
 }
 
 fn updateInput(viewChanged: bool) void {
@@ -336,6 +367,8 @@ fn finishInput() void {
     key.pressedState = .empty;
     key.releasedState = .empty;
     key.blockedState = .empty;
+    textEvents.clearRetainingCapacity();
+    textEventsOverflowed = false;
     mouse.scrollY = 0;
     press = .{};
     mouse.moved = false;
@@ -379,6 +412,8 @@ pub const testing = if (builtin.is_test) struct {
 pub fn resetInput() void {
     touch.resetInput();
     gamepad.reset();
+    textEvents.clearRetainingCapacity();
+    textEventsOverflowed = false;
     key.physicalState = .empty;
     key.pressedState = .empty;
     key.releasedState = .empty;
