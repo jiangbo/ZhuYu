@@ -242,7 +242,7 @@ pub const storage = struct {
     }
 
     /// 使用 arena 读取二进制存档，使用结束后调用 deinit。
-    /// 字段顺序和类型必须与写入时一致。
+    /// 读取前校验字段类型的顺序和递归结构，字段名不参与校验。
     pub fn readArena(comptime T: type, path: []const u8) !Loaded(T) {
         const data = try readAll(gpa, path);
         defer gpa.free(data);
@@ -257,7 +257,8 @@ pub const storage = struct {
         return .{ .value = value, .arena = arena };
     }
 
-    /// 按字段保存二进制数据，数值使用小端序，文件末尾附加 CRC32。
+    /// 写入 ZBN0 标识、结构 hash 和二进制数据，文件末尾附加 CRC32。
+    /// 数值使用小端序。
     /// 切片先写入 u64 长度。
     /// 支持 void、数值、布尔、枚举、可选值、数组、向量、结构体、带标签联合和切片。
     /// ArrayList 只保存元素，读取后容量等于元素数量。
@@ -307,7 +308,8 @@ pub const storage = struct {
         };
     }
 
-    /// 文件头为 ZSV0 标识和小端 u32 游戏存档版本，末尾为 CRC32。
+    /// 写入 ZSV0 标识和小端 u32 游戏存档版本，随后为带结构头的编码数据。
+    /// 文件末尾附加 CRC32。
     pub fn writeSave(path: []const u8, version: u32, value: anytype) !void {
         if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
         var output = Writer.Allocating.init(gpa);
