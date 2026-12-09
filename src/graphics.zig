@@ -48,14 +48,25 @@ pub const Blend = enum {
 
 pub const queryBackend = sk.gfx.queryBackend;
 
+var quadShader: sk.gfx.Shader = .{};
+
 // 使用默认 quad 着色器和指定混合模式创建流水线。
 pub fn createQuadPipeline(blend: Blend) Pipeline {
-    const desc = shader.quadShaderDesc(queryBackend());
-    return createPipeline(desc, blend.state());
+    if (quadShader.id == 0) {
+        quadShader = sk.gfx.makeShader(shader.quadShaderDesc(queryBackend()));
+        assets.gpu.addShader(quadShader);
+    }
+    return createShaderPipeline(quadShader, blend.state());
 }
 
 // 使用引擎顶点布局和指定混合状态创建流水线，资源由 assets.gpu 统一释放。
 pub fn createPipeline(desc: ShaderDesc, blend: BlendState) Pipeline {
+    const shaderHandle = sk.gfx.makeShader(desc);
+    assets.gpu.addShader(shaderHandle);
+    return createShaderPipeline(shaderHandle, blend);
+}
+
+fn createShaderPipeline(shaderHandle: sk.gfx.Shader, blend: BlendState) Pipeline {
     var vertexLayout = sk.gfx.VertexLayoutState{};
 
     vertexLayout.attrs[0].format = .FLOAT2;
@@ -68,9 +79,6 @@ pub fn createPipeline(desc: ShaderDesc, blend: BlendState) Pipeline {
     vertexLayout.attrs[7].format = .UBYTE4N;
     vertexLayout.attrs[8].format = .FLOAT2;
     vertexLayout.buffers[0].step_func = .PER_INSTANCE;
-
-    const shaderHandle = sk.gfx.makeShader(desc);
-    assets.gpu.addShader(shaderHandle);
 
     const pipeline = sk.gfx.makePipeline(.{
         .shader = shaderHandle,
