@@ -231,6 +231,7 @@ pub const icon = struct {
 };
 
 pub const tiled = @import("tools/tiled.zig");
+pub const zon = @import("tools/zon.zig");
 
 // 根据应用模块的目标注册编译和打包步骤。
 pub const package = @import("sdk/package.zig");
