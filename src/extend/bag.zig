@@ -1,4 +1,4 @@
-//! 物品堆叠与固定槽位仓库，增减和回滚逻辑独立于界面。
+//! 物品堆叠、固定槽位仓库与快捷栏，数据操作独立于界面。
 const std = @import("std");
 
 pub fn StackT(T: type) type {
@@ -8,6 +8,53 @@ pub fn StackT(T: type) type {
 
         pub fn one(item: T) @This() {
             return .{ .item = item, .count = 1 };
+        }
+    };
+}
+
+/// 按稳定物品标识绑定，不保存库存数量或 Store 指针。
+/// 重复绑定允许存在；当前选择表示快捷槽位置。
+pub fn Hotbar(T: type, len: usize) type {
+    return struct {
+        const Self = @This();
+
+        slots: [len]?T = @splat(null),
+        selected: ?usize = null,
+
+        pub fn bind(self: *Self, index: usize, item: T) void {
+            self.slots[index] = item;
+        }
+
+        pub fn get(self: *const Self, index: usize) ?T {
+            return self.slots[index];
+        }
+
+        /// 清除绑定，保留当前选中的快捷槽位置。
+        pub fn clearAt(self: *Self, index: usize) void {
+            self.slots[index] = null;
+        }
+
+        pub fn clear(self: *Self) void {
+            @memset(&self.slots, null);
+            self.selected = null;
+        }
+
+        /// 移动绑定，目标已有绑定时交换；不改变当前选择。
+        /// 源槽为空时不操作。
+        pub fn move(self: *Self, from: usize, to: usize) void {
+            std.debug.assert(from < len and to < len);
+            if (self.slots[from] == null) return;
+            std.mem.swap(?T, &self.slots[from], &self.slots[to]);
+        }
+
+        pub fn select(self: *Self, index: ?usize) void {
+            if (index) |slot| std.debug.assert(slot < len);
+            self.selected = index;
+        }
+
+        /// 返回当前绑定的物品标识，不检查库存。
+        pub fn active(self: *const Self) ?T {
+            return self.get(self.selected orelse return null);
         }
     };
 }
@@ -25,8 +72,8 @@ pub fn Store(T: type, len: usize, limitOf: fn (T) u32) type {
             item: T,
             count: u32,
 
-            pub fn init(index: usize, item: T, count: u32) Entry {
-                return .{ .index = index, .item = item, .count = count };
+            pub fn init(index: usize, item: T, num: u32) Entry {
+                return .{ .index = index, .item = item, .count = num };
             }
         };
         pub const Patch = union(enum) { add: Entry, sub: Entry };
@@ -39,20 +86,20 @@ pub fn Store(T: type, len: usize, limitOf: fn (T) u32) type {
 
         stacks: [len]?Stack = @splat(null),
 
-        pub fn add(self: *@This(), item: T, count: u32) u32 {
-            const args: Stack = .{ .item = item, .count = count };
+        pub fn add(self: *@This(), item: T, num: u32) u32 {
+            const args: Stack = .{ .item = item, .count = num };
             return self.tryAdd(.{ .items = &.{args} }) catch unreachable;
         }
 
-        pub fn sub(self: *@This(), item: T, count: u32) u32 {
-            const args: Stack = .{ .item = item, .count = count };
+        pub fn sub(self: *@This(), item: T, num: u32) u32 {
+            const args: Stack = .{ .item = item, .count = num };
             return self.trySub(.{ .items = &.{args} }) catch unreachable;
         }
 
-        pub fn addAll(self: *@This(), item: T, count: u32) bool {
+        pub fn addAll(self: *@This(), item: T, num: u32) bool {
             var patches: [len + 1]Patch = undefined;
 
-            const args: Stack = .{ .item = item, .count = count };
+            const args: Stack = .{ .item = item, .count = num };
             const done = self.put(&patches, .{ .adds = &.{args} });
             if (done.ok) return true;
 
@@ -60,10 +107,10 @@ pub fn Store(T: type, len: usize, limitOf: fn (T) u32) type {
             return false;
         }
 
-        pub fn subAll(self: *@This(), item: T, count: u32) bool {
+        pub fn subAll(self: *@This(), item: T, num: u32) bool {
             var patches: [len + 1]Patch = undefined;
 
-            const args: Stack = .{ .item = item, .count = count };
+            const args: Stack = .{ .item = item, .count = num };
             const done = self.put(&patches, .{ .subs = &.{args} });
             if (done.ok) return true;
 
@@ -77,6 +124,16 @@ pub fn Store(T: type, len: usize, limitOf: fn (T) u32) type {
 
         pub fn getPtr(self: *@This(), index: usize) ?*Stack {
             return if (self.stacks[index]) |*stack| stack else null;
+        }
+
+        /// 返回该物品所有堆叠的总数量。
+        pub fn count(self: *const @This(), item: T) u64 {
+            var total: u64 = 0;
+            for (self.stacks) |slot| {
+                const stack = slot orelse continue;
+                if (std.meta.eql(stack.item, item)) total += stack.count;
+            }
+            return total;
         }
 
         pub fn first(self: *const @This(), item: T) ?usize {
@@ -172,12 +229,12 @@ pub fn Store(T: type, len: usize, limitOf: fn (T) u32) type {
                     const stack = self.getPtr(index) orelse continue;
                     if (!std.meta.eql(stack.item, entry.item)) continue;
 
-                    const count = @min(stack.count, remaining);
-                    const patch = self.subAt(index, count).?;
+                    const num = @min(stack.count, remaining);
+                    const patch = self.subAt(index, num).?;
                     errdefer self.putOne(.{ .add = patch });
                     if (args.buffer) |buffer|
                         try buffer.appendBounded(.{ .sub = patch });
-                    remaining -= count;
+                    remaining -= num;
                 }
                 left += remaining;
             }
@@ -200,24 +257,24 @@ pub fn Store(T: type, len: usize, limitOf: fn (T) u32) type {
             return left;
         }
 
-        pub fn subAt(self: *@This(), index: usize, count: u32) ?Entry {
-            std.debug.assert(count > 0);
+        pub fn subAt(self: *@This(), index: usize, num: u32) ?Entry {
+            std.debug.assert(num > 0);
             const stack = self.getPtr(index) orelse return null;
-            if (stack.count < count) return null;
+            if (stack.count < num) return null;
 
-            const entry = Entry.init(index, stack.item, count);
-            stack.count -= count;
+            const entry = Entry.init(index, stack.item, num);
+            stack.count -= num;
             if (stack.count == 0) self.stacks[index] = null;
             return entry;
         }
 
-        pub fn useAt(self: *@This(), index: usize, count: Stack) bool {
+        pub fn useAt(self: *@This(), index: usize, output: Stack) bool {
             var patches: [len + 1]Patch = undefined;
             var buffer = std.ArrayList(Patch).initBuffer(&patches);
 
             const taken = self.subAt(index, 1) orelse return false;
             buffer.appendAssumeCapacity(.{ .sub = taken });
-            const args: Try = .{ .buffer = &buffer, .items = &.{count} };
+            const args: Try = .{ .buffer = &buffer, .items = &.{output} };
             const left = self.tryAdd(args) catch @panic("buffer too small");
             if (left == 0) return true;
 
