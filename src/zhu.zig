@@ -150,6 +150,7 @@ pub const applyEase = core.applyEase;
 pub const dampFactor = core.dampFactor;
 pub const DateTime = platform.DateTime;
 pub const enums = core.enums;
+pub const Axis = mathMod.Axis;
 pub const Direction = mathMod.Direction;
 pub const Side = mathMod.Side;
 pub const Vector = mathMod.Vector;

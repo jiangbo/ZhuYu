@@ -18,6 +18,9 @@ pub fn sinInt(T: type, angle: f32, min: T, max: T) T {
 
 pub const epsilon = 1e-4;
 
+/// 二维平面的轴向。
+pub const Axis = enum { horizontal, vertical };
+
 /// 轴对齐区域的四侧。
 pub const Side = enum { left, right, top, bottom };
 

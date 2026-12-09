@@ -223,7 +223,8 @@ pub fn draw(option: Option) void {
     const size = Vector2.xy(cache.width, rows * cache.lineHeight + padding.y * 2);
     const stats = assets.frameStats();
     const commandStats = batch.commandStats();
-    batch.drawRect(.init(option.position, size), .{ .color = .rgba(18, 23, 28, 140) });
+    const rect = math.Rect.init(option.position, size);
+    batch.drawShape(rect, .{ .color = .rgba(18, 23, 28, 140) });
 
     if (refresh) {
         const first = batch.vertexCount();

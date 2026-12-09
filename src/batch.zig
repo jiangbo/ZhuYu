@@ -417,21 +417,23 @@ pub fn drawVertices(image: Image, items: []const Vertex, opt: VertexOption) void
 }
 
 pub fn drawDebug(rect: math.Rect) void {
-    drawRect(rect, .{ .color = .rgba(255, 0, 255, 102) });
+    drawShape(rect, .{ .color = .rgba(255, 0, 255, 102) });
 }
 
 pub const LineOption = struct { color: Color = .white, width: f32 = 1 };
 
 /// 绘制轴对齐的线
 pub fn drawAxisLine(start: Vector2, end: Vector2, option: LineOption) void {
-    const rectOption = RectOption{ .color = option.color };
+    const color = ShapeOption{ .color = option.color };
     const halfWidth = -@floor(option.width / 2);
     if (start.x == end.x) {
-        const size = Vector2.xy(option.width, end.y - start.y);
-        drawRect(.init(start.addX(halfWidth), size), rectOption);
+        const min = Vector2.xy(start.x + halfWidth, @min(start.y, end.y));
+        const size = Vector2.xy(option.width, @abs(end.y - start.y));
+        drawShape(Rect.init(min, size), color);
     } else if (start.y == end.y) {
-        const size = Vector2.xy(end.x - start.x, option.width);
-        drawRect(.init(start.addY(halfWidth), size), rectOption);
+        const min = Vector2.xy(@min(start.x, end.x), start.y + halfWidth);
+        const size = Vector2.xy(@abs(end.x - start.x), option.width);
+        drawShape(Rect.init(min, size), color);
     }
 }
 
@@ -449,28 +451,14 @@ pub fn drawLine(start: Vector2, end: Vector2, option: LineOption) void {
 
 pub fn drawRectBorder(rect: math.Rect, option: LineOption) void {
     const width = @min(option.width, @min(rect.size.x, rect.size.y) / 2);
-    const color = RectOption{ .color = option.color };
-    drawRect(.init(rect.min, .xy(rect.size.x, width)), color); // 上
+    const color = ShapeOption{ .color = option.color };
+    drawShape(Rect.init(rect.min, .xy(rect.size.x, width)), color); // 上
     var start = rect.min.addY(rect.size.y - width);
-    drawRect(.init(start, .xy(rect.size.x, width)), color); // 下
+    drawShape(Rect.init(start, .xy(rect.size.x, width)), color); // 下
     const size: Vector2 = .xy(width, rect.size.y - 2 * width);
-    drawRect(.init(rect.min.addY(width), size), color); // 左
+    drawShape(Rect.init(rect.min.addY(width), size), color); // 左
     start = rect.min.addXY(rect.size.x - width, width);
-    drawRect(.init(start, size), color); // 右
-}
-
-pub const RectOption = struct { color: Color = .white, radian: f32 = 0 };
-pub fn drawRect(rect: math.Rect, option: RectOption) void {
-    drawImage(whiteImage, rect.min, .{
-        .size = rect.size,
-        .color = option.color,
-        .radian = option.radian,
-    });
-}
-
-pub fn drawCircle(circle: math.Circle, color: Color) void {
-    const rect = circle.toRect();
-    drawImage(circleImage, rect.min, .{ .size = rect.size, .color = color });
+    drawShape(Rect.init(start, size), color); // 右
 }
 
 /// clip 与目标形状使用同一源坐标系，不参与形状布局计算。
@@ -490,7 +478,20 @@ fn drawPiece(group: *ImageGroup, image: Image, dest: Rect, option: ShapeOption) 
     });
 }
 
-pub fn drawRoundRect(shape: math.RoundRect, option: ShapeOption) void {
+/// 绘制 Rect、Circle、RoundRect 或 Shape，目标均为轴对齐形状。
+pub fn drawShape(shape: anytype, option: ShapeOption) void {
+    switch (@TypeOf(shape)) {
+        Rect => drawImageRect(whiteImage, shape, option),
+        math.Circle => drawImageRect(circleImage, shape.toRect(), option),
+        math.RoundRect => drawRoundRect(shape, option),
+        math.Shape => switch (shape) {
+            inline else => |s| drawShape(s, option),
+        },
+        else => @compileError("unsupported batch.drawShape type"),
+    }
+}
+
+fn drawRoundRect(shape: math.RoundRect, option: ShapeOption) void {
     const rect = shape.rect;
     const diameter = @min(rect.size.x, rect.size.y);
     if (diameter <= 0) return;

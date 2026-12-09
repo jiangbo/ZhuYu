@@ -22,24 +22,19 @@ pub const Paint = struct {
     source: ?Rect = null,
     patch: ?graphics.NineImage.Patch = null,
 
-    pub fn isEmpty(self: Paint) bool {
-        return self.color == null and self.image == null;
-    }
-
-    pub fn draw(self: Paint, shape: math.Shape) void {
+    /// clip 与 shape 使用同一源坐标系。
+    pub fn draw(self: Paint, shape: math.Shape, clip: ?Rect) void {
         const rect = shape.toRect();
         if (rect.size.x <= 0 or rect.size.y <= 0) return;
-        if (self.color) |color| switch (shape) {
-            .rect => |box| batch.drawRect(box, .{ .color = color }),
-            .circle => |circle| batch.drawCircle(circle, color),
-            .roundRect => |round| batch.drawRoundRect(round, .{ .color = color }),
-        };
+        if (self.color) |color| {
+            batch.drawShape(shape, .{ .color = color, .clip = clip });
+        }
         var image = assets.getImageById(self.image orelse return).?;
         if (self.source) |source| image = image.sub(source);
         if (self.patch) |patch| {
-            return batch.drawNine(.init(image, patch), rect, .{});
+            return batch.drawNine(.init(image, patch), rect, .{ .clip = clip });
         }
-        batch.drawImageRect(image, rect, .{});
+        batch.drawImageRect(image, rect, .{ .clip = clip });
     }
 };
 
@@ -98,7 +93,7 @@ pub const Fade = struct {
     pub fn draw(self: Fade, rect: Rect, color: graphics.Color) void {
         const opacity = self.alpha();
         if (opacity == 0) return;
-        batch.drawRect(rect, .{ .color = color.scaleAlpha(opacity) });
+        batch.drawShape(rect, .{ .color = color.scaleAlpha(opacity) });
     }
 };
 
@@ -140,7 +135,7 @@ pub const Button = struct {
     // 根据形状绘制背景，并在区域内绘制图片。
     pub fn drawImage(self: Button, state: State, offset: Vector2) void {
         const visual = self.style(state);
-        visual.paint.draw(self.shape.offset(offset));
+        visual.paint.draw(self.shape.offset(offset), null);
     }
 
     // 在区域中心绘制按钮文字，不切换文字流水线。
@@ -482,7 +477,7 @@ pub const Menu = struct {
     // 绘制遮罩、面板和按钮等非文字内容。
     pub fn drawImage(self: Menu) void {
         if (self.overlay) |overlay| {
-            batch.drawRect(camera.windowRect(), .{ .color = overlay });
+            batch.drawShape(camera.windowRect(), .{ .color = overlay });
         }
         self.drawPanel();
 
@@ -516,7 +511,7 @@ pub const Menu = struct {
         const rect = Rect.init(self.position, self.panel.size);
         const shape: math.Shape = if (self.panel.radius == 0) .{ .rect = rect } //
             else .{ .roundRect = .init(rect, self.panel.radius) };
-        self.panel.paint.draw(shape);
+        self.panel.paint.draw(shape, null);
     }
 
     pub fn buttonState(self: Menu, index: usize) Button.State {

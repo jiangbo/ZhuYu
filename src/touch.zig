@@ -12,6 +12,8 @@ const text = @import("text.zig");
 const graphics = @import("graphics.zig");
 
 const Color = graphics.Color;
+const Circle = math.Circle;
+const RoundRect = math.RoundRect;
 const Vector = math.Vector;
 
 const hasTouch = platform.isMobile or platform.isWeb;
@@ -834,32 +836,39 @@ pub const Gamepad = struct {
     fn drawShape(self: *const Gamepad, shape: math.Shape, down: bool) void {
         const border = if (down) self.colors.pressedBorder else self.colors.border;
         const fill = if (down) self.colors.pressedFill else self.colors.fill;
+        const option = batch.ShapeOption{ .color = fill };
         const ring = 2;
         switch (shape) {
             .circle => |circle| {
                 const center = circle.center;
-                if (down) batch.drawCircle(.init(center, circle.radius + ring), fill);
-                batch.drawCircle(circle, border);
+                if (down) {
+                    const outer = Circle.init(center, circle.radius + ring);
+                    batch.drawShape(outer, option);
+                }
+                batch.drawShape(circle, .{ .color = border });
                 const innerRadius = circle.radius - 1.5;
-                if (innerRadius > 0) batch.drawCircle(.init(center, innerRadius), fill);
+                if (innerRadius > 0) {
+                    const inner = Circle.init(center, innerRadius);
+                    batch.drawShape(inner, option);
+                }
             },
             .rect => |rect| {
-                if (down) batch.drawRect(rect.pad(.all(-ring)), .{ .color = fill });
-                batch.drawRect(rect, .{ .color = border });
-                batch.drawRect(rect.pad(.all(1.5)), .{ .color = fill });
+                if (down) batch.drawShape(rect.pad(.all(-ring)), option);
+                batch.drawShape(rect, .{ .color = border });
+                batch.drawShape(rect.pad(.all(1.5)), option);
             },
             .roundRect => |round| {
                 const rect = round.rect;
                 const radius = round.radius;
-                const option = batch.ShapeOption{ .color = fill };
                 if (down) {
-                    const outer = rect.pad(.all(-ring));
-                    batch.drawRoundRect(.init(outer, radius + ring), option);
+                    const outer = RoundRect.init(rect.pad(.all(-ring)), radius + ring);
+                    batch.drawShape(outer, option);
                 }
-                batch.drawRoundRect(round, .{ .color = border });
+                batch.drawShape(round, .{ .color = border });
                 const inner = rect.pad(.all(1.5));
                 if (inner.size.x > 0 and inner.size.y > 0) {
-                    batch.drawRoundRect(.init(inner, @max(0, radius - 1.5)), option);
+                    const inset = RoundRect.init(inner, @max(0, radius - 1.5));
+                    batch.drawShape(inset, option);
                 }
             },
         }
