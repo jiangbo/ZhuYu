@@ -48,7 +48,7 @@ const TargetCommand = struct { clearColor: ?Color, pass: RenderPass };
 const DrawCommand = struct {
     start: u32 = 0, // 起始顶点索引
     end: ?u32 = null, // 结束顶点索引，null 表示未结束。
-    view: graphics.View = .{}, // 纹理视图
+    view: graphics.View = .{}, // 纹理视图，无纹理时为空。
     pipeline: graphics.Pipeline, // 本批次使用的流水线。
     camera: Camera, // 本批次的实际渲染相机快照。
     filter: graphics.Filter, // 单采样器模式下使用的采样方式。
@@ -278,6 +278,7 @@ fn appendCommand(cmd: Command) void {
 }
 
 fn ensureDraw(image: Image) *DrawCommand {
+    std.debug.assert(image.view.id != 0 or currentPipeline != null);
     if (currentDraw()) |draw| {
         if (same(draw.view, draw.filter, image)) return draw;
         draw.end = vertexCount();
@@ -407,7 +408,9 @@ pub const VertexOption = struct {
     scale: f32 = 1,
 };
 
-// 在批次坐标中以原点为中心等比缩放，再平移。
+/// 在批次坐标中以原点为中心等比缩放，再平移。
+/// 通过 usePipeline 选择无纹理流水线后，可传入 Image.empty。
+/// 自定义着色器使用 batch 的顶点和投影 uniform 布局。
 pub fn drawVertices(image: Image, items: []const Vertex, opt: VertexOption) void {
     if (ImageGroup.safety) ImageGroup.currentId +%= 1;
     _ = ensureDraw(image);
@@ -706,28 +709,32 @@ fn doDraw(
     // Sokol 将浮点视口截断为整数，对齐必须使用同样的实际像素尺寸。
     const pixels = Vector2.xy(@trunc(viewport.x), @trunc(viewport.y));
     if (pixels.x <= 0 or pixels.y <= 0) return;
-    const size = graphics.queryViewSize(cmd.view);
     var scale = cmd.camera.scale.mul(.xy(2, -2)).div(cmd.size);
     var offset = cmd.camera.position.mul(scale).neg().addXY(-1, 1);
     if (flipY) scale.y, offset.y = .{ -scale.y, -offset.y };
+
+    var bindings = sk.gfx.Bindings{};
+    bindings.vertex_buffers[0] = vertexBuffer;
+    bindings.vertex_buffer_offsets[0] = @intCast(cmd.start * @sizeOf(Vertex));
+    var invTexSize: Vector2 = .zero;
+    if (cmd.view.id != 0) {
+        const size = graphics.queryViewSize(cmd.view);
+        invTexSize = Vector2.one.div(size);
+        bindings.views[0] = cmd.view;
+        if (options.samplers) {
+            bindings.samplers[0] = assets.sampler.nearest;
+            bindings.samplers[1] = assets.sampler.linear;
+        } else {
+            bindings.samplers[0] = assets.sampler.get(cmd.filter);
+        }
+    }
+
     const uniforms = sk.gfx.asRange(&shader.VsParams{
         .transform = .{ scale.x, scale.y, offset.x, offset.y },
         // xy 为纹理尺寸倒数，zw 为半视口像素尺寸。
-        .textureVec = .{ 1 / size.x, 1 / size.y, pixels.x / 2, pixels.y / 2 },
+        .textureVec = .{ invTexSize.x, invTexSize.y, pixels.x / 2, pixels.y / 2 },
     });
     sk.gfx.applyUniforms(shader.UB_vs_params, uniforms);
-
-    // 绑定组
-    var bindings = sk.gfx.Bindings{};
-    bindings.views[0] = cmd.view;
-    bindings.vertex_buffers[0] = vertexBuffer;
-    bindings.vertex_buffer_offsets[0] = @intCast(cmd.start * @sizeOf(Vertex));
-    if (options.samplers) {
-        bindings.samplers[0] = assets.sampler.nearest;
-        bindings.samplers[1] = assets.sampler.linear;
-    } else {
-        bindings.samplers[0] = assets.sampler.get(cmd.filter);
-    }
     sk.gfx.applyBindings(bindings);
 
     // 绘制
