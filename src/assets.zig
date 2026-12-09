@@ -700,9 +700,8 @@ pub const glyph = if (options.font == .static) struct {} else struct {
     pub fn findGlyph(code: u32) graphics.Glyph {
         if (cache.get(code)) |item| return item;
         // 图集尚未就绪时返回空字形，不生成像素，也不写入缓存。
-        const texture = sk.gfx.queryViewImage(atlasImage.view);
-        if (sk.gfx.queryImageState(texture) != .VALID) {
-            return .{ .image = .{}, .rect = .init(.zero, .zero), .advance = 0 };
+        if (!atlasImage.isReady()) {
+            return .{ .image = .{}, .rect = .zero, .advance = 0 };
         }
         var item = createGlyph(code, &buffer);
         item.image = packImage(buffer.data, item.image.size);

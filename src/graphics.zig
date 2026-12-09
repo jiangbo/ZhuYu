@@ -424,6 +424,13 @@ pub const Image = struct {
         return self.view.id != 0;
     }
 
+    /// 图形系统初始化后查询是否可绘制；图集需全部页面加载并封存。
+    pub fn isReady(self: *const Image) bool {
+        if (sk.gfx.queryViewState(self.view) != .VALID) return false;
+        const texture = sk.gfx.queryViewImage(self.view);
+        return sk.gfx.queryImageState(texture) == .VALID;
+    }
+
     pub fn withFilter(self: Image, filter: Filter) Image {
         var image = self;
         image.filter = filter;
