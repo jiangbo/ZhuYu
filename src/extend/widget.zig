@@ -38,6 +38,40 @@ pub const Paint = struct {
     }
 };
 
+/// 控件共用的默认主题，可用于快速搭建未贴图的面板、按钮和滑块。
+pub const Theme = struct {
+    overlay: Color = .gray(0, 140),
+    panel: Paint = .{ .color = .rgb(32, 36, 44) },
+    text: Color = .white,
+    button: Button.Styles = .{
+        .normal = .{
+            .paint = .{ .color = .rgb(56, 62, 74) },
+            .text = .{ .color = .white },
+        },
+        .hover = .{
+            .paint = .{ .color = .rgb(72, 80, 96) },
+            .text = .{ .color = .white },
+        },
+        .pressed = .{
+            .paint = .{ .color = .rgb(42, 46, 56) },
+            .text = .{ .color = .white },
+        },
+        .disabled = .{
+            .paint = .{ .color = .rgb(40, 44, 52) },
+            .text = .{ .color = .gray(140, 255) },
+        },
+    },
+    slider: Slider.Style = .{
+        .track = .{ .color = .rgb(48, 52, 62) },
+        .fill = .{ .color = .rgb(92, 168, 255) },
+        .knob = .{ .color = .gray(230, 255) },
+        .knobHover = .{ .color = .white },
+        .knobPressed = .{ .color = .rgb(190, 220, 255) },
+    },
+
+    pub const default: Theme = .{};
+};
+
 /// 管理画面淡出和淡入；遮罩绘制使用调用方的相机和渲染目标。
 pub const Fade = struct {
     pub const Event = enum { covered, clear };
@@ -262,6 +296,156 @@ pub const Drag = struct {
     /// 停止跟踪并保留最后一次采样，触点保持捕获直到松开。
     pub fn reset(self: *Drag) void {
         self.* = .{ .position = self.position, .offset = self.offset };
+    }
+};
+
+/// 水平或垂直滑块，支持鼠标左键与触摸拖拽。
+pub const Slider = struct {
+    pub const Style = struct {
+        track: Paint = .{},
+        fill: Paint = .{},
+        knob: Paint = .{},
+        // null 时回退，空 Paint 不绘制。
+        // knobPressed 依次回退到 knobHover、knob。
+        knobHover: ?Paint = null,
+        knobPressed: ?Paint = null,
+        trackRadius: f32 = 0,
+        knobRadius: f32 = 0,
+    };
+
+    const HitArea = struct {
+        track: Rect,
+        knob: Rect,
+
+        pub fn contains(self: HitArea, point: Vector2) bool {
+            return self.track.contains(point) or self.knob.contains(point);
+        }
+    };
+
+    // 轨道使用逻辑坐标，滑动方向上的长度必须大于手柄。
+    rect: Rect,
+    value: f32 = 0, // 当前比例，位于 [0, 1] 之间。
+    step: f32 = 0, // 比例步长，0 表示连续滑动，两个端点始终可选。
+    axis: math.Axis = .horizontal,
+    knobSize: ?Vector2 = null, // 缺省按轨道短边生成正方形手柄。
+    style: Style = Theme.default.slider,
+    drag: Drag = .{},
+    dragOrigin: f32 = 0, // 按下时对应的手柄中心坐标。
+
+    pub fn contains(self: Slider, point: Vector2) bool {
+        return self.rect.contains(point) or self.knobRect().contains(point);
+    }
+
+    /// 更新拖拽并返回本帧数值是否变化。
+    pub fn update(self: *Slider) bool {
+        std.debug.assert(std.math.isFinite(self.step) and self.step >= 0);
+        const active = self.drag.active();
+        const knob = self.knobRect();
+        const area: HitArea = .{ .track = self.rect, .knob = knob };
+        const event = self.drag.update(area, 0) orelse return false;
+        if (event == .cancelled) return false;
+        if (!active) {
+            const start = self.drag.position.sub(self.drag.offset);
+            const origin = if (knob.contains(start)) knob.center() else start;
+            self.dragOrigin = self.axisValue(origin);
+        }
+        const position = self.dragOrigin + self.axisValue(self.drag.offset);
+        if (position == self.axisValue(knob.center())) return false;
+        const next = self.valueAt(position);
+        if (next == self.value) return false;
+        self.value = next;
+        return true;
+    }
+
+    /// 返回滑块手柄的绘制与命中矩形。
+    pub fn knobRect(self: Slider) Rect {
+        std.debug.assert(self.value >= 0 and self.value <= 1);
+        const size = self.resolveKnobSize();
+        const t = self.value;
+        const travel = self.rect.size.sub(size);
+        const pos = switch (self.axis) {
+            .horizontal => Vector2.xy(
+                self.rect.min.x + travel.x * t,
+                self.rect.min.y + (self.rect.size.y - size.y) * 0.5,
+            ),
+            .vertical => Vector2.xy(
+                self.rect.min.x + (self.rect.size.x - size.x) * 0.5,
+                self.rect.min.y + travel.y * (1 - t),
+            ),
+        };
+        return .init(pos, size);
+    }
+
+    /// 绘制轨道、填充进度和滑块手柄。
+    pub fn draw(self: Slider) void {
+        const knob = self.knobRect();
+        const shape = rectShape(self.rect, self.style.trackRadius);
+        self.style.track.draw(shape, null);
+
+        if (self.value > 0) {
+            const fill = switch (self.axis) {
+                .horizontal => Rect.init(
+                    self.rect.min,
+                    .xy(knob.center().x - self.rect.min.x, self.rect.size.y),
+                ),
+                .vertical => blk: {
+                    const top = knob.center().y;
+                    const height = self.rect.max().y - top;
+                    break :blk Rect.init(
+                        .xy(self.rect.min.x, top),
+                        .xy(self.rect.size.x, height),
+                    );
+                },
+            };
+            // 按完整轨道绘制前景，裁剪到手柄中心。
+            self.style.fill.draw(shape, fill);
+        }
+
+        const area: HitArea = .{ .track = self.rect, .knob = knob };
+        const hover = window.mouse.hover(area);
+        const style = self.style;
+        const hoverPaint = style.knobHover orelse style.knob;
+        const paint = if (self.drag.active()) style.knobPressed orelse hoverPaint //
+        else if (hover) hoverPaint else style.knob;
+        paint.draw(rectShape(knob, style.knobRadius), null);
+    }
+
+    fn rectShape(rect: Rect, radius: f32) math.Shape {
+        if (radius == 0) return .{ .rect = rect };
+        const clamped = @min(radius, @min(rect.size.x, rect.size.y) * 0.5);
+        return .{ .roundRect = .init(rect, clamped) };
+    }
+
+    fn resolveKnobSize(self: Slider) Vector2 {
+        const short = @min(self.rect.size.x, self.rect.size.y);
+        const size = self.knobSize orelse Vector2.all(short);
+        std.debug.assert(size.x > 0 and size.y > 0);
+        std.debug.assert(self.axisValue(self.rect.size) > self.axisValue(size));
+        return size;
+    }
+
+    fn axisValue(self: Slider, vector: Vector2) f32 {
+        return switch (self.axis) {
+            .horizontal => vector.x,
+            .vertical => vector.y,
+        };
+    }
+
+    fn valueAt(self: Slider, position: f32) f32 {
+        const size = self.resolveKnobSize();
+        const span = self.axisValue(self.rect.size.sub(size));
+        const start = self.axisValue(self.rect.min) + self.axisValue(size) * 0.5;
+        const distance = (position - start) / span;
+        const t = switch (self.axis) {
+            .horizontal => distance,
+            .vertical => 1 - distance,
+        };
+        if (t <= 0) return 0;
+        if (t >= 1) return 1;
+        if (self.step == 0) return t;
+        const step: f64 = self.step;
+        const snapped: f32 = @floatCast(@round(@as(f64, t) / step) * step);
+        return if (1 - t <= @abs(snapped - t)) 1 else snapped;
     }
 };
 
