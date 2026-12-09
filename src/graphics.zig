@@ -410,6 +410,9 @@ pub const Filter = enum(u8) { nearest, linear };
 // 图集取样使用纹理像素，绘制区域使用相对排版起点的逻辑单位。
 pub const Glyph = struct { image: Image, rect: math.Rect, advance: f32 };
 
+/// 裁后的图片及其目标矩形。
+pub const Clipped = struct { image: Image, rect: math.Rect };
+
 pub const Image = struct {
     view: sk.gfx.View = .{},
     layer: u8 = 0, // 纹理数组层号，范围 0～255。
@@ -442,6 +445,26 @@ pub const Image = struct {
         image.offset = self.offset.add(subRect.min);
         image.size = subRect.size;
         return image;
+    }
+
+    /// 裁剪轴对齐目标，dest 与 clip 使用同一坐标系。
+    /// 空目标或无重叠时返回 null；源区域不取整。
+    /// 按结果矩形绘制；额外变换需另行处理原图中心。
+    pub fn clipTo(self: Image, dest: math.Rect, clip: math.Rect) ?Clipped {
+        if (dest.size.x <= 0 or dest.size.y <= 0) return null;
+        if (clip.contains(dest)) return .{ .image = self, .rect = dest };
+        const area = dest.overlapArea(clip) orelse return null;
+        const ratio = self.size.div(dest.size);
+        const min = area.min.sub(dest.min).mul(ratio);
+        const size = area.size.mul(ratio);
+        return .{ .image = self.sub(.init(min, size)), .rect = area };
+    }
+
+    /// 从指定侧取比例区域，0 返回 null。
+    /// 结果矩形以图片左上角为原点，尺寸未缩放。
+    pub fn fill(self: Image, from: math.Side, percent: f32) ?Clipped {
+        const whole = math.Rect.init(.zero, self.size);
+        return self.clipTo(whole, whole.part(from, percent));
     }
 
     pub fn rect(self: *const Image) math.Rect {
