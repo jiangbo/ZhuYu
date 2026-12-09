@@ -33,9 +33,9 @@ pub const Area = union(enum) {
 };
 
 pub const Visual = union(enum) {
-    /// 使用 batch.whiteImage。
+    /// 使用 batch.getWhiteImage()。
     white,
-    /// 使用 batch.circleImage，绘制前需提供圆形贴图。
+    /// 使用 batch.getCircleImage()，绘制前需提供圆形贴图。
     circle,
     image: Image,
     /// 在生命周期内依次播放一次。帧必须使用同一图集和采样方式。
@@ -332,8 +332,8 @@ pub const Emitter = struct {
         for (self.buffer[0..self.count]) |particle| {
             const t = particle.age / particle.life;
             const image = switch (options.visual) {
-                .white => batch.whiteImage,
-                .circle => batch.circleImage,
+                .white => batch.getWhiteImage(),
+                .circle => batch.getCircleImage(),
                 .image => |image| image,
                 .frames => |frames| frames[frameIndex(t, frames.len)],
             };

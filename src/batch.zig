@@ -11,6 +11,7 @@ const Camera = @import("camera.zig").Camera;
 const Image = graphics.Image;
 const ImageId = graphics.ImageId;
 const Color = graphics.Color;
+const Rect = math.Rect;
 const RenderPass = graphics.RenderPass;
 const Vector2 = math.Vector2;
 const Vertex = graphics.Vertex;
@@ -61,9 +62,8 @@ pub const ViewState = struct {
     scissor: ?math.Rect = null, // 视口逻辑坐标，null 表示整个视口。
 };
 
-pub var whiteImage: graphics.Image = .empty;
-/// 调用方可替换圆形贴图。whiteImage 仅在 init 时从圆图中心裁出。
-pub var circleImage: graphics.Image = .empty;
+var whiteImage: Image = .empty;
+var circleImage: Image = .empty;
 // 图片绘制是否默认对齐顶点到目标像素。
 pub var snap: bool = false;
 
@@ -93,6 +93,16 @@ pub fn commandStats() Stats {
         .capacity = commands.capacity,
         .peak = commandPeak,
     };
+}
+
+/// 返回默认白色图片的副本，不转移资源所有权。
+pub fn getWhiteImage() Image {
+    return whiteImage;
+}
+
+/// 返回默认圆形图片的副本，不转移资源所有权。
+pub fn getCircleImage() Image {
+    return circleImage;
 }
 
 // 命令缓冲区由调用方持有，使用期间必须保持有效。
