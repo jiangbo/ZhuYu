@@ -167,6 +167,13 @@ pub const Vector2 = extern struct {
         };
     }
 
+    pub fn axis(self: Vector2, value: Axis) f32 {
+        return switch (value) {
+            .horizontal => self.x,
+            .vertical => self.y,
+        };
+    }
+
     pub fn maxAxis(self: Vector2) f32 {
         return @max(self.x, self.y);
     }

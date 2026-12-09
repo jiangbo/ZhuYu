@@ -178,7 +178,7 @@ pub var resized: bool = false;
 
 pub const TextEvent = union(enum) { char: u21, backspace };
 var textBuffer: [32]TextEvent = undefined;
-var textEventsOverflowed: bool = false;
+var textOverflowed: bool = false;
 
 /// items 按到达顺序保存本帧的字符和退格，帧末或输入重置时清空。
 /// 默认使用 32 项缓冲，满后忽略后续事件。
@@ -187,13 +187,13 @@ pub var textEvents: std.ArrayList(TextEvent) = .initBuffer(&textBuffer);
 
 /// 返回本帧事件。如果缓冲满后丢过事件，.items 仍可读取已保留的部分。
 pub fn checkedTextEvents() error{TextInputOverflow}![]const TextEvent {
-    if (textEventsOverflowed) return error.TextInputOverflow;
+    if (textOverflowed) return error.TextInputOverflow;
     return textEvents.items;
 }
 
 fn appendTextEvent(event: TextEvent) void {
     textEvents.appendBounded(event) catch {
-        textEventsOverflowed = true;
+        textOverflowed = true;
     };
 }
 
@@ -352,7 +352,7 @@ pub fn anyMoved() bool {
 
 // 本帧是否有按压变化、鼠标或触点移动、文本输入或文本溢出。
 pub fn inputChanged() bool {
-    const textChanged = textEvents.items.len != 0 or textEventsOverflowed;
+    const textChanged = textEvents.items.len != 0 or textOverflowed;
     return press.changed() or anyMoved() or textChanged;
 }
 
@@ -368,7 +368,7 @@ fn finishInput() void {
     key.releasedState = .empty;
     key.blockedState = .empty;
     textEvents.clearRetainingCapacity();
-    textEventsOverflowed = false;
+    textOverflowed = false;
     mouse.scrollY = 0;
     press = .{};
     mouse.moved = false;
@@ -413,7 +413,7 @@ pub fn resetInput() void {
     touch.resetInput();
     gamepad.reset();
     textEvents.clearRetainingCapacity();
-    textEventsOverflowed = false;
+    textOverflowed = false;
     key.physicalState = .empty;
     key.pressedState = .empty;
     key.releasedState = .empty;

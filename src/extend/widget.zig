@@ -67,6 +67,15 @@ pub const Theme = struct {
         .knob = .{ .color = .gray(230, 255) },
         .knobHover = .{ .color = .white },
         .knobPressed = .{ .color = .rgb(190, 220, 255) },
+        .trackRadius = 5,
+        .knobRadius = 5,
+    },
+    scrollBar: Scroll.Bar.Style = .{
+        .track = .{ .color = .rgb(36, 40, 50) },
+        .thumb = .{ .color = .rgb(110, 124, 148) },
+        .thumbHover = .{ .color = .rgb(150, 168, 198) },
+        .thumbPressed = .{ .color = .white },
+        .radius = 5,
     },
 
     pub const default: Theme = .{};
@@ -347,10 +356,10 @@ pub const Slider = struct {
         if (!active) {
             const start = self.drag.position.sub(self.drag.offset);
             const origin = if (knob.contains(start)) knob.center() else start;
-            self.dragOrigin = self.axisValue(origin);
+            self.dragOrigin = origin.axis(self.axis);
         }
-        const position = self.dragOrigin + self.axisValue(self.drag.offset);
-        if (position == self.axisValue(knob.center())) return false;
+        const position = self.dragOrigin + self.drag.offset.axis(self.axis);
+        if (position == knob.center().axis(self.axis)) return false;
         const next = self.valueAt(position);
         if (next == self.value) return false;
         self.value = next;
@@ -410,31 +419,18 @@ pub const Slider = struct {
         paint.draw(rectShape(knob, style.knobRadius), null);
     }
 
-    fn rectShape(rect: Rect, radius: f32) math.Shape {
-        if (radius == 0) return .{ .rect = rect };
-        const clamped = @min(radius, @min(rect.size.x, rect.size.y) * 0.5);
-        return .{ .roundRect = .init(rect, clamped) };
-    }
-
     fn resolveKnobSize(self: Slider) Vector2 {
         const short = @min(self.rect.size.x, self.rect.size.y);
         const size = self.knobSize orelse Vector2.all(short);
         std.debug.assert(size.x > 0 and size.y > 0);
-        std.debug.assert(self.axisValue(self.rect.size) > self.axisValue(size));
+        std.debug.assert(self.rect.size.axis(self.axis) > size.axis(self.axis));
         return size;
-    }
-
-    fn axisValue(self: Slider, vector: Vector2) f32 {
-        return switch (self.axis) {
-            .horizontal => vector.x,
-            .vertical => vector.y,
-        };
     }
 
     fn valueAt(self: Slider, position: f32) f32 {
         const size = self.resolveKnobSize();
-        const span = self.axisValue(self.rect.size.sub(size));
-        const start = self.axisValue(self.rect.min) + self.axisValue(size) * 0.5;
+        const span = self.rect.size.sub(size).axis(self.axis);
+        const start = self.rect.min.axis(self.axis) + size.axis(self.axis) * 0.5;
         const distance = (position - start) / span;
         const t = switch (self.axis) {
             .horizontal => distance,
@@ -446,6 +442,172 @@ pub const Slider = struct {
         const step: f64 = self.step;
         const snapped: f32 = @floatCast(@round(@as(f64, t) / step) * step);
         return if (1 - t <= @abs(snapped - t)) 1 else snapped;
+    }
+};
+
+fn rectShape(rect: Rect, radius: f32) math.Shape {
+    if (radius == 0) return .{ .rect = rect };
+    const clamped = @min(radius, @min(rect.size.x, rect.size.y) * 0.5);
+    return .{ .roundRect = .init(rect, clamped) };
+}
+
+/// 单轴滚动区域，支持鼠标滚轮、鼠标与触摸拖拽及嵌套裁剪。
+/// rect 与窗口输入使用同一逻辑坐标，绘制时使用对应的视口和相机。
+pub const Scroll = struct {
+    pub const Clip = struct {
+        previous: ?Rect,
+
+        pub fn end(self: Clip) void {
+            _ = batch.useScissor(self.previous);
+        }
+    };
+
+    pub const Bar = struct {
+        pub const Style = struct {
+            track: Paint = .{},
+            thumb: Paint = .{},
+            // null 时回退，空 Paint 不绘制。
+            // thumbPressed 依次回退到 thumbHover、thumb。
+            thumbHover: ?Paint = null,
+            thumbPressed: ?Paint = null,
+            radius: f32 = 0,
+        };
+
+        track: Rect,
+        minLen: f32 = 24,
+        style: Style = Theme.default.scrollBar,
+    };
+
+    const DragTrack = struct { track: Rect, thumb: Rect, travel: f32 };
+
+    rect: Rect,
+    content: f32 = 0, // 内容总长度，不超过可视长度时不可滚动。
+    offset: f32 = 0, // 当前滚动偏移，位于 [0, maxOffset()]。
+    axis: math.Axis = .vertical,
+    bar: ?Bar = null, // 配置后支持拖动滑块与点击轨道跳转。
+    wheelStep: f32 = 32, // 滚轮每格滚动的逻辑单位。
+    threshold: f32 = 6, // 拖拽启动阈值，区分点击与滚动。
+    drag: Drag = .{},
+    dragOrigin: f32 = 0, // 按下时的初始滚动偏移。
+    dragBar: bool = false, // 当前拖拽是否作用于滚动条。
+    clickPos: ?Vector2 = null, // 本帧未触发滚动的点击松开位置。
+
+    pub fn maxOffset(self: Scroll) f32 {
+        std.debug.assert(self.content >= 0);
+        return @max(0, self.content - self.rect.size.axis(self.axis));
+    }
+
+    /// 处理拖拽、点击和滚轮，返回滚动偏移是否变化。
+    pub fn update(self: *Scroll) bool {
+        self.clickPos = null;
+        const before = self.offset;
+        const max = self.maxOffset();
+        self.offset = std.math.clamp(before, 0, max);
+        self.updateDrag(self.dragTrack(), max);
+
+        if (max > 0 and !self.drag.active() and window.mouse.scrollY != 0) {
+            const overBar = if (self.bar) |b| window.mouse.hover(b.track) else false;
+            if (overBar or window.mouse.hover(self.rect)) {
+                self.offset -= window.mouse.scrollY * self.wheelStep;
+            }
+        }
+        self.offset = std.math.clamp(self.offset, 0, max);
+        return self.offset != before;
+    }
+
+    fn dragTrack(self: Scroll) ?DragTrack {
+        const bar = self.bar orelse return null;
+        const thumb = self.barRect() orelse return null;
+        const travel = bar.track.size.sub(thumb.size).axis(self.axis);
+        if (travel <= 0) return null;
+        return .{ .track = bar.track, .thumb = thumb, .travel = travel };
+    }
+
+    fn updateDrag(self: *Scroll, bar: ?DragTrack, max: f32) void {
+        const starting = !self.drag.active() or (self.dragBar and bar == null);
+        if (starting) {
+            self.drag.reset();
+            // 有可拖动的轨道时，先让它认领按下的触点。
+            self.drag.press = if (bar) |b| capturePress(b.track) else null;
+            self.dragBar = self.drag.press != null;
+            self.dragOrigin = self.offset;
+        }
+
+        const onBar = self.dragBar;
+        const area = if (onBar) bar.?.track else self.rect;
+        const threshold = if (onBar) 0 else self.threshold;
+        const event = self.drag.update(area, threshold) orelse return;
+        self.dragBar = onBar and self.drag.active();
+
+        if (event == .release and !onBar and self.rect.contains(self.drag.position)) {
+            self.clickPos = self.drag.position;
+        }
+        if (event != .move and event != .drop) return;
+
+        const delta = self.drag.offset.axis(self.axis);
+        if (!onBar) {
+            self.offset = self.dragOrigin - delta;
+            return;
+        }
+        const geometry = bar.?;
+        const start = self.drag.position.sub(self.drag.offset);
+        if (starting and !geometry.thumb.contains(start)) {
+            const pos = start.sub(geometry.track.min).axis(self.axis);
+            const center = geometry.thumb.size.axis(self.axis) * 0.5;
+            const ratio = std.math.clamp((pos - center) / geometry.travel, 0, 1);
+            self.dragOrigin = ratio * max;
+        }
+        self.offset = self.dragOrigin + delta * (max / geometry.travel);
+    }
+
+    /// 裁剪到 rect 与当前裁剪区的交集，完全不可见时返回 null。
+    pub fn begin(self: Scroll) ?Clip {
+        if (self.rect.size.x <= 0 or self.rect.size.y <= 0) return null;
+        const previous = batch.queryViewState().scissor;
+        const area = if (previous) |prev|
+            prev.overlapArea(self.rect) orelse return null
+        else
+            self.rect;
+        _ = batch.useScissor(area);
+        return .{ .previous = previous };
+    }
+
+    /// 将相对内容起点的矩形换算为当前视口逻辑坐标。
+    pub fn itemRect(self: Scroll, local: Rect) Rect {
+        const shift: Vector2 = switch (self.axis) {
+            .horizontal => .xy(-self.offset, 0),
+            .vertical => .xy(0, -self.offset),
+        };
+        return local.offset(self.rect.min.add(shift));
+    }
+
+    /// 按当前滚动进度计算 bar 轨道内的滑块矩形，未配置或不可滚动时返回 null。
+    pub fn barRect(self: Scroll) ?Rect {
+        const bar = self.bar orelse return null;
+        const max = self.maxOffset();
+        if (max == 0) return null;
+        const viewLen = self.rect.size.axis(self.axis);
+        const trackLen = bar.track.size.axis(self.axis);
+        const ratioLen = trackLen * (viewLen / self.content);
+        const len = std.math.clamp(ratioLen, @min(bar.minLen, trackLen), trackLen);
+        const shift = (trackLen - len) * (self.offset / max);
+        return switch (self.axis) {
+            .horizontal => .init(bar.track.min.addX(shift), .xy(len, bar.track.size.y)),
+            .vertical => .init(bar.track.min.addY(shift), .xy(bar.track.size.x, len)),
+        };
+    }
+
+    /// 绘制已配置的滚动条轨道与滑块，未配置或不可滚动时不绘制。
+    pub fn drawBar(self: Scroll) void {
+        const bar = self.bar orelse return;
+        const thumb = self.barRect() orelse return;
+        const style = bar.style;
+        style.track.draw(rectShape(bar.track, style.radius), null);
+        const hoverPaint = style.thumbHover orelse style.thumb;
+        const paint = if (self.dragBar) style.thumbPressed orelse hoverPaint //
+        else if (window.mouse.hover(thumb)) hoverPaint //
+            else style.thumb;
+        paint.draw(rectShape(thumb, style.radius), null);
     }
 };
 
