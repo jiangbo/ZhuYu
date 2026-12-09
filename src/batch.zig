@@ -707,16 +707,13 @@ fn doDraw(
     const pixels = Vector2.xy(@trunc(viewport.x), @trunc(viewport.y));
     if (pixels.x <= 0 or pixels.y <= 0) return;
     const size = graphics.queryViewSize(cmd.view);
-    const scale = cmd.camera.scale.mul(.xy(2, -2)).div(cmd.size);
-    const offset = cmd.camera.position.mul(scale).neg();
-    var rowY = [_]f32{ 0, scale.y, offset.y + 1, pixels.y / 2 };
-    if (flipY) rowY[1], rowY[2] = .{ -rowY[1], -rowY[2] };
+    var scale = cmd.camera.scale.mul(.xy(2, -2)).div(cmd.size);
+    var offset = cmd.camera.position.mul(scale).neg().addXY(-1, 1);
+    if (flipY) scale.y, offset.y = .{ -scale.y, -offset.y };
     const uniforms = sk.gfx.asRange(&shader.VsParams{
-        // 投影行的 w 保存半视口尺寸。
-        .transformX = .{ scale.x, 0, offset.x - 1, pixels.x / 2 },
-        .transformY = rowY,
-        // xy 为纹理尺寸倒数，zw 为一个像素对应的裁剪坐标步长。
-        .textureVec = .{ 1 / size.x, 1 / size.y, 2 / pixels.x, 2 / pixels.y },
+        .transform = .{ scale.x, scale.y, offset.x, offset.y },
+        // xy 为纹理尺寸倒数，zw 为半视口像素尺寸。
+        .textureVec = .{ 1 / size.x, 1 / size.y, pixels.x / 2, pixels.y / 2 },
     });
     sk.gfx.applyUniforms(shader.UB_vs_params, uniforms);
 
