@@ -18,6 +18,9 @@ pub fn sinInt(T: type, angle: f32, min: T, max: T) T {
 
 pub const epsilon = 1e-4;
 
+/// 轴对齐区域的四侧。
+pub const Side = enum { left, right, top, bottom };
+
 pub const Direction = enum {
     left,
     right,
@@ -282,6 +285,23 @@ pub const Rect = extern struct {
         return .{
             .min = self.min.add(padding),
             .size = self.size.sub(padding.scale(2)),
+        };
+    }
+
+    /// 从指定侧取一部分，不修改原矩形，也不取整。
+    /// percent 限制到 [0, 1]。
+    /// 0 返回该侧的零面积矩形，1 返回完整矩形。
+    pub fn part(self: Rect, from: Side, percent: f32) Rect {
+        std.debug.assert(!std.math.isNan(percent));
+        const p = std.math.clamp(percent, 0, 1);
+        const w = self.size.x * p;
+        const h = self.size.y * p;
+        const pos = self.min.add(self.size.sub(.xy(w, h)));
+        return switch (from) {
+            .left => .init(self.min, .xy(w, self.size.y)),
+            .right => .init(.xy(pos.x, self.min.y), .xy(w, self.size.y)),
+            .top => .init(self.min, .xy(self.size.x, h)),
+            .bottom => .init(.xy(self.min.x, pos.y), .xy(self.size.x, h)),
         };
     }
 
