@@ -632,7 +632,7 @@ pub fn BagView(Bag: type) type {
             if (self.bagVisible and !self.drag.active()) {
                 const event = self.buttons.update(self.bag.position, .{});
                 if (event != null or self.buttons.pressed != null) {
-                    window.mouse.captured = true;
+                    window.mouse.block();
                     return if (event) |id| .{ .button = id } else null;
                 }
             }
@@ -663,7 +663,7 @@ pub fn BagView(Bag: type) type {
                     } },
                     .ui => unreachable,
                 };
-                window.mouse.captured = true;
+                window.mouse.block();
                 const state = self.dragState.?;
                 switch (dragEvent) {
                     .held, .move => return null,
@@ -695,8 +695,9 @@ pub fn BagView(Bag: type) type {
             self.dragState = null;
 
             const target = self.hitAt(window.mouse.pos) orelse return null;
-            window.mouse.captured = true;
-            if (!window.key.pressed(.MOUSE_RIGHT)) return null;
+            const right = window.key.pressed(.MOUSE_RIGHT);
+            window.mouse.block();
+            if (!right) return null;
 
             return switch (target) {
                 .bag => |index| .{ .right = .{ .bag = index } },
@@ -909,7 +910,7 @@ pub fn BagView(Bag: type) type {
         fn cancelOwner(self: *Self, owner: Owner) void {
             const state = self.dragState orelse return;
             if (state.owner() != owner) return;
-            if (state != .panel and self.drag.active()) window.mouse.captured = true;
+            if (state != .panel and self.drag.active()) window.mouse.block();
             self.drag.reset();
             self.dragState = null;
         }

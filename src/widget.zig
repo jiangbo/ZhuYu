@@ -216,7 +216,7 @@ fn capturePress(area: anytype) ?touch.Capture {
         const point = slot orelse continue;
         if (!point.canCapture()) continue;
         const contains = area.contains(point.startPosition());
-        if (contains) return touch.capture(index);
+        if (contains) if (touch.capture(index)) |cap| return cap;
     }
     return null;
 }
@@ -723,7 +723,7 @@ pub const ButtonGroup = struct {
             const start = point.startPosition().sub(origin);
             for (self.items, 0..) |button, index| {
                 if (self.isDisabled(index) or !button.shape.contains(start)) continue;
-                var press = touch.capture(slotIndex).?;
+                var press = touch.capture(slotIndex) orelse break;
                 self.selected = index;
                 const state = pressState(&press, button.shape, origin);
                 if (state == .held) self.pressed, self.touchPress = .{ index, press };

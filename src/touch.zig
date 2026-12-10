@@ -203,12 +203,14 @@ pub const gesture = struct {
     fn updateSingle() void {
         if (gesture.enabled.subsetOf(.initOne(.pinch))) return;
         clearSingle();
+        const active = if (window.mouse.blocked) slots[0..mouseIndex] else &slots;
         if (track) |*session| tracked: {
             const point = slots[session.index] orelse break :tracked;
             if (point.startTime != session.startTime or point.state == .cancelled) {
                 break :tracked;
             }
-            if (session.kind == .pending and point.captured) break :tracked;
+            const unavailable = point.captured or session.index >= active.len;
+            if (session.kind == .pending and unavailable) break :tracked;
             updatePoint(session, point);
             return;
         }
@@ -217,7 +219,7 @@ pub const gesture = struct {
             lastTap = null;
         }
 
-        for (slots, 0..) |slot, index| {
+        for (active, 0..) |slot, index| {
             const point = slot orelse continue;
             if (!point.canCapture()) continue;
             track = .{ .index = index, .startTime = point.startTime };
@@ -291,6 +293,7 @@ pub const gesture = struct {
 /// 认领本帧按下的触点，优先级由调用方的更新顺序决定。
 pub fn capture(index: usize) ?Capture {
     if (index >= slots.len) return null;
+    if (index == mouseIndex and window.mouse.blocked) return null;
     const point = &(slots[index] orelse return null);
     if (!point.canCapture()) return null;
     return claim(index);
@@ -298,6 +301,7 @@ pub fn capture(index: usize) ?Capture {
 
 fn claim(index: usize) Capture {
     slots[index].?.captured = true;
+    if (index == mouseIndex) window.key.block(&.{.MOUSE_LEFT});
     return .{ .index = index, .frame = window.frameCount };
 }
 
@@ -322,7 +326,8 @@ pub fn anyReleased() bool {
 // 按游戏逻辑坐标查询区域内未捕获的触摸和鼠标左键。
 pub fn query(area: anytype) State {
     var result: State = .{};
-    for (slots) |slot| {
+    const active = if (window.mouse.blocked) slots[0..mouseIndex] else &slots;
+    for (active) |slot| {
         const point = slot orelse continue;
         if (point.captured or !area.contains(point.pos)) continue;
         result.held = result.held or point.state == .held;
@@ -417,6 +422,9 @@ pub fn beginInput(viewChanged: bool) void {
         for (&slots) |*slot| {
             if (slot.*) |*point| point.pos = camera.pixel.toLogic(point.raw);
         }
+    }
+    if (slots[mouseIndex]) |point| {
+        if (point.captured) window.key.block(&.{.MOUSE_LEFT});
     }
     // 已认领的两指使用最新坐标，游戏当帧就能读到倍率。
     if (hasTouch and gesture.enabled.contains(.pinch)) {

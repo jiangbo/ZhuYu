@@ -367,7 +367,6 @@ fn updateInput(viewChanged: bool) void {
 fn finishInput() void {
     key.pressedState = .empty;
     key.releasedState = .empty;
-    key.blockedState = .empty;
     textEvents.clearRetainingCapacity();
     textOverflowed = false;
     mouse.rawScrollY = 0;
@@ -375,6 +374,8 @@ fn finishInput() void {
     press = .{};
     mouse.moved = false;
     touch.endInput();
+    key.blockedState = .empty;
+    mouse.blocked = false;
 
     // 根据本帧提交的虚拟键，生成下一帧的按下和释放边沿。
     const changes = key.virtualState.xorWith(key.virtualNext);
@@ -391,6 +392,7 @@ fn finishInput() void {
     action.previous = previous;
     action.state = next;
     action.next = .empty;
+    action.blocked = .empty;
     action.stickState = action.stickNext;
     action.stickNext = .zero;
     resized = false;
@@ -425,10 +427,12 @@ pub fn resetInput() void {
     action.previous = .empty;
     action.state = .empty;
     action.next = .empty;
+    action.blocked = .empty;
     action.stickState = .zero;
     action.stickNext = .zero;
     mouse.rawScrollY = 0;
     mouse.scrollY = 0;
+    mouse.blocked = false;
     press = .{};
     mouse.moved = false;
 }
@@ -574,6 +578,7 @@ pub const action = struct {
     var previous: std.EnumSet(Action) = .empty;
     var state: std.EnumSet(Action) = .empty;
     var next: std.EnumSet(Action) = .empty;
+    var blocked: std.EnumSet(Action) = .empty;
 
     var stickState: Vector = .zero;
     var stickNext: Vector = .zero;
@@ -652,22 +657,34 @@ pub const action = struct {
         press.released = press.released or !down;
     }
 
+    /// 屏蔽本帧后续对这些动作及其绑定按键的查询。
+    pub fn block(actions: []const Action) void {
+        for (actions) |id| {
+            blocked.insert(id);
+            key.block(get(id));
+        }
+    }
+
     pub fn held(id: Action) bool {
+        if (blocked.contains(id)) return false;
         return state.contains(id) or key.anyHeld(get(id));
     }
 
     pub fn pressed(id: Action) bool {
+        if (blocked.contains(id)) return false;
         const fromState = state.contains(id) and !previous.contains(id);
         return fromState or key.anyPressed(get(id));
     }
 
     pub fn released(id: Action) bool {
+        if (blocked.contains(id)) return false;
         const fromState = previous.contains(id) and !state.contains(id);
         return fromState or key.anyReleased(get(id));
     }
 
     /// 消费本帧此动作的虚拟按下及所有绑定键的实际按下。
     pub fn takePressed(id: Action) bool {
+        if (blocked.contains(id)) return false;
         var taken = false;
         if (state.contains(id) and !previous.contains(id)) {
             previous.insert(id);
@@ -681,6 +698,7 @@ pub const action = struct {
 
     /// 消费本帧此动作的虚拟松开及所有绑定键的实际松开。
     pub fn takeReleased(id: Action) bool {
+        if (blocked.contains(id)) return false;
         var taken = false;
         if (previous.contains(id) and !state.contains(id)) {
             previous.remove(id);
@@ -777,8 +795,14 @@ pub const mouse = struct {
     pub var pos: Vector = Vector.inf.neg();
     pub var rawScrollY: f32 = 0; // 本帧原始纵向滚轮增量。
     pub var scrollY: f32 = 0; // 本帧尚未消费的纵向滚轮增量。
-    /// 鼠标捕获标记，由应用读写，引擎仅提供该字段。
-    pub var captured: bool = false;
+    /// 本帧鼠标是否已被上层拦截，帧末自动重置。
+    pub var blocked: bool = false;
+
+    /// 拦截本帧后续鼠标交互：标记 blocked、消费滚轮并屏蔽鼠标按键。
+    pub fn block() void {
+        blocked, scrollY = .{ true, 0 };
+        key.block(&.{ .MOUSE_LEFT, .MOUSE_RIGHT, .MOUSE_MIDDLE });
+    }
 
     /// 消费并返回本帧纵向滚轮增量，已消费时返回 0；不修改 rawScrollY。
     pub fn takeScrollY() f32 {
