@@ -2,18 +2,26 @@
 const std = @import("std");
 const Build = std.Build;
 
+pub const Format = enum { bin, zlib };
+
 pub const Item = struct {
     input: Build.LazyPath,
     schema: ?Build.LazyPath = null, // 省略时从 ZhuYu 查找类型。
     typeName: []const u8, // 支持用点号指定嵌套声明。
-    output: []const u8, // 项目内以 .bin 或 .zlib 结尾的输出路径。
+    output: ?[]const u8 = null, // 相对输出目录，.bin/.zlib 后缀决定格式。
 };
 
-pub const Options = struct { items: []const Item };
+pub const Options = struct {
+    items: []const Item,
+    input: []const u8 = "src/zon", // 默认输出保留相对于此目录的路径。
+    output: []const u8 = "assets/zon",
+    format: Format = .bin, // 省略 Item.output 时使用。
+    name: []const u8 = "zon",
+};
 
 /// 注册 zon 命令，并按 items 顺序返回产物。
 pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) []const Build.LazyPath {
-    const step = b.step("zon", "Convert ZON assets to binary and zlib");
+    const step = b.step(opt.name, "Convert ZON assets to binary or zlib");
     const items = opt.items;
     if (items.len == 0) return &.{};
 
@@ -68,19 +76,50 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) []const Build.La
     const update = b.addUpdateSourceFiles();
     const outputs = b.graph.alloc(Build.LazyPath, items.len);
     var destinations: std.StringHashMapUnmanaged(void) = .empty;
+    checkRelative(opt.input);
+    checkRelative(opt.output);
     for (items, outputs, 0..) |item, *output, i| {
-        std.debug.assert(!std.fs.path.isAbsolute(item.output));
-        const path = b.pathResolve(&.{item.output});
+        const name = item.output orelse defaultOutput(b, opt, item.input);
+        checkRelative(name);
+        const ext = std.fs.path.extension(name);
+        std.debug.assert(std.mem.eql(u8, ext, ".bin") or std.mem.eql(u8, ext, ".zlib"));
+        const path = b.pathResolve(&.{ opt.output, name });
         const entry = destinations.getOrPut(b.allocator, path) catch @panic("OOM");
         std.debug.assert(!entry.found_existing);
         const run = b.addRunArtifact(tool);
         run.addArg(b.fmt("{d}", .{i}));
         run.addFileArg(item.input);
-        output.* = run.addOutputFileArg2(std.fs.path.basename(item.output), .{});
-        update.addCopyFileToSource(output.*, item.output);
+        output.* = run.addOutputFileArg2(std.fs.path.basename(name), .{});
+        update.addCopyFileToSource(output.*, path);
     }
     step.dependOn(&update.step);
     return outputs;
+}
+
+fn checkRelative(path: []const u8) void {
+    std.debug.assert(path.len > 0 and !std.fs.path.isAbsolute(path));
+    var parts = std.mem.tokenizeAny(u8, path, "/\\");
+    while (parts.next()) |part| std.debug.assert(!std.mem.eql(u8, part, ".."));
+}
+
+// 非项目源文件须显式指定输出。
+fn defaultOutput(b: *Build, opt: Options, input: Build.LazyPath) []const u8 {
+    const source = switch (input) {
+        .src_path => |path| blk: {
+            std.debug.assert(path.owner == b);
+            break :blk path.sub_path;
+        },
+        else => @panic("ZON input requires an explicit output path"),
+    };
+    const gpa = b.allocator;
+    const root = b.root.joinString(gpa, ".") catch @panic("OOM");
+    const relative = std.fs.path.relativeAlloc(gpa, root, null, opt.input, source) catch
+        @panic("OOM");
+    checkRelative(relative);
+    const ext = std.fs.path.extension(relative);
+    std.debug.assert(std.mem.eql(u8, ext, ".zon"));
+    const base = relative[0 .. relative.len - ext.len];
+    return b.fmt("{s}.{s}", .{ base, @tagName(opt.format) });
 }
 
 // 同一个类型文件只导入一次，即使多个转换使用它。
