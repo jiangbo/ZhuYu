@@ -1,15 +1,15 @@
 const std = @import("std");
 
-const core = @import("../internal/core.zig");
-const math = @import("../internal/math.zig");
-const window = @import("../window.zig");
-const touch = @import("../touch.zig");
-const camera = @import("../camera.zig");
-const batch = @import("../batch.zig");
-const graphics = @import("../graphics.zig");
-const text = @import("../text.zig");
-const audio = @import("../audio.zig");
-const assets = @import("../assets.zig");
+const core = @import("internal/core.zig");
+const math = @import("internal/math.zig");
+const window = @import("window.zig");
+const touch = @import("touch.zig");
+const camera = @import("camera.zig");
+const batch = @import("batch.zig");
+const graphics = @import("graphics.zig");
+const text = @import("text.zig");
+const audio = @import("audio.zig");
+const assets = @import("assets.zig");
 
 const Vector2 = math.Vector2;
 const Rect = math.Rect;
@@ -223,10 +223,10 @@ fn capturePress(area: anytype) ?touch.Capture {
 
 const PressState = enum { held, released };
 
-fn pressState(press: *touch.Capture, area: anytype) ?PressState {
+fn pressState(press: *touch.Capture, area: anytype, origin: Vector2) ?PressState {
     const point = press.update() orelse return null;
     // 滑出就取消点击，触点仍保持捕获直到松手。
-    if (!area.contains(point.pos)) return null;
+    if (!area.contains(point.pos.sub(origin))) return null;
     return switch (point.state) {
         .held => .held,
         .ended => .released,
@@ -243,14 +243,14 @@ pub const Click = struct {
     /// 按触发时机返回一次点击。移出区域后取消跟踪。
     pub fn update(self: *Click, area: anytype, trigger: Trigger) bool {
         if (self.press) |*press| {
-            const state = pressState(press, area);
+            const state = pressState(press, area, .zero);
             if (state == .held) return false;
             self.press = null;
             if (state == .released) return trigger == .release;
         }
 
         var press = capturePress(area) orelse return false;
-        const state = pressState(&press, area);
+        const state = pressState(&press, area, .zero);
         if (state == .held) self.press = press;
         return trigger == .press or state == .released;
     }
@@ -563,13 +563,14 @@ pub const Scroll = struct {
     /// 裁剪到 rect 与当前裁剪区的交集，完全不可见时返回 null。
     pub fn begin(self: Scroll) ?Clip {
         if (self.rect.size.x <= 0 or self.rect.size.y <= 0) return null;
-        const previous = batch.queryViewState().scissor;
-        const area = if (previous) |prev|
-            prev.overlapArea(self.rect) orelse return null
-        else
-            self.rect;
+        const state = batch.queryViewState();
+        const cam = camera.local() orelse state.camera;
+        const a = cam.toWindow(self.rect.min);
+        const b = cam.toWindow(self.rect.max());
+        var area: Rect = .fromMax(a.min(b), a.max(b));
+        if (state.scissor) |prev| area = prev.overlapArea(area) orelse return null;
         _ = batch.useScissor(area);
-        return .{ .previous = previous };
+        return .{ .previous = state.scissor };
     }
 
     /// 将相对内容起点的矩形换算为当前视口逻辑坐标。
@@ -635,10 +636,8 @@ pub fn popupPosition(popup: Popup) Vector2 {
     return pos.clamp(.zero, bounds.sub(popup.size).max(.zero));
 }
 
-// 选中项和导航使用按钮下标，菜单返回配置的事件编号。
-// 不做按钮样式回退，每个按钮的配置直接决定绘制结果。
-// ZON 中逐项写明样式，重复配置可直接复制，避免隐式继承。
-pub const Menu = struct {
+/// 可嵌入面板的按钮组，原点由宿主提供，不读取默认导航按键。
+pub const ButtonGroup = struct {
     pub const Nav = struct {
         pub const none: Nav = .{};
 
@@ -648,6 +647,188 @@ pub const Menu = struct {
         cancel: bool = false,
     };
 
+    // nav = null 统一表示由接收方决定默认导航
+    pub const Option = struct { nav: ?Nav = null, wrap: bool = true };
+
+    items: []const Button = &.{},
+    trigger: Click.Trigger = .release,
+    hoverSound: ?[]const u8 = null,
+    clickSound: ?[]const u8 = null,
+    disabled: []const usize = &.{},
+    selected: ?usize = 0,
+    pressed: ?usize = null,
+    touchPress: ?touch.Capture = null,
+
+    // 选择第一个可用项，并清除点击交互状态。
+    pub fn reset(self: *ButtonGroup) void {
+        self.selected = null;
+        self.down();
+        self.pressed, self.touchPress = .{ null, null };
+    }
+
+    pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) ?u16 {
+        if (self.items.len == 0) return null;
+        const previous = self.selected;
+        const clicked = self.updateTouch(origin);
+
+        const nav = option.nav orelse Nav.none;
+        self.selectByNav(nav, option.wrap);
+
+        if (nav.confirm) if (self.selected) |index| {
+            if (!self.isDisabled(index)) {
+                if (self.clickSound) |sound| audio.playSound(sound);
+                return self.items[index].event;
+            }
+        };
+
+        if (self.selected) |index| {
+            if (index != previous) if (self.hoverSound) |sound| {
+                audio.playSound(sound);
+            };
+        }
+
+        const index = clicked orelse return null;
+        if (self.clickSound) |sound| audio.playSound(sound);
+        return self.items[index].event;
+    }
+
+    // 输入位置减去宿主原点，按钮形状保持组内坐标。
+    fn updateTouch(self: *ButtonGroup, origin: Vector2) ?usize {
+        if (self.pressed) |index| active: {
+            if (index >= self.items.len or self.isDisabled(index)) break :active;
+            const press = &(self.touchPress orelse break :active);
+            const shape = self.items[index].shape;
+            const state = pressState(press, shape, origin) orelse break :active;
+            if (window.anyMoved()) self.selected = index;
+            if (state == .held) return null;
+
+            self.pressed, self.touchPress = .{ null, null };
+            const trigger = self.items[index].trigger orelse self.trigger;
+            return if (trigger == .release) index else null;
+        }
+        self.pressed, self.touchPress = .{ null, null };
+
+        var hover: ?usize = null;
+        if (window.mouse.moved) {
+            const pos = window.mouse.pos.sub(origin);
+            for (self.items, 0..) |button, index| {
+                if (self.isDisabled(index)) continue;
+                if (button.shape.contains(pos)) {
+                    hover = index;
+                    break;
+                }
+            }
+        }
+
+        for (touch.points(), 0..) |slot, slotIndex| {
+            const point = slot orelse continue;
+            if (!point.canCapture()) continue;
+            const start = point.startPosition().sub(origin);
+            for (self.items, 0..) |button, index| {
+                if (self.isDisabled(index) or !button.shape.contains(start)) continue;
+                var press = touch.capture(slotIndex).?;
+                self.selected = index;
+                const state = pressState(&press, button.shape, origin);
+                if (state == .held) self.pressed, self.touchPress = .{ index, press };
+                const trigger = button.trigger orelse self.trigger;
+                return if (trigger == .press or state == .released) index else null;
+            }
+        }
+        if (hover) |index| self.selected = index;
+        return null;
+    }
+
+    pub fn draw(self: ButtonGroup, origin: Vector2) void {
+        self.drawImage(origin);
+        self.drawText(origin);
+    }
+
+    pub fn drawImage(self: ButtonGroup, origin: Vector2) void {
+        for (self.items, 0..) |button, index| {
+            button.drawImage(self.buttonState(index), origin);
+        }
+    }
+
+    pub fn drawText(self: ButtonGroup, origin: Vector2) void {
+        for (self.items, 0..) |button, index| {
+            button.drawText(self.buttonState(index), origin);
+        }
+    }
+
+    pub fn drawLabel(self: @This(), origin: Vector2, i: usize, value: []const u8) void {
+        var button = self.items[i];
+        button.label = value;
+        button.drawText(self.buttonState(i), origin);
+    }
+
+    pub fn buttonState(self: ButtonGroup, index: usize) Button.State {
+        if (self.isDisabled(index)) return .disabled;
+        if (self.selected != index) return .normal;
+
+        if (self.touchPress) |press| {
+            if (self.pressed == index and press.held()) return .pressed;
+        }
+        return .hover;
+    }
+
+    fn isDisabled(self: ButtonGroup, index: usize) bool {
+        for (self.disabled) |d| if (d == index) return true;
+        return false;
+    }
+
+    fn selectByNav(self: *ButtonGroup, nav: Nav, wrap: bool) void {
+        if (self.items.len == 0 or nav.up == nav.down) return;
+        if (wrap) {
+            if (nav.down) self.downWrap() else self.upWrap();
+            return;
+        }
+        if (nav.down) self.down() else self.up();
+    }
+
+    fn up(self: *ButtonGroup) void {
+        var index = self.selected orelse self.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (self.isDisabled(index)) continue;
+            self.selected = index;
+            return;
+        }
+    }
+
+    fn down(self: *ButtonGroup) void {
+        const start = if (self.selected) |v| v + 1 else 0;
+        for (start..self.items.len) |index| {
+            if (self.isDisabled(index)) continue;
+            self.selected = index;
+            return;
+        }
+    }
+
+    fn upWrap(self: *ButtonGroup) void {
+        var index = self.selected orelse 0;
+        for (0..self.items.len) |_| {
+            if (index == 0) index = self.items.len;
+            index -= 1;
+            if (self.isDisabled(index)) continue;
+            self.selected = index;
+            return;
+        }
+    }
+
+    fn downWrap(self: *ButtonGroup) void {
+        var index = self.selected orelse self.items.len - 1;
+        for (0..self.items.len) |_| {
+            index += 1;
+            if (index == self.items.len) index = 0;
+            if (self.isDisabled(index)) continue;
+            self.selected = index;
+            return;
+        }
+    }
+};
+
+/// 独立菜单，负责遮罩、面板、标题、放置及默认导航与取消。
+pub const Menu = struct {
     pub const NavKeys = struct {
         // null 使用默认来源，空列表关闭对应的导航项。
         left: ?[]const window.key.Code = null,
@@ -656,11 +837,6 @@ pub const Menu = struct {
         down: ?[]const window.key.Code = null,
         confirm: ?[]const window.key.Code = null,
         cancel: ?[]const window.key.Code = null,
-    };
-
-    pub const Option = struct {
-        nav: ?Nav = null,
-        wrap: bool = true,
     };
 
     position: Vector2 = .zero,
@@ -675,17 +851,9 @@ pub const Menu = struct {
         position: Vector2 = .zero,
         option: text.Option = .{ .anchor = .center },
     } = .{},
-    buttons: []const Button = &.{},
-    // 键盘导航、鼠标和触摸点击共用的触发时机。
-    trigger: Click.Trigger = .release,
+    buttons: ButtonGroup = .{},
     navKeys: NavKeys = .{},
     cancelEvent: ?u16 = null,
-    hoverSound: ?[]const u8 = null,
-    clickSound: ?[]const u8 = null,
-    disabled: []const usize = &.{},
-    selected: ?usize = 0,
-    pressed: ?usize = null, // 菜单内按下的按钮编号。
-    touchPress: ?touch.Capture = null,
 
     pub fn init(position: Vector2, menu: Menu) Menu {
         var result = menu;
@@ -694,11 +862,8 @@ pub const Menu = struct {
         return result;
     }
 
-    // 选择第一个可用项，并清除点击交互状态。
     pub fn reset(self: *Menu) void {
-        self.selected = null;
-        self.down();
-        self.pressed, self.touchPress = .{ null, null };
+        self.buttons.reset();
     }
 
     // 在默认游戏逻辑画面内居中，不受窗口像素尺寸变化影响。
@@ -706,80 +871,20 @@ pub const Menu = struct {
         self.position = camera.place(self.panel.size, .center);
     }
 
-    pub fn update(self: *Menu, option: Option) ?u16 {
-        const previous = self.selected;
-        const clicked = self.updateTouch();
-
+    pub fn update(self: *Menu, option: ButtonGroup.Option) ?u16 {
         const nav = option.nav orelse self.defaultNav();
-        self.selectByNav(nav, option.wrap);
-
         if (nav.cancel) if (self.cancelEvent) |event| return event;
-
-        if (nav.confirm) if (self.selected) |index| {
-            if (!self.isDisabled(index)) {
-                if (self.clickSound) |sound| audio.playSound(sound);
-                return self.buttons[index].event;
-            }
-        };
-
-        if (self.selected) |index| {
-            if (index != previous) if (self.hoverSound) |sound| {
-                audio.playSound(sound);
-            };
-        }
-
-        const index = clicked orelse return null;
-        if (self.clickSound) |sound| audio.playSound(sound);
-        return self.buttons[index].event;
-    }
-
-    // 更新鼠标和触摸操作，返回本帧点击的按钮编号。
-    fn updateTouch(self: *Menu) ?usize {
-        const mouseMoved = window.mouse.moved;
-        if (self.pressed) |index| active: {
-            if (index >= self.buttons.len or self.isDisabled(index)) break :active;
-            const press = &(self.touchPress orelse break :active);
-            const shape = self.buttons[index].shape.offset(self.position);
-            const state = pressState(press, shape) orelse break :active;
-            if (window.anyMoved()) self.selected = index;
-            if (state == .held) return null;
-
-            self.pressed, self.touchPress = .{ null, null };
-            const trigger = self.buttons[index].trigger orelse self.trigger;
-            return if (trigger == .release) index else null;
-        }
-        self.pressed, self.touchPress = .{ null, null };
-
-        var hover: ?usize = null;
-        for (self.buttons, 0..) |button, index| {
-            if (self.isDisabled(index)) continue;
-            const shape = button.shape.offset(self.position);
-            if (hover == null and mouseMoved and window.mouse.hover(shape)) {
-                hover = index;
-            }
-
-            var press = capturePress(shape) orelse continue;
-            self.selected = index;
-            const state = pressState(&press, shape);
-            if (state == .held) {
-                self.pressed, self.touchPress = .{ index, press };
-            }
-            const trigger = button.trigger orelse self.trigger;
-            const clicked = trigger == .press or state == .released;
-            return if (clicked) index else null;
-        }
-        if (hover) |index| self.selected = index;
-        return null;
+        return self.buttons.update(self.position, .{ .nav = nav, .wrap = option.wrap });
     }
 
     /// 更新菜单，并将事件编号转为指定枚举。
-    pub fn updateEnum(self: *Menu, E: type, option: Option) ?E {
+    pub fn updateEnum(self: *Menu, E: type, option: ButtonGroup.Option) ?E {
         const event = self.update(option) orelse return null;
         const Tag = @typeInfo(E).@"enum".tag_type;
         return @fromBackingInt(core.toIndex(Tag, event));
     }
 
-    fn defaultNav(self: Menu) Nav {
+    fn defaultNav(self: Menu) ButtonGroup.Nav {
         return .{
             .up = self.navTriggered(.up) or self.navTriggered(.left),
             .down = self.navTriggered(.down) or self.navTriggered(.right),
@@ -793,7 +898,7 @@ pub const Menu = struct {
             return self.keysTriggered(codes);
         }
         if (window.action.getNav(nav)) |id| {
-            return switch (self.trigger) {
+            return switch (self.buttons.trigger) {
                 .press => window.action.pressed(id),
                 .release => window.action.released(id),
             };
@@ -809,7 +914,7 @@ pub const Menu = struct {
     }
 
     fn keysTriggered(self: Menu, codes: []const window.key.Code) bool {
-        return switch (self.trigger) {
+        return switch (self.buttons.trigger) {
             .press => window.key.anyPressed(codes),
             .release => window.key.anyReleased(codes),
         };
@@ -827,10 +932,7 @@ pub const Menu = struct {
         }
         self.drawPanel();
 
-        for (self.buttons, 0..) |button, index| {
-            const state = self.buttonState(index);
-            button.drawImage(state, self.position);
-        }
+        self.buttons.drawImage(self.position);
     }
 
     // 绘制标题和按钮文字，文字流水线由调用方设置。
@@ -841,16 +943,11 @@ pub const Menu = struct {
             text.draw(title.text, position, title.option);
         }
 
-        for (self.buttons, 0..) |button, index| {
-            const state = self.buttonState(index);
-            button.drawText(state, self.position);
-        }
+        self.buttons.drawText(self.position);
     }
 
     pub fn drawLabel(self: Menu, index: usize, value: []const u8) void {
-        var button = self.buttons[index];
-        button.label = value;
-        button.drawText(self.buttonState(index), self.position);
+        self.buttons.drawLabel(self.position, index, value);
     }
 
     fn drawPanel(self: Menu) void {
@@ -858,70 +955,5 @@ pub const Menu = struct {
         const shape: math.Shape = if (self.panel.radius == 0) .{ .rect = rect } //
             else .{ .roundRect = .init(rect, self.panel.radius) };
         self.panel.paint.draw(shape, null);
-    }
-
-    pub fn buttonState(self: Menu, index: usize) Button.State {
-        if (self.isDisabled(index)) return .disabled;
-        if (self.selected != index) return .normal;
-
-        if (self.touchPress) |press| {
-            if (self.pressed == index and press.held()) return .pressed;
-        }
-        return .hover;
-    }
-
-    fn isDisabled(self: Menu, index: usize) bool {
-        for (self.disabled) |d| if (d == index) return true;
-        return false;
-    }
-
-    fn selectByNav(self: *Menu, nav: Nav, wrap: bool) void {
-        if (self.buttons.len == 0 or nav.up == nav.down) return;
-        if (wrap) {
-            if (nav.down) self.downWrap() else self.upWrap();
-            return;
-        }
-        if (nav.down) self.down() else self.up();
-    }
-
-    fn up(self: *Menu) void {
-        var index = self.selected orelse self.buttons.len;
-        while (index > 0) {
-            index -= 1;
-            if (self.isDisabled(index)) continue;
-            self.selected = index;
-            return;
-        }
-    }
-
-    fn down(self: *Menu) void {
-        const start = if (self.selected) |v| v + 1 else 0;
-        for (start..self.buttons.len) |index| {
-            if (self.isDisabled(index)) continue;
-            self.selected = index;
-            return;
-        }
-    }
-
-    fn upWrap(self: *Menu) void {
-        var index = self.selected orelse 0;
-        for (0..self.buttons.len) |_| {
-            if (index == 0) index = self.buttons.len;
-            index -= 1;
-            if (self.isDisabled(index)) continue;
-            self.selected = index;
-            return;
-        }
-    }
-
-    fn downWrap(self: *Menu) void {
-        var index = self.selected orelse self.buttons.len - 1;
-        for (0..self.buttons.len) |_| {
-            index += 1;
-            if (index == self.buttons.len) index = 0;
-            if (self.isDisabled(index)) continue;
-            self.selected = index;
-            return;
-        }
     }
 };

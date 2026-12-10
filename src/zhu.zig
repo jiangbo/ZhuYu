@@ -9,6 +9,7 @@ pub const camera = cameraMod;
 pub const codec = @import("internal/codec.zig");
 pub const storage = platform.storage;
 pub const text = @import("text.zig");
+pub const widget = @import("widget.zig");
 pub const window = windowMod;
 
 const assetsMod = @import("assets.zig");
@@ -105,15 +106,11 @@ pub const sound = struct {
 pub const extend = struct {
     pub const debug = @import("extend/debug.zig");
     pub const midi = @import("extend/midi.zig");
-    pub const widget = @import("extend/widget.zig");
-    pub const bag = @import("extend/bag.zig");
+    pub const slot = @import("extend/slot.zig");
     pub const particle = @import("extend/particle.zig");
     pub const spatial = @import("extend/spatial.zig");
     pub const tiled = @import("extend/tiled.zig");
 };
-
-// 常用扩展模块，保留 extend 下的完整分类。
-pub const widget = extend.widget;
 
 pub const Image = graphicsMod.Image;
 pub const Vertex = graphicsMod.Vertex;
@@ -222,14 +219,14 @@ pub fn setup(info: std.process.Init, option: SetupOption) void {
 test "compile zhu modules" {
     std.testing.refAllDecls(@This());
 
-    std.testing.refAllDecls(extend.bag);
     std.testing.refAllDecls(extend.debug);
     std.testing.refAllDecls(extend.midi);
     std.testing.refAllDecls(extend.particle);
     std.testing.refAllDecls(extend.particle.Emitter);
+    std.testing.refAllDecls(extend.slot);
     std.testing.refAllDecls(extend.spatial);
     std.testing.refAllDecls(extend.tiled);
-    std.testing.refAllDecls(extend.widget);
+    std.testing.refAllDecls(widget);
     std.testing.refAllDecls(graphicsMod);
     std.testing.refAllDecls(storage);
     std.testing.refAllDecls(text);

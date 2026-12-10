@@ -95,6 +95,10 @@ pub const Vector2 = extern struct {
         return .{ .x = self.x + x, .y = self.y + y };
     }
 
+    pub fn move(self: *Vector2, delta: Vector2) void {
+        self.* = self.add(delta);
+    }
+
     pub fn sub(self: Vector2, other: Vector2) Vector2 {
         return .{ .x = self.x - other.x, .y = self.y - other.y };
     }

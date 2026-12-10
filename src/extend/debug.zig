@@ -199,8 +199,8 @@ pub fn draw(option: Option) void {
     }
     last = frame;
 
-    const source = batch.swapCamera(null);
-    defer _ = batch.swapCamera(source);
+    const source = camera.swapLocal(null);
+    defer _ = camera.swapLocal(source);
     const previous = batch.useCamera(.window);
     defer _ = batch.useCamera(previous);
 

@@ -1,0 +1,914 @@
+//! 固定槽位容器、带快捷栏的背包数据与统一交互控制器。
+const std = @import("std");
+
+const math = @import("../internal/math.zig");
+const batch = @import("../batch.zig");
+const camera = @import("../camera.zig");
+const graphics = @import("../graphics.zig");
+const text = @import("../text.zig");
+const window = @import("../window.zig");
+const widget = @import("../widget.zig");
+
+const Vector2 = math.Vector2;
+const Rect = math.Rect;
+
+/// 物品及其数量堆叠。
+pub fn StackT(T: type) type {
+    return struct {
+        item: T,
+        count: u32,
+
+        /// 构造指定数量的物品堆叠。
+        pub fn init(item: T, count: u32) @This() {
+            return .{ .item = item, .count = count };
+        }
+
+        /// 构造数量为 1 的物品堆叠。
+        pub fn one(item: T) @This() {
+            return .init(item, 1);
+        }
+    };
+}
+
+/// 固定槽位的物品容器，按物品各自的数量上限堆叠。
+pub fn StoreT(T: type, len: usize, limitOf: fn (T) u32) type {
+    return struct {
+        pub const Stack = StackT(T);
+        pub const Put = struct {
+            subs: []const Stack = &.{},
+            adds: []const Stack = &.{},
+        };
+        /// `put` 失败原因：`.sub` 表示缺少数量，`.add` 表示放不下的超出数量。
+        pub const Fail = union(enum) { sub: Stack, add: Stack };
+        pub const Move = enum { move, merge, clear, swap };
+
+        stacks: [len]?Stack = @splat(null),
+
+        /// 尽量放入物品（先合并同类再填空格），返回未能装下的剩余数量。
+        pub fn add(self: *@This(), item: T, num: u32) u32 {
+            if (num == 0) return 0;
+            const limit = limitOf(item);
+            std.debug.assert(limit > 0);
+
+            var left = num;
+            if (limit > 1) {
+                for (&self.stacks) |*slot| {
+                    if (left == 0) return 0;
+                    const stack = &(slot.* orelse continue);
+                    if (!std.meta.eql(stack.item, item)) continue;
+                    if (stack.count >= limit) continue;
+
+                    const moved = @min(limit - stack.count, left);
+                    stack.count += moved;
+                    left -= moved;
+                }
+            }
+            for (&self.stacks) |*slot| {
+                if (left == 0) return 0;
+                if (slot.* != null) continue;
+
+                const moved = @min(limit, left);
+                slot.* = .init(item, moved);
+                left -= moved;
+            }
+            return left;
+        }
+
+        /// 尽量扣除物品，返回还差多少未能扣足的数量。
+        pub fn sub(self: *@This(), item: T, num: u32) u32 {
+            if (num == 0) return 0;
+            var left = num;
+            for (&self.stacks) |*slot| {
+                if (left == 0) return 0;
+                const stack = &(slot.* orelse continue);
+                if (!std.meta.eql(stack.item, item)) continue;
+
+                const moved = @min(stack.count, left);
+                stack.count -= moved;
+                if (stack.count == 0) slot.* = null;
+                left -= moved;
+            }
+            return left;
+        }
+
+        /// 原子批量先扣后加；全部成功时提交并返回 null，否则保持原样并返回首个失败项。
+        pub fn put(self: *@This(), ops: Put) ?Fail {
+            var next = self.*;
+            if (next.doPut(ops)) |fail| return fail;
+            self.* = next;
+            return null;
+        }
+
+        /// 只读预演批量操作，返回是否能够完整执行，不修改当前仓库。
+        pub fn canPut(self: *const @This(), ops: Put) bool {
+            var next = self.*;
+            return next.doPut(ops) == null;
+        }
+
+        // 在当前副本上原地先扣后加，失败时会保留部分修改。
+        fn doPut(self: *@This(), ops: Put) ?Fail {
+            for (ops.subs) |s| {
+                const left = self.sub(s.item, s.count);
+                if (left != 0) return .{ .sub = .init(s.item, left) };
+            }
+            for (ops.adds) |a| {
+                const left = self.add(a.item, a.count);
+                if (left != 0) return .{ .add = .init(a.item, left) };
+            }
+            return null;
+        }
+
+        /// 原子放入全部数量，空间不足时保持原样并返回 false。
+        pub fn addAll(self: *@This(), item: T, num: u32) bool {
+            return self.put(.{ .adds = &.{.init(item, num)} }) == null;
+        }
+
+        /// 原子扣除全部数量，库存不足时保持原样并返回 false。
+        pub fn subAll(self: *@This(), item: T, num: u32) bool {
+            return self.put(.{ .subs = &.{.init(item, num)} }) == null;
+        }
+
+        /// 读取指定槽位的堆叠副本。
+        pub fn get(self: *const @This(), index: usize) ?Stack {
+            return self.stacks[index];
+        }
+
+        /// 获取指定槽位堆叠的可变指针，空槽返回 null。
+        pub fn getPtr(self: *@This(), index: usize) ?*Stack {
+            return if (self.stacks[index]) |*stack| stack else null;
+        }
+
+        /// 返回该物品所有堆叠的总数量。
+        pub fn count(self: *const @This(), item: T) u64 {
+            var total: u64 = 0;
+            for (self.stacks) |slot| {
+                const stack = slot orelse continue;
+                if (std.meta.eql(stack.item, item)) total += stack.count;
+            }
+            return total;
+        }
+
+        /// 查找第一个包含该物品的槽位索引。
+        pub fn first(self: *const @This(), item: T) ?usize {
+            for (self.stacks, 0..) |slot, index| {
+                const stack = slot orelse continue;
+                if (std.meta.eql(stack.item, item)) return index;
+            }
+            return null;
+        }
+
+        /// 查找第一个空槽位索引。
+        pub fn firstEmpty(self: *const @This()) ?usize {
+            for (self.stacks, 0..) |slot, index| {
+                if (slot == null) return index;
+            }
+            return null;
+        }
+
+        /// 清空指定槽位。
+        pub fn clearAt(self: *@This(), index: usize) void {
+            self.stacks[index] = null;
+        }
+
+        /// 清空全部槽位。
+        pub fn clear(self: *@This()) void {
+            @memset(&self.stacks, null);
+        }
+
+        /// 将源槽位移动到目标槽位（空槽移动、异物交换、同类合并），无变化返回 null。
+        pub fn move(self: *@This(), from: usize, to: usize) ?Move {
+            if (from == to) return null;
+
+            const source = self.getPtr(from) orelse return null;
+            const target = self.getPtr(to) orelse {
+                std.mem.swap(?Stack, &self.stacks[from], &self.stacks[to]);
+                return .move;
+            };
+            if (!std.meta.eql(source.item, target.item)) {
+                std.mem.swap(?Stack, &self.stacks[from], &self.stacks[to]);
+                return .swap;
+            }
+
+            const limit = limitOf(source.item);
+            std.debug.assert(limit > 0);
+            if (target.count >= limit) return null;
+
+            const moved = @min(limit - target.count, source.count);
+            target.count += moved;
+            source.count -= moved;
+            if (source.count > 0) return .merge;
+            self.stacks[from] = null;
+            return .clear;
+        }
+
+        /// 从指定槽位扣除数量，槽位为空或数量不足时保持原样并返回 false。
+        pub fn subAt(self: *@This(), index: usize, num: u32) bool {
+            std.debug.assert(num > 0);
+            const stack = self.getPtr(index) orelse return false;
+            if (stack.count < num) return false;
+
+            stack.count -= num;
+            if (stack.count == 0) self.stacks[index] = null;
+            return true;
+        }
+
+        /// 原子消耗指定槽位 1 个物品并放入产出物品，失败时保持原样并返回 false。
+        pub fn useAt(self: *@This(), index: usize, output: Stack) bool {
+            var next = self.*;
+            if (!next.subAt(index, 1)) return false;
+            if (next.add(output.item, output.count) != 0) return false;
+            self.* = next;
+            return true;
+        }
+    };
+}
+
+/// 带快捷栏的固定槽位背包；快捷栏按物品标识绑定，不随槽位移动失效。
+pub fn BagT(
+    T: type,
+    len: usize,
+    limitOf: fn (T) u32,
+    comptime option: struct {
+        hotbar: usize = 0, // 0 表示不启用快捷栏。
+        autoBind: bool = false, // 放入物品时是否自动绑定到首个空快捷槽。
+    },
+) type {
+    const barLen = option.hotbar;
+    comptime std.debug.assert(!option.autoBind or barLen > 0);
+    return struct {
+        const Self = @This();
+        pub const Stack = StackT(T);
+        pub const BarStack = struct { item: T, count: u64 };
+        pub const Store = StoreT(T, len, limitOf);
+        pub const View = BagView(Self);
+        pub const Put = Store.Put;
+        pub const Fail = Store.Fail;
+        pub const Move = Store.Move;
+
+        store: Store = .{},
+        hotbar: [barLen]?BarStack = @splat(null),
+        selected: ?usize = if (barLen > 0) 0 else null,
+
+        /// 清空库存与快捷栏，重置选中槽。
+        pub fn reset(self: *Self) void {
+            self.* = .{};
+        }
+
+        /// 尽量放入物品并按策略自动绑定到首个空快捷槽，返回未能装下的余量。
+        pub fn add(self: *Self, item: T, num: u32) u32 {
+            const left = self.store.add(item, num);
+            if (left < num) {
+                self.syncHotbar();
+                if (option.autoBind) self.bind(item);
+            }
+            return left;
+        }
+
+        /// 尽量扣除物品，返回还差多少未能扣足的数量。
+        pub fn sub(self: *Self, item: T, num: u32) u32 {
+            const left = self.store.sub(item, num);
+            if (left < num) self.syncHotbar();
+            return left;
+        }
+
+        /// 原子批量先扣后加；全部成功时提交并返回 null，否则保持原样并返回首个失败项。
+        pub fn put(self: *Self, ops: Put) ?Fail {
+            if (self.store.put(ops)) |fail| return fail;
+            self.syncHotbar();
+            if (option.autoBind) {
+                for (ops.adds) |a| if (a.count > 0) self.bind(a.item);
+            }
+            return null;
+        }
+
+        /// 只读预演批量操作，返回是否能够完整执行，不修改当前背包。
+        pub fn canPut(self: *const Self, ops: Put) bool {
+            return self.store.canPut(ops);
+        }
+
+        /// 原子放入全部数量并按策略自动绑定，空间不足时保持原样并返回 false。
+        pub fn addAll(self: *Self, item: T, num: u32) bool {
+            if (!self.store.addAll(item, num)) return false;
+            if (num > 0) {
+                self.syncHotbar();
+                if (option.autoBind) self.bind(item);
+            }
+            return true;
+        }
+
+        /// 原子扣除全部数量，库存不足时保持原样并返回 false。
+        pub fn subAll(self: *Self, item: T, num: u32) bool {
+            if (!self.store.subAll(item, num)) return false;
+            if (num > 0) self.syncHotbar();
+            return true;
+        }
+
+        /// 从指定槽位扣除数量，槽位为空或数量不足时保持原样并返回 false。
+        pub fn subAt(self: *Self, index: usize, num: u32) bool {
+            if (!self.store.subAt(index, num)) return false;
+            self.syncHotbar();
+            return true;
+        }
+
+        /// 原子消耗指定槽位 1 个物品并放入产出物品，成功时按策略自动绑定产出。
+        pub fn useAt(self: *Self, index: usize, output: Stack) bool {
+            if (!self.store.useAt(index, output)) return false;
+            self.syncHotbar();
+            if (option.autoBind and output.count > 0) self.bind(output.item);
+            return true;
+        }
+
+        /// 移动、交换或合并背包槽位。
+        pub fn move(self: *Self, from: usize, to: usize) ?Move {
+            return self.store.move(from, to);
+        }
+
+        /// 读取指定槽位的堆叠副本。
+        pub fn get(self: *const Self, index: usize) ?Stack {
+            return self.store.get(index);
+        }
+
+        /// 返回该物品所有堆叠的总数量。
+        pub fn count(self: *const Self, item: T) u64 {
+            return self.store.count(item);
+        }
+
+        /// 查找第一个包含该物品的槽位索引。
+        pub fn first(self: *const Self, item: T) ?usize {
+            return self.store.first(item);
+        }
+
+        /// 查找第一个空槽位索引。
+        pub fn firstEmpty(self: *const Self) ?usize {
+            return self.store.firstEmpty();
+        }
+
+        /// 清空指定槽位。
+        pub fn clearAt(self: *Self, index: usize) void {
+            self.store.clearAt(index);
+            self.syncHotbar();
+        }
+
+        /// 清空库存并归零快捷栏数量，保留快捷栏绑定与选中槽。
+        pub fn clear(self: *Self) void {
+            self.store.clear();
+            for (&self.hotbar) |*slot| if (slot.*) |*b| {
+                b.count = 0;
+            };
+        }
+
+        /// 按当前库存重新统计全部快捷槽数量（供读档或直接改写 store 后同步）。
+        pub fn syncHotbar(self: *Self) void {
+            for (&self.hotbar) |*slot| if (slot.*) |*b| {
+                b.count = self.store.count(b.item);
+            };
+        }
+
+        /// 自动将物品绑定到首个空快捷槽（或已耗尽的槽位）；同物品已绑定时忽略。
+        pub fn bind(self: *Self, item: T) void {
+            std.debug.assert(barLen > 0);
+            var empty: ?usize = null;
+            for (self.hotbar, 0..) |bound, i| {
+                if (bound) |b| {
+                    if (std.meta.eql(b.item, item)) return;
+                    if (empty == null and b.count == 0) empty = i;
+                } else if (empty == null) empty = i;
+            }
+            if (empty) |bar| {
+                const cnt = self.store.count(item);
+                self.hotbar[bar] = .{ .item = item, .count = cnt };
+            }
+        }
+
+        /// 将物品绑定到指定快捷槽；同物品已有绑定时先清除旧绑定。
+        pub fn bindAt(self: *Self, bar: usize, item: T) void {
+            std.debug.assert(bar < barLen);
+            for (&self.hotbar) |*slot| {
+                const bound = slot.* orelse continue;
+                if (std.meta.eql(bound.item, item)) slot.* = null;
+            }
+            const cnt = self.store.count(item);
+            self.hotbar[bar] = .{ .item = item, .count = cnt };
+        }
+
+        /// 清除指定快捷槽的绑定。
+        pub fn unbind(self: *Self, bar: usize) void {
+            std.debug.assert(bar < barLen);
+            self.hotbar[bar] = null;
+        }
+
+        /// 移动快捷槽绑定，目标已有绑定时交换；源槽为空时不操作。
+        pub fn moveBar(self: *Self, from: usize, to: usize) void {
+            std.debug.assert(from < barLen and to < barLen);
+            if (from == to or self.hotbar[from] == null) return;
+            std.mem.swap(?BarStack, &self.hotbar[from], &self.hotbar[to]);
+        }
+
+        /// 设置当前选中的快捷槽，传 null 取消选中。
+        pub fn select(self: *Self, bar: ?usize) void {
+            if (bar) |index| std.debug.assert(index < barLen);
+            self.selected = bar;
+        }
+
+        /// 循环切换当前选中的快捷槽。
+        pub fn stepBar(self: *Self, next: bool) void {
+            if (barLen == 0) return;
+            if (self.selected) |index| {
+                const step = if (next) 1 else barLen - 1;
+                self.selected = (index + step) % barLen;
+            } else {
+                self.selected = if (next) 0 else barLen - 1;
+            }
+        }
+
+        /// 返回指定快捷槽绑定的物品及库存总数量；未绑定或库存为 0 时返回 null。
+        pub fn barStack(self: *const Self, bar: usize) ?BarStack {
+            std.debug.assert(bar < barLen);
+            const stack = self.hotbar[bar] orelse return null;
+            return if (stack.count == 0) null else stack;
+        }
+
+        /// 返回当前选中快捷槽的可用物品（未绑定或库存为 0 时返回 null）。
+        pub fn active(self: *const Self) ?T {
+            const bar = self.selected orelse return null;
+            const stack = self.barStack(bar) orelse return null;
+            return stack.item;
+        }
+    };
+}
+
+/// 槽位面板的布局、样式与基础绘制。
+pub const Panel = struct {
+    position: Vector2 = .zero,
+    size: Vector2,
+    slotSize: Vector2,
+    slots: []const Vector2,
+    columns: usize = 0, // 0 表示单行。
+    draggable: bool = false,
+    panel: widget.Paint = .{},
+    slot: widget.Paint = .{},
+    selected: widget.Paint = .{},
+    iconSize: ?Vector2 = null, // null 使用图标原尺寸居中。
+    countOption: text.Option = .{ .offset = .all(-1), .anchor = .one },
+
+    /// 返回槽位相对面板原点的局部矩形。
+    pub fn localRect(self: Panel, index: usize) Rect {
+        return .init(self.slots[index], self.slotSize);
+    }
+
+    /// 返回槽位在窗口逻辑坐标中的矩形。
+    pub fn rect(self: Panel, index: usize) Rect {
+        return self.localRect(index).offset(self.position);
+    }
+
+    /// 返回面板在窗口逻辑坐标中的矩形。
+    pub fn bounds(self: Panel) Rect {
+        return .init(self.position, self.size);
+    }
+
+    /// 返回包含指定逻辑坐标的槽位索引。
+    pub fn hitSlot(self: Panel, pos: Vector2) ?usize {
+        const local = pos.sub(self.position);
+        for (0..self.slots.len) |i| {
+            if (self.localRect(i).contains(local)) return i;
+        }
+        return null;
+    }
+
+    fn drawFrame(self: Panel, selected: ?usize, count: usize) void {
+        self.panel.draw(.{ .rect = .init(.zero, self.size) }, null);
+        for (0..count) |i| {
+            const r = self.localRect(i);
+            self.slot.draw(.{ .rect = r }, null);
+            if (selected == i) self.selected.draw(.{ .rect = r }, null);
+        }
+    }
+
+    fn drawIcon(self: Panel, index: usize, image: graphics.Image) void {
+        batch.drawImage(image, self.localRect(index).center(), .{
+            .size = self.iconSize,
+            .anchor = .center,
+        });
+    }
+
+    fn drawCount(self: Panel, index: usize, count: u64) void {
+        const pos = self.localRect(index).max();
+        text.drawFmt("{d}", .{count}, pos, self.countOption);
+    }
+};
+
+pub const Owner = enum { bag, bar };
+pub const Slot = union(Owner) { bag: usize, bar: usize };
+pub const Click = union(enum) { left: Slot, right: Slot, button: u16 };
+
+pub const PageText = struct {
+    position: Vector2,
+    option: text.Option = .{ .anchor = .center },
+};
+
+/// 背包与快捷栏的统一交互与绘制控制器（不含按键映射、Tooltip 与业务提示）。
+pub fn BagView(Bag: type) type {
+    const T = @FieldType(Bag.Stack, "item");
+    const bagLen = @typeInfo(@FieldType(Bag.Store, "stacks")).array.len;
+    const barLen = @typeInfo(@FieldType(Bag, "hotbar")).array.len;
+    return struct {
+        const Self = @This();
+        const DragStack = struct { item: T, count: u64 };
+        const Hit = union(enum) { bag: usize, bar: usize, panel: Owner, ui };
+        const DragState = union(enum) {
+            panel: Owner,
+            bag: struct { index: usize, item: ?T },
+            bar: struct { index: usize, item: ?T },
+
+            fn owner(self: @This()) Owner {
+                return switch (self) {
+                    .panel => |o| o,
+                    .bag => .bag,
+                    .bar => .bar,
+                };
+            }
+
+            fn hit(self: @This()) Hit {
+                return switch (self) {
+                    .panel => |o| .{ .panel = o },
+                    .bag => |s| .{ .bag = s.index },
+                    .bar => |s| .{ .bar = s.index },
+                };
+            }
+        };
+
+        bag: Panel,
+        bar: Panel,
+        buttons: widget.ButtonGroup = .{},
+        pageText: ?PageText = null,
+        page: usize = 0,
+        bagVisible: bool = false,
+        barVisible: bool = true,
+        focus: ?usize = null,
+        dragColor: graphics.Color = graphics.Color.white.withAlpha(0.6),
+        dragThreshold: f32 = 4,
+        drag: widget.Drag = .{},
+        dragState: ?DragState = null,
+        updatedFrame: u64 = 0,
+
+        /// 重置页码、显隐、焦点、按钮与拖拽状态。
+        pub fn reset(self: *Self) void {
+            self.page = 0;
+            self.bagVisible = false;
+            self.barVisible = true;
+            self.focus = null;
+            self.buttons.reset();
+            self.drag = .{};
+            self.dragState = null;
+            self.updatedFrame = 0;
+        }
+
+        /// 关闭背包并重置菜单及归属于背包的拖拽。
+        pub fn closeBag(self: *Self) void {
+            self.bagVisible = false;
+            self.focus = null;
+            self.buttons.reset();
+            self.cancelOwner(.bag);
+        }
+
+        /// 切换背包显隐。
+        pub fn toggleBag(self: *Self) void {
+            if (self.bagVisible) self.closeBag() else self.bagVisible = true;
+        }
+
+        /// 切换快捷栏显隐，隐藏时取消归属于快捷栏的拖拽。
+        pub fn toggleBar(self: *Self) void {
+            self.barVisible = !self.barVisible;
+            if (!self.barVisible) self.cancelOwner(.bar);
+        }
+
+        /// 返回背包总页数（按背包容量与每页槽位数向上取整）。
+        pub fn pageCount(self: Self) usize {
+            const pageSize = self.bag.slots.len;
+            if (pageSize == 0 or bagLen == 0) return 1;
+            return (bagLen + pageSize - 1) / pageSize;
+        }
+
+        /// 翻页；keepFocus 为 true 时保持当前页内焦点位置。
+        pub fn turnPage(self: *Self, next: bool, keepFocus: bool) void {
+            const prev = self.page;
+            self.page = if (next) @min(prev + 1, self.pageCount() - 1) else prev -| 1;
+            if (self.page == prev) return;
+            const count = self.pageSlots();
+            if (!keepFocus or count == 0) {
+                self.focus = null;
+                return;
+            }
+            const pageSize = self.bag.slots.len;
+            const local = @min((self.focus orelse 0) % pageSize, count - 1);
+            self.focus = self.page * pageSize + local;
+        }
+
+        /// 按网格方向步进背包焦点；无当前焦点时定位到当前页首格。
+        pub fn stepFocus(self: *Self, dx: i32, dy: i32) void {
+            const count = self.pageSlots();
+            if (count == 0 or (dx == 0 and dy == 0)) return;
+            const pageSize = self.bag.slots.len;
+            const first = self.page * pageSize;
+            const current = self.focus orelse {
+                self.focus = first;
+                return;
+            };
+            const index = @min(current -| first, count - 1);
+            const cols = if (self.bag.columns == 0) pageSize else self.bag.columns;
+            const rows = (count + cols - 1) / cols;
+            const maxCol: i32 = @intCast(cols - 1);
+            const maxRow: i32 = @intCast(rows - 1);
+            const col: i32 = @intCast(index % cols);
+            const row: i32 = @intCast(index / cols);
+            const x: usize = @intCast(std.math.clamp(col + dx, 0, maxCol));
+            const y: usize = @intCast(std.math.clamp(row + dy, 0, maxRow));
+            self.focus = first + @min(y * cols + x, count - 1);
+        }
+
+        /// 每帧更新面板按钮、拖动、槽位拖放与点击；直接更新 bag 并返回点击结果。
+        pub fn update(self: *Self, bag: *Bag) ?Click {
+            self.updatedFrame = window.frameCount;
+            if (self.bagVisible and !self.drag.active()) {
+                const event = self.buttons.update(self.bag.position, .{});
+                if (event != null or self.buttons.pressed != null) {
+                    window.mouse.captured = true;
+                    return if (event) |id| .{ .button = id } else null;
+                }
+            }
+
+            const Area = struct {
+                view: *Self,
+                hit: ?Hit = null,
+
+                pub fn contains(area: *@This(), pos: Vector2) bool {
+                    const hit = area.view.hitAt(pos) orelse return false;
+                    if (hit == .ui) return false;
+                    area.hit = hit;
+                    return true;
+                }
+            };
+
+            var area: Area = .{ .view = self };
+            if (self.drag.update(&area, self.dragThreshold)) |dragEvent| {
+                if (area.hit) |h| self.dragState = switch (h) {
+                    .panel => |o| .{ .panel = o },
+                    .bag => |i| .{ .bag = .{
+                        .index = i,
+                        .item = if (bag.get(i)) |s| s.item else null,
+                    } },
+                    .bar => |i| .{ .bar = .{
+                        .index = i,
+                        .item = if (bag.barStack(i)) |s| s.item else null,
+                    } },
+                    .ui => unreachable,
+                };
+                window.mouse.captured = true;
+                const state = self.dragState.?;
+                switch (dragEvent) {
+                    .held, .move => return null,
+                    .release => {
+                        self.dragState = null;
+                        const to = self.hitAt(self.drag.position);
+                        if (!std.meta.eql(to, @as(?Hit, state.hit()))) return null;
+                        switch (state) {
+                            .bag => |s| return .{ .left = .{ .bag = s.index } },
+                            .bar => |s| {
+                                bag.select(s.index);
+                                return .{ .left = .{ .bar = s.index } };
+                            },
+                            .panel => return null,
+                        }
+                    },
+                    .drop => {
+                        self.dragState = null;
+                        const to = self.hitAt(self.drag.position);
+                        self.finishDrop(bag, state, to);
+                        return null;
+                    },
+                    .cancelled => {
+                        self.dragState = null;
+                        return null;
+                    },
+                }
+            }
+            self.dragState = null;
+
+            const target = self.hitAt(window.mouse.pos) orelse return null;
+            window.mouse.captured = true;
+            if (!window.key.pressed(.MOUSE_RIGHT)) return null;
+
+            return switch (target) {
+                .bag => |index| .{ .right = .{ .bag = index } },
+                .bar => |bar| .{ .right = .{ .bar = bar } },
+                else => null,
+            };
+        }
+
+        /// 绘制快捷栏、背包面板与拖拽预览；icons 需提供 `icon(item) Image`。
+        pub fn draw(self: Self, bag: *const Bag, icons: anytype) void {
+            if (self.barVisible) self.drawBar(bag, icons);
+            if (self.bagVisible) self.drawBag(bag, icons);
+            self.drawDrag(bag, icons);
+        }
+
+        /// 绘制背包面板、槽位、物品图标、数量与可选页码。
+        pub fn drawBag(self: Self, bag: *const Bag, icons: anytype) void {
+            const previous = camera.swapLocal(.windowAt(self.panelPos(.bag)));
+            defer _ = camera.swapLocal(previous);
+
+            const pageSize = self.bag.slots.len;
+            const first = self.page * pageSize;
+            const count = self.pageSlots();
+            const selected = if (self.focus) |f|
+                if (f >= first and f < first + count) f - first else null
+            else
+                null;
+            self.bag.drawFrame(selected, count);
+
+            const hidden = self.hiddenIndex(bag, .bag);
+            for (0..count) |i| {
+                const stack = bag.get(first + i) orelse continue;
+                if (hidden == first + i) continue;
+                self.bag.drawIcon(i, icons.icon(stack.item));
+            }
+            for (0..count) |i| {
+                const stack = bag.get(first + i) orelse continue;
+                if (stack.count <= 1 or hidden == first + i) continue;
+                self.bag.drawCount(i, stack.count);
+            }
+            if (self.pageText) |pt| {
+                const args = .{ self.page + 1, self.pageCount() };
+                text.drawFmt("{d}/{d}", args, pt.position, pt.option);
+            }
+            self.buttons.draw(.zero);
+        }
+
+        /// 绘制快捷栏面板、槽位、选中框、物品图标与数量。
+        pub fn drawBar(self: Self, bag: *const Bag, icons: anytype) void {
+            const previous = camera.swapLocal(.windowAt(self.panelPos(.bar)));
+            defer _ = camera.swapLocal(previous);
+
+            const count = @min(self.bar.slots.len, barLen);
+            self.bar.drawFrame(bag.selected, count);
+
+            const hidden = self.hiddenIndex(bag, .bar);
+            for (0..count) |i| {
+                const stack = bag.barStack(i) orelse continue;
+                if (hidden == i) continue;
+                self.bar.drawIcon(i, icons.icon(stack.item));
+            }
+            for (0..count) |i| {
+                const stack = bag.barStack(i) orelse continue;
+                if (stack.count <= 1 or hidden == i) continue;
+                self.bar.drawCount(i, stack.count);
+            }
+        }
+
+        /// 绘制正在拖动的物品半透明预览与数量。
+        pub fn drawDrag(self: Self, bag: *const Bag, icons: anytype) void {
+            const stack = self.activeDragStack(bag) orelse return;
+            const pos = self.drag.position;
+            const size = self.bag.slotSize;
+            batch.drawImage(icons.icon(stack.item), pos, .{
+                .size = size,
+                .anchor = .center,
+                .color = self.dragColor,
+            });
+            if (stack.count <= 1) return;
+            const rect = Rect.init(pos.sub(size.scale(0.5)), size);
+            text.drawFmt("{d}", .{stack.count}, rect.max(), self.bag.countOption);
+        }
+
+        /// 正在拖动指定面板时返回累计偏移，否则返回零向量。
+        pub fn panelOffset(self: Self, owner: Owner) Vector2 {
+            if (!self.drag.active() or !self.drag.started) return .zero;
+            return switch (self.dragState orelse return .zero) {
+                .panel => |o| if (o == owner) self.drag.offset else .zero,
+                else => .zero,
+            };
+        }
+
+        /// 返回包含当前拖动偏移的面板绘制原点。
+        pub fn panelPos(self: Self, owner: Owner) Vector2 {
+            const base = if (owner == .bag) self.bag.position else self.bar.position;
+            return base.add(self.panelOffset(owner));
+        }
+
+        /// 是否正处于拖拽或按住按钮的交互状态。
+        pub fn busy(self: Self) bool {
+            return self.drag.active() or self.buttons.pressed != null;
+        }
+
+        /// 本帧已更新且未处于拖拽或按住状态（适合显示 Tooltip 等悬停反馈）。
+        pub fn idle(self: Self) bool {
+            return !self.busy() and self.updatedFrame == window.frameCount;
+        }
+
+        /// 返回当前鼠标悬停的槽位（交互期间、未更新帧或非鼠标设备返回 null）。
+        pub fn hover(self: Self) ?Slot {
+            if (!self.idle() or window.lastDevice != .mouse) return null;
+            return switch (self.hitAt(window.mouse.pos) orelse return null) {
+                .bag => |index| .{ .bag = index },
+                .bar => |bar| .{ .bar = bar },
+                else => null,
+            };
+        }
+
+        fn finishDrop(self: *Self, bag: *Bag, state: DragState, to: ?Hit) void {
+            switch (state) {
+                .panel => |o| switch (o) {
+                    .bag => self.bag.position.move(self.drag.offset),
+                    .bar => self.bar.position.move(self.drag.offset),
+                },
+                .bag => |s| {
+                    self.focus = null;
+                    const stack = validStack(bag, state) orelse return;
+                    switch (to orelse .ui) {
+                        .bag => |dst| _ = bag.move(s.index, dst),
+                        .bar => |bar| bag.bindAt(bar, stack.item),
+                        else => {},
+                    }
+                },
+                .bar => |s| {
+                    self.focus = null;
+                    _ = validStack(bag, state) orelse return;
+                    switch (to orelse .ui) {
+                        .bar => |dst| bag.moveBar(s.index, dst),
+                        .bag => {},
+                        else => bag.unbind(s.index),
+                    }
+                },
+            }
+        }
+
+        fn activeDragStack(self: Self, bag: *const Bag) ?DragStack {
+            if (!self.drag.active() or !self.drag.started) return null;
+            return validStack(bag, self.dragState orelse return null);
+        }
+
+        fn hiddenIndex(self: Self, bag: *const Bag, owner: Owner) ?usize {
+            if (self.activeDragStack(bag) == null) return null;
+            return switch (self.dragState.?) {
+                .bag => |s| if (owner == .bag) s.index else null,
+                .bar => |s| if (owner == .bar) s.index else null,
+                .panel => null,
+            };
+        }
+
+        fn validStack(bag: *const Bag, state: DragState) ?DragStack {
+            switch (state) {
+                .bag => |s| {
+                    const expected = s.item orelse return null;
+                    const cur = bag.get(s.index) orelse return null;
+                    if (!std.meta.eql(cur.item, expected)) return null;
+                    return .{ .item = cur.item, .count = cur.count };
+                },
+                .bar => |s| {
+                    const expected = s.item orelse return null;
+                    const cur = bag.barStack(s.index) orelse return null;
+                    if (!std.meta.eql(cur.item, expected)) return null;
+                    return .{ .item = cur.item, .count = cur.count };
+                },
+                .panel => return null,
+            }
+        }
+
+        fn pageSlots(self: Self) usize {
+            const first = self.page * self.bag.slots.len;
+            return @min(self.bag.slots.len, bagLen -| first);
+        }
+
+        fn hitAt(self: Self, pos: Vector2) ?Hit {
+            if (self.bagVisible) {
+                const local = pos.sub(self.bag.position);
+                for (self.buttons.items) |button| {
+                    if (button.shape.contains(local)) return .ui;
+                }
+                if (self.bag.bounds().contains(pos)) {
+                    if (self.bag.hitSlot(pos)) |i| {
+                        if (i < self.pageSlots()) {
+                            return .{ .bag = self.page * self.bag.slots.len + i };
+                        }
+                    }
+                    return if (self.bag.draggable) .{ .panel = .bag } else .ui;
+                }
+            }
+            if (self.barVisible and self.bar.bounds().contains(pos)) {
+                if (self.bar.hitSlot(pos)) |i| {
+                    if (i < @min(self.bar.slots.len, barLen)) return .{ .bar = i };
+                }
+                return if (self.bar.draggable) .{ .panel = .bar } else .ui;
+            }
+            return null;
+        }
+
+        fn cancelOwner(self: *Self, owner: Owner) void {
+            const state = self.dragState orelse return;
+            if (state.owner() != owner) return;
+            if (state != .panel and self.drag.active()) window.mouse.captured = true;
+            self.drag.reset();
+            self.dragState = null;
+        }
+    };
+}

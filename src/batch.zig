@@ -4,10 +4,11 @@ const shader = @import("shader");
 const options = @import("options");
 
 const math = @import("internal/math.zig");
+const camera = @import("camera.zig");
 const graphics = @import("graphics.zig");
 const assets = @import("assets.zig");
 
-const Camera = @import("camera.zig").Camera;
+const Camera = camera.Camera;
 const Image = graphics.Image;
 const ImageId = graphics.ImageId;
 const Color = graphics.Color;
@@ -76,7 +77,6 @@ var commandPeak: usize = 0;
 pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
 var viewState: ViewState = undefined;
-var sourceCamera: ?Camera = null;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
@@ -124,11 +124,11 @@ pub fn init(cmds: []Command, image: ?Image) void {
 pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
     // 必须先调用 batch.init 创建默认流水线。
     std.debug.assert(defaultPipeline.id != 0);
-    std.debug.assert(sourceCamera == null);
+    std.debug.assert(camera.local() == null);
     assets.beginDraw();
     commands.clearRetainingCapacity();
     flushed = false;
-    viewState.camera = @import("camera.zig").main;
+    viewState.camera = camera.main;
     beginTarget(clearColor, pass);
 }
 
@@ -153,13 +153,14 @@ pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
     return previous;
 }
 
-// 切换后续批次的基准相机，同值时继续合批。调用前需清除临时源相机。
-pub fn useCamera(camera: Camera) Camera {
-    std.debug.assert(!flushed and sourceCamera == null);
+// use* 接口会切换 GPU 批次状态并打断合批；不切批的局部变换请用 camera.swapLocal。
+// 切换后续批次的基准相机，同值时继续合批。调用前需清除局部相机。
+pub fn useCamera(next: Camera) Camera {
+    std.debug.assert(!flushed and camera.local() == null);
     const previous = viewState.camera;
-    if (std.meta.eql(previous, camera)) return previous;
+    if (std.meta.eql(previous, next)) return previous;
     endDrawCommand();
-    viewState.camera = camera;
+    viewState.camera = next;
     return previous;
 }
 
@@ -169,31 +170,17 @@ pub fn queryViewState() ViewState {
 }
 
 /// 切换基准相机、视口和裁剪，并返回旧状态。
-/// 调用前需清除临时源相机。
+/// 调用前需清除局部相机。
 pub fn useViewState(state: ViewState) ViewState {
-    std.debug.assert(sourceCamera == null);
+    std.debug.assert(camera.local() == null);
     const previous = useViewport(state.viewRect, state.size);
     viewState.camera = state.camera;
     if (state.scissor != null) _ = useScissor(state.scissor);
     return previous;
 }
 
-// 替换绘制的源相机，不切批。null 使用批次坐标。
-// 返回旧相机，供调用方恢复。
-pub fn swapCamera(camera: ?Camera) ?Camera {
-    const previous = sourceCamera;
-    sourceCamera = camera;
-    return previous;
-}
-
 fn currentCamera() Camera {
-    return sourceCamera orelse viewState.camera;
-}
-
-// 当前绘制相机的位置是否为零、缩放是否为一。
-pub fn isWindowCamera() bool {
-    const camera = currentCamera();
-    return camera.position.equal(.zero) and camera.scale.equal(.one);
+    return camera.local() orelse viewState.camera;
 }
 
 // 当前绘制坐标系中每个单位对应的目标像素数。
@@ -202,9 +189,9 @@ pub fn queryPixelScale() Vector2 {
 }
 
 /// 指定相机在当前视口内的逻辑单位到目标像素的比例。
-pub fn pixelScale(camera: Camera) Vector2 {
+pub fn pixelScale(active: Camera) Vector2 {
     const scale = viewState.viewRect.size.div(viewState.size);
-    return scale.mul(camera.scale);
+    return scale.mul(active.scale);
 }
 
 /// 抵消当前视口缩放，返回按平台界面单位绘制的相机。
@@ -283,13 +270,13 @@ fn ensureDraw(image: Image) *DrawCommand {
         if (same(draw.view, draw.filter, image)) return draw;
         draw.end = vertexCount();
     }
-    var camera = viewState.camera;
+    var active = viewState.camera;
     const area = viewState.viewRect.size;
     const pixels: Vector2 = .xy(@trunc(area.x), @trunc(area.y));
-    if (camera.snap and pixels.x > 0 and pixels.y > 0) {
+    if (active.snap and pixels.x > 0 and pixels.y > 0) {
         // 坐标转换与 GPU 投影共用同一份按实际视口像素对齐的相机。
-        const scale = camera.scale.mul(pixels.div(viewState.size));
-        camera.position = camera.position.mul(scale).round().div(scale);
+        const scale = active.scale.mul(pixels.div(viewState.size));
+        active.position = active.position.mul(scale).round().div(scale);
     }
     const pip = currentPipeline orelse
         assets.gpu.getViewPipeline(image.view) orelse defaultPipeline;
@@ -297,7 +284,7 @@ fn ensureDraw(image: Image) *DrawCommand {
         .start = vertexCount(),
         .view = image.view,
         .pipeline = pip,
-        .camera = camera,
+        .camera = active,
         .filter = image.filter,
         .size = viewState.size,
     } });
@@ -378,7 +365,7 @@ pub const ImageGroup = struct {
 
 // 首张图片决定组的纹理和采样。开新组、组外提交或切批前先用完旧组。
 pub fn imageGroup() ImageGroup {
-    return imageGroupCamera(sourceCamera);
+    return imageGroupCamera(camera.local());
 }
 
 pub fn imageGroupCamera(source: ?Camera) ImageGroup {
@@ -583,9 +570,9 @@ pub fn drawImageRect(image: Image, rect: Rect, option: ShapeOption) void {
     drawPiece(&single, image, rect, option);
 }
 
-// 使用当前源相机绘制图片，未设置时直接使用批次坐标。
+// 使用当前局部相机绘制图片，未设置时直接使用批次坐标。
 pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
-    drawCamera(image, pos, sourceCamera, option);
+    drawCamera(image, pos, camera.local(), option);
 }
 
 // 使用指定的源相机绘制图片，null 直接使用批次坐标。
