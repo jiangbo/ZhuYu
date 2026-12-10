@@ -452,7 +452,7 @@ fn rectShape(rect: Rect, radius: f32) math.Shape {
 }
 
 /// 单轴滚动区域，支持鼠标滚轮、鼠标与触摸拖拽及嵌套裁剪。
-/// rect 与窗口输入使用同一逻辑坐标，绘制时使用对应的视口和相机。
+/// rect 使用与窗口输入一致的视口逻辑坐标。
 pub const Scroll = struct {
     pub const Clip = struct {
         previous: ?Rect,
@@ -508,7 +508,7 @@ pub const Scroll = struct {
         if (max > 0 and !self.drag.active() and window.mouse.scrollY != 0) {
             const overBar = if (self.bar) |b| window.mouse.hover(b.track) else false;
             if (overBar or window.mouse.hover(self.rect)) {
-                self.offset -= window.mouse.scrollY * self.wheelStep;
+                self.offset -= window.mouse.takeScrollY() * self.wheelStep;
             }
         }
         self.offset = std.math.clamp(self.offset, 0, max);
@@ -562,12 +562,9 @@ pub const Scroll = struct {
 
     /// 裁剪到 rect 与当前裁剪区的交集，完全不可见时返回 null。
     pub fn begin(self: Scroll) ?Clip {
-        if (self.rect.size.x <= 0 or self.rect.size.y <= 0) return null;
         const state = batch.queryViewState();
-        const cam = camera.local() orelse state.camera;
-        const a = cam.toWindow(self.rect.min);
-        const b = cam.toWindow(self.rect.max());
-        var area: Rect = .fromMax(a.min(b), a.max(b));
+        const viewport = Rect.init(.zero, state.size);
+        var area = viewport.overlapArea(self.rect) orelse return null;
         if (state.scissor) |prev| area = prev.overlapArea(area) orelse return null;
         _ = batch.useScissor(area);
         return .{ .previous = state.scissor };

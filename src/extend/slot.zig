@@ -768,6 +768,9 @@ pub fn BagView(Bag: type) type {
         /// 绘制正在拖动的物品半透明预览与数量。
         pub fn drawDrag(self: Self, bag: *const Bag, icons: anytype) void {
             const stack = self.activeDragStack(bag) orelse return;
+            const previous = camera.swapLocal(.window);
+            defer _ = camera.swapLocal(previous);
+
             const pos = self.drag.position;
             const size = self.bag.slotSize;
             batch.drawImage(icons.icon(stack.item), pos, .{

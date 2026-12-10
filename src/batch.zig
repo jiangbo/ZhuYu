@@ -179,13 +179,20 @@ pub fn useViewState(state: ViewState) ViewState {
     return previous;
 }
 
-fn currentCamera() Camera {
-    return camera.local() orelse viewState.camera;
+fn alignCamera(active: Camera) Camera {
+    if (!active.snap) return active;
+    const area = viewState.viewRect.size;
+    const pixels = Vector2.xy(@trunc(area.x), @trunc(area.y));
+    if (pixels.x <= 0 or pixels.y <= 0) return active;
+    const scale = active.scale.mul(pixels.div(viewState.size));
+    var aligned = active;
+    aligned.position = active.position.mul(scale).round().div(scale);
+    return aligned;
 }
 
 // 当前绘制坐标系中每个单位对应的目标像素数。
 pub fn queryPixelScale() Vector2 {
-    return pixelScale(currentCamera());
+    return pixelScale(camera.local() orelse viewState.camera);
 }
 
 /// 指定相机在当前视口内的逻辑单位到目标像素的比例。
@@ -270,21 +277,13 @@ fn ensureDraw(image: Image) *DrawCommand {
         if (same(draw.view, draw.filter, image)) return draw;
         draw.end = vertexCount();
     }
-    var active = viewState.camera;
-    const area = viewState.viewRect.size;
-    const pixels: Vector2 = .xy(@trunc(area.x), @trunc(area.y));
-    if (active.snap and pixels.x > 0 and pixels.y > 0) {
-        // 坐标转换与 GPU 投影共用同一份按实际视口像素对齐的相机。
-        const scale = active.scale.mul(pixels.div(viewState.size));
-        active.position = active.position.mul(scale).round().div(scale);
-    }
     const pip = currentPipeline orelse
         assets.gpu.getViewPipeline(image.view) orelse defaultPipeline;
     appendCommand(.{ .draw = .{
         .start = vertexCount(),
         .view = image.view,
         .pipeline = pip,
-        .camera = active,
+        .camera = alignCamera(viewState.camera),
         .filter = image.filter,
         .size = viewState.size,
     } });
@@ -318,11 +317,14 @@ pub const ImageGroup = struct {
         std.debug.assert(!flushed and (!safety or self.id == currentId));
         if (self.start == null) {
             const target = ensureDraw(image).camera;
-            if (self.source) |source| self.transform = .{
-                .scale = source.scale.div(target.scale),
-                .source = source.position,
-                .target = target.position,
-            };
+            if (self.source) |source| {
+                const active = alignCamera(source);
+                self.transform = .{
+                    .scale = active.scale.div(target.scale),
+                    .source = active.position,
+                    .target = target.position,
+                };
+            }
 
             self.view = image.view;
             self.filter = image.filter;

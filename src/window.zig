@@ -231,6 +231,7 @@ pub fn handleEvent(ev: *const Event) void {
         },
         .MOUSE_SCROLL => {
             lastDevice = .mouse;
+            mouse.rawScrollY += ev.scroll_y;
             mouse.scrollY += ev.scroll_y;
         },
         .ICONIFIED, .UNFOCUSED => resetInput(),
@@ -369,6 +370,7 @@ fn finishInput() void {
     key.blockedState = .empty;
     textEvents.clearRetainingCapacity();
     textOverflowed = false;
+    mouse.rawScrollY = 0;
     mouse.scrollY = 0;
     press = .{};
     mouse.moved = false;
@@ -425,6 +427,7 @@ pub fn resetInput() void {
     action.next = .empty;
     action.stickState = .zero;
     action.stickNext = .zero;
+    mouse.rawScrollY = 0;
     mouse.scrollY = 0;
     press = .{};
     mouse.moved = false;
@@ -772,9 +775,17 @@ pub const mouse = struct {
     pub var raw: Vector = Vector.inf.neg(); // 原始像素坐标。
     // 帧开始时更新的游戏逻辑坐标；事件回调中仍为上一帧的值。
     pub var pos: Vector = Vector.inf.neg();
-    pub var scrollY: f32 = 0;
+    pub var rawScrollY: f32 = 0; // 本帧原始纵向滚轮增量。
+    pub var scrollY: f32 = 0; // 本帧尚未消费的纵向滚轮增量。
     /// 鼠标捕获标记，由应用读写，引擎仅提供该字段。
     pub var captured: bool = false;
+
+    /// 消费并返回本帧纵向滚轮增量，已消费时返回 0；不修改 rawScrollY。
+    pub fn takeScrollY() f32 {
+        const value = scrollY;
+        scrollY = 0;
+        return value;
+    }
 
     // 判断鼠标逻辑坐标是否位于指定区域内。
     pub fn hover(area: anytype) bool {
