@@ -19,7 +19,7 @@ pub const String = []const u8;
 // 编译时选择内部字形查询实现。
 const font = switch (options.font) {
     .static => static,
-    .system, .custom => assets.glyph,
+    .system, .custom => assets.font,
 };
 
 var fontScale: f32 = 1;
@@ -85,14 +85,16 @@ pub fn drawVertices(image: Image, items: []const Vertex, opt: batch.VertexOption
 // 把文字画进矩形：宽度超出换行，高度超出停止，
 // count 控制本页显示进度，返回的 next 始终指向下一页。
 pub fn drawIn(text: String, rect: Rect, option: Option) Layout {
-    if (text.len == 0) return .{};
     return layout(text, rect.min, rect.size, option, true);
 }
 
 // 无高度限制的点对齐绘制：文字的 anchor 点压在 position 上。
 fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
-    if (text.len == 0) return .zero;
     return layout(text, position, null, option, true).size;
+}
+
+fn missingMetrics() bool {
+    return options.font == .static and static.pages.len == 0;
 }
 
 // bounds 是矩形排版的尺寸，点绘制和测量传 null。
@@ -103,6 +105,7 @@ fn layout(
     option: Option,
     comptime render: bool,
 ) Layout {
+    if (text.len == 0 or missingMetrics()) return .{};
     const scale = option.scale.scale(fontScale);
     const height = font.lineHeight * scale.y;
     const widthLimit = if (bounds) |size| @min(size.x, option.max) else option.max;
@@ -183,11 +186,11 @@ pub fn drawLines(lines: Lines, position: Vector2, spacing: f32) void {
 }
 
 pub fn measure(text: String, option: Option) Vector2 {
-    if (text.len == 0) return .zero;
     return layout(text, .zero, null, option, false).size;
 }
 
 pub fn measureLines(lines: Lines, spacing: f32) Vector2 {
+    if (missingMetrics()) return .zero;
     var size: Vector2 = .zero;
     for (lines, 0..) |line, i| {
         const lineSize = measure(line.text, line.option);
@@ -203,6 +206,7 @@ pub fn lineHeight(option: Option) f32 {
 }
 
 pub fn sizeToScale(size: f32) Vector2 {
+    if (missingMetrics()) return .zero;
     return .all(size / (font.size * fontScale));
 }
 
@@ -255,11 +259,19 @@ pub const static = if (options.font == .static) struct {
     const Entry = struct { page: usize, char: *const Char };
 
     var size: f32 = undefined;
-    var lineHeight: f32 = undefined;
+    var lineHeight: f32 = 0;
     var pages: []const Page = &.{};
     var images: [8]Image = undefined;
     var invalidGlyph: Entry = undefined;
     var ascii: [128]graphics.Glyph = undefined;
+
+    pub const loadBitmap = assets.font.loadBitmap;
+    pub const loadMsdf = assets.font.loadMsdf;
+
+    /// 静态字体描述是否已完成加载与初始化。
+    pub fn isReady() bool {
+        return pages.len > 0;
+    }
 
     // 加载图集，并在初始化时缓存默认显示字号的缩放比例。
     // 预加载时，同一字体的所有页必须共用一个纹理视图。
@@ -364,7 +376,7 @@ pub const system = if (options.font == .system) struct {
     var metrics: Metrics = undefined; // 基线和行高度量。
 
     // 初始化所选平台的系统字体和度量，不提前生成字形像素。
-    // 公共像素缓冲和字形缓存由 assets.glyph 管理，平台内部内存由平台管理。
+    // 公共像素缓冲和字形缓存由 assets.font 管理，平台内部内存由平台管理。
     // atlas.layer 为首个字形层，后续层均可写。
     pub fn init(atlas: Image, config: system.Option) void {
         std.debug.assert(pixelSize == 0);
@@ -378,7 +390,7 @@ pub const system = if (options.font == .system) struct {
         }, &nameBuffer);
         opened = true;
         option = config;
-        assets.glyph.init(atlas, config.size, createGlyph);
+        assets.font.init(atlas, config.size, createGlyph);
         assets.fontStats.name = if (len > 0) nameBuffer[0..len] else config.family;
         resize(targetSize());
     }
@@ -414,8 +426,8 @@ pub const system = if (options.font == .system) struct {
         std.log.info("font size: {d} px", .{pixelSize});
         metrics = backend.resize(pixelSize);
         const height = metrics.height * option.size / pixelSize;
-        assets.glyph.lineHeight = height;
-        assets.glyph.resize(@intFromFloat(side));
+        assets.font.lineHeight = height;
+        assets.font.resize(@intFromFloat(side));
         assets.fontStats.size = pixelSize;
     }
 

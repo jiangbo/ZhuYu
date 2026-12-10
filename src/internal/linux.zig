@@ -217,7 +217,7 @@ pub fn dataPath(info: Init, name: []const u8, buf: []u8) []const u8 {
     return core.format(buf, "{s}/.local/share/{s}", .{ home, name });
 }
 
-// Linux 系统字体的单例状态，公共图集由 assets.glyph 管理。
+// Linux 系统字体的单例状态，公共图集由 assets.font 管理。
 pub const font = struct {
     const Char = platform.font.Char;
     const Buffer = platform.font.Buffer;

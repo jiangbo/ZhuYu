@@ -4,7 +4,6 @@ const options = @import("options");
 const sk = @import("sokol");
 
 const graphics = @import("graphics.zig");
-const audio = @import("audio.zig");
 const decoder = @import("internal/image.zig");
 const fetch = @import("internal/fetch.zig");
 const core = @import("internal/core.zig");
@@ -31,7 +30,7 @@ pub fn setup(io_: std.Io, gpa_: std.mem.Allocator) std.mem.Allocator {
     io = io_;
     counter = core.Counter.init(gpa_);
     gpa = counter.?.allocator();
-    if (options.font != .static) glyph.buffer = .{ .allocator = gpa };
+    if (options.font != .static) font.buffer = .{ .allocator = gpa };
     fetch.setup(io, gpa);
     return gpa;
 }
@@ -75,8 +74,8 @@ pub fn deinit() void {
     atlas.cache.deinit(gpa);
     sound.deinit();
     music.deinit();
-    if (options.font != .static) glyph.deinit();
     fetch.deinit();
+    font.deinit();
     vertex.list.deinit(gpa);
     gpu.deinit();
     sk.gfx.destroySampler(sampler.nearest);
@@ -284,7 +283,7 @@ pub const gpu = struct {
     pub fn uploadImageUpdates() void {
         for (updates.items) |value| sk.gfx.copyBufferToImage(value);
         updates.clearRetainingCapacity();
-        if (options.font != .static) glyph.offset = 0;
+        if (options.font != .static) font.offset = 0;
     }
 
     // 登记由引擎统一销毁的流水线。
@@ -517,7 +516,7 @@ fn warnSampleRate(path: Path, rate: u32, outputRate: u32) void {
 }
 
 pub const sound = struct {
-    pub const Source = audio.SoundSource;
+    pub const Source = @import("audio.zig").SoundSource;
     pub const Handler = fn (Id, Source) void;
 
     var cache: HashMap(Id, ?Source) = .empty;
@@ -552,7 +551,7 @@ pub const sound = struct {
 };
 
 pub const music = struct {
-    pub const Source = audio.MusicSource;
+    pub const Source = @import("audio.zig").MusicSource;
     pub const Handler = fn (Id, Source) void;
 
     var cache: HashMap(Id, ?Source) = .empty;
@@ -636,8 +635,54 @@ pub fn queryTotalStats() TotalStats {
     };
 }
 
-// 动态字体的基准度量、字形缓存与图集上传。
-pub const glyph = if (options.font == .static) struct {} else struct {
+// 字体资源管理：静态模式持有解码描述，动态模式管理字形缓存与图集上传。
+pub const font = switch (options.font) {
+    .static => StaticFont,
+    .system, .custom => DynamicFont,
+};
+
+const StaticFont = struct {
+    const text = @import("text.zig").static;
+    const codec = @import("internal/codec.zig");
+    pub const BitmapOption = text.InitOption;
+    pub const MsdfOption = text.MsdfOption;
+
+    var arena: ?std.heap.ArenaAllocator = null;
+    var option: union(enum) { bitmap: BitmapOption, msdf: MsdfOption } = undefined;
+
+    pub fn loadBitmap(path: Path, opt: BitmapOption) void {
+        doLoad(path, .{ .bitmap = opt });
+    }
+
+    pub fn loadMsdf(path: Path, opt: MsdfOption) void {
+        doLoad(path, .{ .msdf = opt });
+    }
+
+    fn doLoad(path: Path, opt: @TypeOf(option)) void {
+        std.debug.assert(arena == null);
+        std.debug.assert(!text.isReady());
+        arena = .init(gpa);
+        option = opt;
+        load(path, 0, loaded);
+    }
+
+    fn loaded(_: u64, bytes: []const u8) void {
+        const allocator = arena.?.allocator();
+        const decoded = codec.decode(bytes, text.Font, allocator) catch |err| {
+            panicFmt("font decode failed: {}", .{err});
+        };
+        switch (option) {
+            .bitmap => |opt| text.initBitmap(decoded, opt),
+            .msdf => |opt| text.initMsdf(decoded, opt),
+        }
+    }
+
+    fn deinit() void {
+        if (arena) |*owned| owned.deinit();
+    }
+};
+
+const DynamicFont = struct {
     const platform = @import("internal/platform.zig");
     const Buffer = platform.font.Buffer;
 
