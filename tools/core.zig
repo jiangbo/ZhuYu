@@ -485,3 +485,65 @@ fn collectFileChars(b: *Build, chars: *CharSet, path: []const u8) !void {
         try chars.put(b.allocator, code, {});
     }
 }
+
+pub fn parseJson(
+    comptime T: type,
+    gpa: Allocator,
+    source: []const u8,
+    content: []const u8,
+) !T {
+    var scanner = std.json.Scanner.initCompleteInput(gpa, content);
+    defer scanner.deinit();
+    var diag: std.json.Diagnostics = .{};
+    scanner.enableDiagnostics(&diag);
+    return std.json.parseFromTokenSourceLeaky(T, gpa, &scanner, .{}) catch |err| {
+        logJsonError(source, content, diag, err);
+        return err;
+    };
+}
+
+fn logJsonError(
+    source: []const u8,
+    content: []const u8,
+    diag: std.json.Diagnostics,
+    err: anyerror,
+) void {
+    const offset = @min(@as(usize, @intCast(diag.getByteOffset())), content.len);
+    const lineStart = if (std.mem.lastIndexOfScalar(u8, content[0..offset], '\n')) |i|
+        i + 1
+    else
+        0;
+    const rawEnd = if (std.mem.indexOfScalarPos(u8, content, offset, '\n')) |i|
+        i
+    else
+        content.len;
+    const lineEnd = if (rawEnd > lineStart and content[rawEnd - 1] == '\r')
+        rawEnd - 1
+    else
+        rawEnd;
+
+    const caret = @min(offset, lineEnd);
+    const half = 40;
+    var winStart = @max(lineStart, caret -| half);
+    while (winStart < caret and (content[winStart] & 0xC0) == 0x80) winStart += 1;
+    var winEnd = @min(lineEnd, caret + half);
+    while (winEnd > caret and winEnd < lineEnd and (content[winEnd] & 0xC0) == 0x80) {
+        winEnd -= 1;
+    }
+
+    const snippet = content[winStart..winEnd];
+    const caretPos = caret - winStart;
+    var spaces: [half]u8 = @splat(' ');
+    for (snippet[0..caretPos], 0..) |ch, i| {
+        if (ch == '\t') spaces[i] = '\t';
+    }
+
+    std.log.err("{s}:{}:{}: {s}\n{s}\n{s}^", .{
+        source,
+        diag.getLine(),
+        diag.getColumn(),
+        @errorName(err),
+        snippet,
+        spaces[0..caretPos],
+    });
+}

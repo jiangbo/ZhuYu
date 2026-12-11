@@ -2,6 +2,7 @@
 //! 地图通过稳定 ID 引用瓦片集。
 const std = @import("std");
 const zhu = @import("zhu");
+const core = @import("core.zig");
 
 const Build = std.Build;
 const Dependency = Build.Dependency;
@@ -77,6 +78,7 @@ pub fn main(init: std.process.Init) !void {
                 .gpa = gpa,
                 .root = root,
                 .directory = std.fs.path.dirname(path).?,
+                .source = entry.path,
                 .terrain = options.terrain,
             };
             const content = try dir.readFileAlloc(
@@ -85,12 +87,7 @@ pub fn main(init: std.process.Init) !void {
                 gpa,
                 .unlimited,
             );
-            const value = try std.json.parseFromSliceLeaky(
-                JsonTileSet,
-                gpa,
-                content,
-                .{},
-            );
+            const value = try core.parseJson(JsonTileSet, gpa, entry.path, content);
             const id = try convert.fileId(path);
             const tileSet = try convert.parseTileSet(id, value);
             try tileSets.append(gpa, tileSet);
@@ -119,15 +116,11 @@ pub fn main(init: std.process.Init) !void {
             .gpa = gpa,
             .root = root,
             .directory = std.fs.path.dirname(path).?,
+            .source = relative,
             .includeHiddenLayers = options.includeHiddenLayers,
         };
         const content = try dir.readFileAlloc(io, relative, gpa, .unlimited);
-        const value = try std.json.parseFromSliceLeaky(
-            JsonMap,
-            gpa,
-            content,
-            .{},
-        );
+        const value = try core.parseJson(JsonMap, gpa, relative, content);
         const map = try convert.parseMap(value);
         const base = relative[0 .. relative.len - std.fs.path.extension(relative).len];
         try writeOutput(io, gpa, options, base, map);
@@ -178,6 +171,7 @@ const Convert = struct {
     gpa: std.mem.Allocator,
     root: []const u8,
     directory: []const u8,
+    source: []const u8,
     terrain: bool = false,
     includeHiddenLayers: bool = false,
 
@@ -196,7 +190,11 @@ const Convert = struct {
         std.mem.replaceScalar(u8, relative, '\\', '/');
         if (std.mem.eql(u8, relative, "..") or
             std.mem.startsWith(u8, relative, "../") or
-            std.fs.path.isAbsolute(relative)) return error.FileOutsideRoot;
+            std.fs.path.isAbsolute(relative))
+        {
+            std.log.err("{s}: file outside root: {s}", .{ self.source, file });
+            return error.FileOutsideRoot;
+        }
         return std.hash.Fnv1a_32.hash(relative);
     }
 
@@ -260,10 +258,15 @@ const Convert = struct {
                 for (value.wangid) |index| std.debug.assert(index <= colors.len);
                 tile.* = .{ .tileId = @intCast(value.tileid), .colors = value.wangid };
             }
-            const kind = std.meta.stringToEnum(@TypeOf(set.type), old.type);
+            const kind = std.meta.stringToEnum(@TypeOf(set.type), old.type) orelse {
+                std.log.err("{s}: wang set {s} has invalid type: {s}", .{
+                    self.source, old.name, old.type,
+                });
+                return error.InvalidWangType;
+            };
             set.* = .{
                 .name = old.name,
-                .type = kind orelse return error.InvalidWangType,
+                .type = kind,
                 .colors = colors,
                 .tiles = tiles,
             };
@@ -287,11 +290,20 @@ const Convert = struct {
     // 地图保留原生瓦片编号，通过本地引用关联稳定的瓦片集 ID。
     fn parseMap(self: Convert, value: JsonMap) !tiled.Map {
         if (!std.mem.eql(u8, value.orientation, "orthogonal")) {
+            std.log.err("{s}: unsupported orientation: {s}", .{
+                self.source, value.orientation,
+            });
             return error.UnsupportedMapOrientation;
         }
         const refs = try self.gpa.alloc(tiled.TileSetRef, value.tilesets.len);
         for (refs, value.tilesets) |*ref, old| {
-            const source = old.source orelse return error.ExternalTileSetRequired;
+            const source = old.source orelse {
+                std.log.err(
+                    "{s}: embedded tileset is not supported, use external .tsj",
+                    .{self.source},
+                );
+                return error.ExternalTileSetRequired;
+            };
             ref.* = .{ .firstGid = old.firstgid, .id = try self.fileId(source) };
         }
         std.mem.sort(tiled.TileSetRef, refs, {}, struct {
@@ -354,7 +366,12 @@ const Convert = struct {
             } else if (std.mem.eql(u8, old.type, "objectgroup")) {
                 layer.type = .object;
                 layer.objects = try self.parseObjects(old.objects);
-            } else return error.InvalidLayerType;
+            } else {
+                std.log.err("{s}: layer {s} has invalid type: {s}", .{
+                    self.source, old.name, old.type,
+                });
+                return error.InvalidLayerType;
+            }
             result[count] = layer;
             count += 1;
         }
@@ -374,6 +391,7 @@ const Convert = struct {
                 .position = .{ .x = old.x, .y = old.y },
                 .size = .{ .x = old.width, .y = old.height },
                 .point = old.point,
+                .opacity = old.opacity,
                 .properties = try self.parseProperties(old.properties),
             };
         }
@@ -408,19 +426,41 @@ const Convert = struct {
             .object => .{ .object = switch (property.value) {
                 .integer => |id| std.math.cast(u32, id),
                 else => null,
-            } orelse return error.InvalidObjectId },
+            } orelse {
+                std.log.err("{s}: property {s} has invalid object id", .{
+                    self.source, property.name,
+                });
+                return error.InvalidObjectId;
+            } },
             .class => .{ .class = .{
-                .type = property.propertytype orelse return error.MissingClassType,
-                .properties = try self.parseClassProperties(property.value),
+                .type = property.propertytype orelse {
+                    std.log.err("{s}: class property {s} is missing propertytype", .{
+                        self.source, property.name,
+                    });
+                    return error.MissingClassType;
+                },
+                .properties = try self.parseClassProperties(
+                    property.name,
+                    property.value,
+                ),
             } },
         };
     }
 
     // 类成员按 JSON 值保存，由读取方指定类型。
-    fn parseClassProperties(self: Convert, value: std.json.Value) ![]tiled.Property {
+    fn parseClassProperties(
+        self: Convert,
+        propertyName: []const u8,
+        value: std.json.Value,
+    ) ![]tiled.Property {
         var object = switch (value) {
             .object => |object| object,
-            else => return error.InvalidClassProperty,
+            else => {
+                std.log.err("{s}: class property {s} must be an object", .{
+                    self.source, propertyName,
+                });
+                return error.InvalidClassProperty;
+            },
         };
         const result = try self.gpa.alloc(tiled.Property, object.count());
         var iterator = object.iterator();
@@ -433,7 +473,13 @@ const Convert = struct {
                     .integer => |v| .{ .int = v },
                     .float => |v| .{ .float = @floatCast(v) },
                     .bool => |v| .{ .bool = v },
-                    else => return error.InvalidClassMemberValue,
+                    else => {
+                        std.log.err(
+                            "{s}: class property {s}.{s} has unsupported value type",
+                            .{ self.source, propertyName, entry.key_ptr.* },
+                        );
+                        return error.InvalidClassMemberValue;
+                    },
                 },
             };
         }
@@ -604,6 +650,8 @@ const JsonObject = struct {
     id: u32,
     /// 物体名称
     name: []const u8,
+    /// 透明度值 (自 1.12，0 到 1 之间)
+    opacity: f32 = 1.0,
     /// 是否将该物体标记为点
     point: bool = false,
     /// 坐标点数组 (如果该物体是多边形 polygon)

@@ -123,7 +123,15 @@ fn isBetter(a: Layout, b: Layout) bool {
     return areaA < areaB;
 }
 
-// 按指定策略装箱，每张图片四周预留一像素。
+// 刚好占满整页的轴贴着纹理物理边界，依赖 CLAMP_TO_EDGE，不再扩 1px 边。
+fn paddedSide(side: u32, maxSize: u32) !u32 {
+    if (side == maxSize) return maxSize;
+    const padded = std.math.add(u32, side, 2) catch return error.ImageTooLarge;
+    if (padded > maxSize) return error.ImageTooLarge;
+    return padded;
+}
+
+// 按指定策略装箱，未贴满整页的轴两侧各预留一像素。
 fn packWith(
     gpa: std.mem.Allocator,
     items: []const PackItem,
@@ -150,11 +158,8 @@ fn packWith(
 
     for (order) |itemIndex| {
         const item = items[itemIndex];
-        const width = std.math.add(u32, item.width, 2) catch
-            return error.ImageTooLarge;
-        const height = std.math.add(u32, item.height, 2) catch
-            return error.ImageTooLarge;
-        if (width > maxSize or height > maxSize) return error.ImageTooLarge;
+        const width = try paddedSide(item.width, maxSize);
+        const height = try paddedSide(item.height, maxSize);
 
         var candidate = findCandidate(pages.items, width, height, strategy.fit);
         if (candidate == null and !options.fixed) {

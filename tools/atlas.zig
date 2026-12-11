@@ -143,7 +143,10 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
     };
     const rules = core.PathRules.init(options.include, options.exclude);
     try scanFiles(&scan, input, rules);
-    if (scan.sources.items.len == 0) return error.NoPngFiles;
+    if (scan.sources.items.len == 0) {
+        std.log.err("no PNG files found in {s}", .{options.input});
+        return error.NoPngFiles;
+    }
 
     const items = try gpa.alloc(packing.PackItem, scan.sources.items.len);
     for (items, scan.sources.items) |*item, source| item.* = .{
@@ -152,10 +155,26 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
         .height = source.height,
     };
 
-    const layout = try packing.pack(gpa, items, .{
+    const layout = packing.pack(gpa, items, .{
         .maxSize = options.maxSize,
         .fixed = options.fixed,
-    });
+    }) catch |err| {
+        if (err == error.ImageTooLarge) {
+            const limit = options.maxSize -| 2;
+            for (items) |item| {
+                const badW = item.width > limit and item.width != options.maxSize;
+                const badH = item.height > limit and item.height != options.maxSize;
+                if (badW or badH) {
+                    std.log.err("image too large: {s} ({}x{}, max {} or {})", .{
+                        item.path, item.width, item.height, limit, options.maxSize,
+                    });
+                }
+            }
+        } else if (err == error.InvalidMaxSize) {
+            std.log.err("atlas maxSize must be >= 3, got {}", .{options.maxSize});
+        }
+        return err;
+    };
     defer layout.deinit(gpa);
     try writeAtlas(io, gpa, .{
         .directory = outputPath,
@@ -180,7 +199,15 @@ fn scanFiles(scan: *Scan, dir: std.Io.Dir, rules: core.PathRules) !void {
     while (try walker.next(io)) |entry| {
         if (!std.ascii.endsWithIgnoreCase(entry.basename, ".png")) continue;
         const path = try core.resourcePath(scan.gpa, entry.path);
-        const decoded = try core.decodePng(io, scan.gpa, entry.dir, entry.basename);
+        const decoded = core.decodePng(
+            io,
+            scan.gpa,
+            entry.dir,
+            entry.basename,
+        ) catch |err| {
+            std.log.err("decode PNG {s}: {s}", .{ path, @errorName(err) });
+            return err;
+        };
         const id = std.hash.Fnv1a_32.hash(path);
         const result = try scan.ids.getOrPut(scan.gpa, id);
         if (result.found_existing) {
@@ -268,12 +295,18 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         copyExtruded(.{
             .pixels = pages[placement.page],
             .width = layout.width,
+            .height = layout.height,
         }, source, placement);
     }
 
     // 纹理数组的总页数包含字体图片。
     const pageCount = layout.pageCount + fontImages.len;
-    if (pageCount > 256) return error.AtlasLayerLimitExceeded;
+    if (pageCount > 256) {
+        std.log.err("atlas needs {} pages (including {} font pages), limit is 256", .{
+            pageCount, fontImages.len,
+        });
+        return error.AtlasLayerLimitExceeded;
+    }
     const imagePaths = try gpa.alloc([]const u8, pageCount);
     var useOxipng = true;
     for (pages, 0..) |*page, index| {
@@ -330,12 +363,14 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     }
     const images = try gpa.alloc(Image, sources.len);
     for (images, sources, layout.placements) |*image, source, placement| {
+        const padX: u32 = if (source.width == layout.width) 0 else 1;
+        const padY: u32 = if (source.height == layout.height) 0 else 1;
         image.* = .{
             .view = .{ .id = source.id },
             .layer = placement.page,
             .offset = .{
-                .x = @intCast(placement.x + 1),
-                .y = @intCast(placement.y + 1),
+                .x = @intCast(placement.x + padX),
+                .y = @intCast(placement.y + padY),
             },
             .size = .{
                 .x = @intCast(source.width),
@@ -366,22 +401,37 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
 }
 
 // 将图片边缘复制到页内的一像素留白。
-const Page = struct { pixels: []u8, width: u32 };
+const Page = struct { pixels: []u8, width: u32, height: u32 };
 
 fn copyExtruded(page: Page, source: Source, placement: packing.Placement) void {
-    // 把源图边缘向外复制一像素，避免线性采样混入透明颜色。
+    // 把源图边缘向外复制一像素，避免线性采样混入透明颜色；贴满整页的轴免扩边。
     const width: usize = source.width;
     const height: usize = source.height;
-    for (0..height + 2) |dy| {
-        const sourceY = if (dy == 0) 0 else @min(dy - 1, height - 1);
+    const padX: usize = if (source.width == page.width) 0 else 1;
+    const padY: usize = if (source.height == page.height) 0 else 1;
+    const dstWidth = width + padX * 2;
+    const dstHeight = height + padY * 2;
+    for (0..dstHeight) |dy| {
+        const sourceY = if (padY == 0)
+            dy
+        else if (dy == 0)
+            0
+        else
+            @min(dy - 1, height - 1);
         const sourceStart = sourceY * width * 4;
         const destinationY = @as(usize, placement.y) + dy;
         const destinationX: usize = placement.x;
         const destinationStart = (destinationY * page.width + destinationX) * 4;
-        const row = page.pixels[destinationStart..][0 .. (width + 2) * 4];
-        @memcpy(row[0..4], source.pixels[sourceStart..][0..4]);
-        @memcpy(row[4 .. 4 + width * 4], source.pixels[sourceStart..][0 .. width * 4]);
-        const sourceEnd = sourceStart + (width - 1) * 4;
-        @memcpy(row[4 + width * 4 ..][0..4], source.pixels[sourceEnd..][0..4]);
+        const row = page.pixels[destinationStart..][0 .. dstWidth * 4];
+        const offsetX = padX * 4;
+        @memcpy(
+            row[offsetX .. offsetX + width * 4],
+            source.pixels[sourceStart..][0 .. width * 4],
+        );
+        if (padX != 0) {
+            @memcpy(row[0..4], source.pixels[sourceStart..][0..4]);
+            const sourceEnd = sourceStart + (width - 1) * 4;
+            @memcpy(row[4 + width * 4 ..][0..4], source.pixels[sourceEnd..][0..4]);
+        }
     }
 }

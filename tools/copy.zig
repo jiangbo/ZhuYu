@@ -144,7 +144,10 @@ pub fn main(init: std.process.Init) !void {
     try std.Io.Dir.cwd().createDirPath(io, directory);
     var bytes = source;
     if (ico) {
-        bytes = try packIco(io, gpa, directory, source);
+        bytes = packIco(io, gpa, directory, source) catch |err| {
+            std.log.err("pack ICO {s}: {s}", .{ args[1], @errorName(err) });
+            return err;
+        };
         std.log.info("ICO {s}: {} -> {} bytes, saved {} bytes", .{
             args[2], source.len, bytes.len, source.len -| bytes.len,
         });
@@ -153,7 +156,10 @@ pub fn main(init: std.process.Init) !void {
             bytes = try core.quantizePng(io, gpa, directory, source, q);
             if (premul) try core.premultiplyPalette(bytes);
         } else if (premul) {
-            const decoded = try image.load(gpa, source);
+            const decoded = image.load(gpa, source) catch |err| {
+                std.log.err("decode PNG {s}: {s}", .{ args[1], @errorName(err) });
+                return err;
+            };
             core.premultiply(decoded.data);
             bytes = try core.encodePng(gpa, .{
                 .width = @intCast(decoded.width),

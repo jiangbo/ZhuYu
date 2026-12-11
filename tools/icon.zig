@@ -106,7 +106,12 @@ pub fn main(init: std.process.Init) !void {
         },
         .ios => sizes: {
             std.debug.assert(flags.len != 0);
-            background = try parseBackground(flags[0]);
+            background = parseBackground(flags[0]) catch |err| {
+                std.log.err("invalid icon background {s}, expected #RRGGBB", .{
+                    flags[0],
+                });
+                return err;
+            };
             flags = flags[1..];
             break :sizes &.{180};
         },
@@ -117,8 +122,16 @@ pub fn main(init: std.process.Init) !void {
     const outputPath = args[args.len - 1];
     const directory = std.fs.path.dirname(outputPath) orelse ".";
     const dir = std.Io.Dir.cwd();
-    const image = try core.decodePng(io, gpa, dir, args[2]);
-    if (image.width != image.height) return error.ExpectedSquareIcon;
+    const image = core.decodePng(io, gpa, dir, args[2]) catch |err| {
+        std.log.err("decode icon {s}: {s}", .{ args[2], @errorName(err) });
+        return err;
+    };
+    if (image.width != image.height) {
+        std.log.err("icon {s} must be square, got {}x{}", .{
+            args[2], image.width, image.height,
+        });
+        return error.ExpectedSquareIcon;
+    }
 
     const images = try gpa.alloc([]const u8, sizes.len);
     var optimize = true;

@@ -70,7 +70,10 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.arena.allocator();
     const bytes = try Dir.cwd().readFileAlloc(io, config.font, gpa, .unlimited);
-    const face = try TrueType.load(bytes);
+    const face = TrueType.load(bytes) catch |err| {
+        std.log.err("load font {s}: {s}", .{ config.font, @errorName(err) });
+        return err;
+    };
     if (face.codepointGlyphIndex('?') == .notdef or
         std.mem.indexOfScalar(u21, config.codes, '?') == null)
     {
@@ -80,9 +83,15 @@ pub fn main(init: std.process.Init) !void {
 
     // TrueType 的像素高度按升部和降部缩放，生成字号按 em 缩放。
     const head = face.table_offsets[@backingInt(TrueType.TableId.head)];
-    if (head == 0 or bytes.len -| head < 20) return error.InvalidFont;
+    if (head == 0 or bytes.len -| head < 20) {
+        std.log.err("{s}: invalid TrueType head table", .{config.font});
+        return error.InvalidFont;
+    }
     const units = std.mem.readInt(u16, bytes[head + 18 ..][0..2], .big);
-    if (units == 0) return error.InvalidFont;
+    if (units == 0) {
+        std.log.err("{s}: invalid TrueType unitsPerEm (0)", .{config.font});
+        return error.InvalidFont;
+    }
     const size: f32 = @floatFromInt(config.size);
     const scale = size / @as(f32, @floatFromInt(units));
     const metrics = face.verticalMetrics();

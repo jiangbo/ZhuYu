@@ -303,14 +303,14 @@ fn generate(
         ctx.gpa,
         .unlimited,
     );
-    const json = try std.json.parseFromSlice(Font, ctx.gpa, content, .{});
-    if (json.value.glyphs.len == 0) {
+    const font = try core.parseJson(Font, ctx.gpa, source.json, content);
+    if (font.glyphs.len == 0) {
         std.log.err("font page {s} has no glyphs", .{
             std.fs.path.basename(source.charset),
         });
         return error.EmptyFontPage;
     }
-    return json.value;
+    return font;
 }
 
 // 各页共用字体参数，字符保存实际前进距离，图片和字形页按相同顺序保存。

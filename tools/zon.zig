@@ -144,6 +144,9 @@ pub fn main(init: std.process.Init) !void {
     inline for (@import("types").types, 0..) |T, i| {
         if (item == i) return convert(T, init, args[2], args[3]);
     }
+    std.log.err("zon item index {} out of range (count {})", .{
+        item, @import("types").types.len,
+    });
     return error.InvalidItem;
 }
 

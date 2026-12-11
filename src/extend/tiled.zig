@@ -408,6 +408,7 @@ pub const Object = struct {
     point: bool, // 是否为点物体
     properties: []const Property, // 物体自定义属性
     extend: TileExtend = .{},
+    opacity: f32 = 1.0,
 
     pub fn topLeft(self: Object) Vector2 {
         if (self.gid == 0) return self.position;
