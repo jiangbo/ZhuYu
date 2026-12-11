@@ -291,7 +291,9 @@ pub const gesture = struct {
 };
 
 /// 认领本帧按下的触点，优先级由调用方的更新顺序决定。
+/// 仅允许在绘制期之外调用。
 pub fn capture(index: usize) ?Capture {
+    std.debug.assert(!camera.drawing);
     if (index >= slots.len) return null;
     if (index == mouseIndex and window.mouse.blocked) return null;
     const point = &(slots[index] orelse return null);
@@ -773,8 +775,9 @@ pub const Gamepad = struct {
             };
             const start = self.buttonCamera.toWorld(point.start);
             if (!area.contains(start)) continue;
+            const press = capture(index) orelse continue;
             self.stick.active = .{
-                .press = claim(index),
+                .press = press,
                 .center = start,
                 .offset = self.buttonCamera.toWorld(point.raw).sub(start),
             };

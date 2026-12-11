@@ -17,6 +17,7 @@ pub const ScaleMode = enum {
 pub fn init(size_: Vector2) void {
     std.debug.assert(size_.x > 0 and size_.y > 0);
     logicSize, bound, main, localCamera = .{ size_, size_, .window, null };
+    drawing = false;
     pixel.scaleMode, pixel.alignment = .{ .fit, .center };
     pixel.rect = .init(.zero, size_);
     pixel.ratio = .one;
@@ -62,6 +63,7 @@ pub const Camera = struct {
 };
 
 pub var main: Camera = .window;
+pub var drawing: bool = false; // batch.beginDraw 到 endDraw 之间为 true。
 pub var bound: Vector2 = undefined; // 主相机跟随时使用的世界尺寸。
 var localCamera: ?Camera = null;
 var logicSize: Vector2 = undefined;

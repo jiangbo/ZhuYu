@@ -6,6 +6,7 @@ const batch = @import("../batch.zig");
 const camera = @import("../camera.zig");
 const graphics = @import("../graphics.zig");
 const text = @import("../text.zig");
+const touch = @import("../touch.zig");
 const window = @import("../window.zig");
 const widget = @import("../widget.zig");
 
@@ -550,6 +551,7 @@ pub fn BagView(Bag: type) type {
         drag: widget.Drag = .{},
         dragState: ?DragState = null,
         updatedFrame: u64 = 0,
+        hoveredSlot: ?Slot = null,
 
         /// 重置页码、显隐、焦点、按钮与拖拽状态。
         pub fn reset(self: *Self) void {
@@ -629,12 +631,14 @@ pub fn BagView(Bag: type) type {
         /// 每帧更新面板按钮、拖动、槽位拖放与点击；直接更新 bag 并返回点击结果。
         pub fn update(self: *Self, bag: *Bag) ?Click {
             self.updatedFrame = window.frameCount;
-            if (self.bagVisible and !self.drag.active()) {
-                const event = self.buttons.update(self.bag.position, .{});
-                if (event != null or self.buttons.pressed != null) {
-                    window.mouse.block();
-                    return if (event) |id| .{ .button = id } else null;
-                }
+            self.hoveredSlot = null;
+            const useButtons = self.bagVisible and !self.drag.active();
+            const origin = self.bag.position;
+            const event = if (useButtons) self.buttons.update(origin, .{}) else null;
+            self.capturePanelPresses();
+            if (useButtons and (event != null or self.buttons.pressed != null)) {
+                window.mouse.block();
+                return if (event) |id| .{ .button = id } else null;
             }
 
             const Area = struct {
@@ -696,14 +700,25 @@ pub fn BagView(Bag: type) type {
 
             const target = self.hitAt(window.mouse.pos) orelse return null;
             const right = window.key.pressed(.MOUSE_RIGHT);
-            window.mouse.block();
-            if (!right) return null;
+            defer window.mouse.block();
 
-            return switch (target) {
-                .bag => |index| .{ .right = .{ .bag = index } },
-                .bar => |bar| .{ .right = .{ .bar = bar } },
-                else => null,
+            const slot: Slot, const bounds: Rect = switch (target) {
+                .bag => |index| .{ .{ .bag = index }, self.bag.bounds() },
+                .bar => |index| .{ .{ .bar = index }, self.bar.bounds() },
+                else => return null,
             };
+            if (window.mouse.takeHover(bounds)) self.hoveredSlot = slot;
+            return if (right) .{ .right = slot } else null;
+        }
+
+        // 捕获由面板本身拦截的按下，触点归属保留到松开。
+        fn capturePanelPresses(self: *const Self) void {
+            for (touch.points(), 0..) |slot, index| {
+                const point = slot orelse continue;
+                if (!point.canCapture()) continue;
+                const hit = self.hitAt(point.startPosition()) orelse continue;
+                if (hit == .ui) _ = touch.capture(index);
+            }
         }
 
         /// 绘制快捷栏、背包面板与拖拽预览；icons 需提供 `icon(item) Image`。
@@ -809,14 +824,19 @@ pub fn BagView(Bag: type) type {
             return !self.busy() and self.updatedFrame == window.frameCount;
         }
 
-        /// 返回当前鼠标悬停的槽位（交互期间、未更新帧或非鼠标设备返回 null）。
+        /// 返回本帧取得鼠标悬停的槽位。交互期间返回 null。
         pub fn hover(self: Self) ?Slot {
             if (!self.idle() or window.lastDevice != .mouse) return null;
-            return switch (self.hitAt(window.mouse.pos) orelse return null) {
-                .bag => |index| .{ .bag = index },
-                .bar => |bar| .{ .bar = bar },
-                else => null,
-            };
+            const slot = self.hoveredSlot orelse return null;
+            switch (slot) {
+                .bag => |index| {
+                    const first = self.page * self.bag.slots.len;
+                    const end = first + self.pageSlots();
+                    if (!self.bagVisible or index < first or index >= end) return null;
+                },
+                .bar => if (!self.barVisible) return null,
+            }
+            return slot;
         }
 
         fn finishDrop(self: *Self, bag: *Bag, state: DragState, to: ?Hit) void {

@@ -195,20 +195,59 @@ pub const Button = struct {
 pub const ClickButton = struct {
     button: Button,
     click: Click = .{},
+    hoverFrame: ?u64 = null,
 
+    /// 处理点击并取得悬停，返回本帧是否触发点击。
     pub fn update(self: *ClickButton) bool {
+        return self.updateWithClip(null);
+    }
+
+    /// 在窗口逻辑坐标的裁剪区内处理点击和悬停。
+    pub fn updateClipped(self: *ClickButton, clip: Rect) bool {
+        return self.updateWithClip(clip);
+    }
+
+    fn updateWithClip(self: *ClickButton, clip: ?Rect) bool {
+        const area = clipped(self.button.shape, clip);
         const trigger = self.button.trigger orelse .release;
-        return self.click.update(self.button.shape, trigger);
+        const clicked = self.click.update(area, trigger);
+        self.hoverFrame = takeHoverFrame(area);
+        return clicked;
     }
 
     pub fn draw(self: ClickButton) void {
-        const hover = window.mouse.hover(self.button.shape);
-        const idle = if (hover) Button.State.hover else .normal;
+        const hovered = self.hoverFrame == window.frameCount;
+        const idle: Button.State = if (hovered) .hover else .normal;
         const state = if (self.click.pressed()) .pressed else idle;
         self.button.drawImage(state, .zero);
         self.button.drawText(state, .zero);
     }
 };
+
+fn HitArea(Area: type) type {
+    return struct {
+        area: Area,
+        clip: ?Rect,
+
+        pub fn contains(self: @This(), point: Vector2) bool {
+            return insideClip(point, self.clip) and self.area.contains(point);
+        }
+    };
+}
+
+fn insideClip(point: Vector2, clip: ?Rect) bool {
+    const rect = clip orelse return true;
+    const size = rect.size;
+    return size.x > 0 and size.y > 0 and rect.contains(point);
+}
+
+fn clipped(area: anytype, clip: ?Rect) HitArea(@TypeOf(area)) {
+    return .{ .area = area, .clip = clip };
+}
+
+fn takeHoverFrame(area: anytype) ?u64 {
+    return if (window.mouse.takeHover(area)) window.frameCount else null;
+}
 
 // 用按下时的位置命中，避免从区域外滑进来的触点触发按钮。
 fn capturePress(area: anytype) ?touch.Capture {
@@ -223,10 +262,10 @@ fn capturePress(area: anytype) ?touch.Capture {
 
 const PressState = enum { held, released };
 
-fn pressState(press: *touch.Capture, area: anytype, origin: Vector2) ?PressState {
+fn pressState(press: *touch.Capture, area: anytype) ?PressState {
     const point = press.update() orelse return null;
     // 滑出就取消点击，触点仍保持捕获直到松手。
-    if (!area.contains(point.pos.sub(origin))) return null;
+    if (!area.contains(point.pos)) return null;
     return switch (point.state) {
         .held => .held,
         .ended => .released,
@@ -243,14 +282,14 @@ pub const Click = struct {
     /// 按触发时机返回一次点击。移出区域后取消跟踪。
     pub fn update(self: *Click, area: anytype, trigger: Trigger) bool {
         if (self.press) |*press| {
-            const state = pressState(press, area, .zero);
+            const state = pressState(press, area);
             if (state == .held) return false;
             self.press = null;
             if (state == .released) return trigger == .release;
         }
 
         var press = capturePress(area) orelse return false;
-        const state = pressState(&press, area, .zero);
+        const state = pressState(&press, area);
         if (state == .held) self.press = press;
         return trigger == .press or state == .released;
     }
@@ -322,15 +361,6 @@ pub const Slider = struct {
         knobRadius: f32 = 0,
     };
 
-    const HitArea = struct {
-        track: Rect,
-        knob: Rect,
-
-        pub fn contains(self: HitArea, point: Vector2) bool {
-            return self.track.contains(point) or self.knob.contains(point);
-        }
-    };
-
     // 轨道使用逻辑坐标，滑动方向上的长度必须大于手柄。
     rect: Rect,
     value: f32 = 0, // 当前比例，位于 [0, 1] 之间。
@@ -340,18 +370,28 @@ pub const Slider = struct {
     style: Style = Theme.default.slider,
     drag: Drag = .{},
     dragOrigin: f32 = 0, // 按下时对应的手柄中心坐标。
+    hoverFrame: ?u64 = null,
 
     pub fn contains(self: Slider, point: Vector2) bool {
         return self.rect.contains(point) or self.knobRect().contains(point);
     }
 
-    /// 更新拖拽并返回本帧数值是否变化。
+    /// 更新拖拽与悬停，返回本帧数值是否变化。
     pub fn update(self: *Slider) bool {
+        return self.updateWithClip(null);
+    }
+
+    /// 裁剪区使用窗口逻辑坐标，已捕获的拖拽可继续。
+    pub fn updateClipped(self: *Slider, clip: Rect) bool {
+        return self.updateWithClip(clip);
+    }
+
+    fn updateWithClip(self: *Slider, clip: ?Rect) bool {
         std.debug.assert(std.math.isFinite(self.step) and self.step >= 0);
+        defer self.hoverFrame = takeHoverFrame(clipped(self.*, clip));
         const active = self.drag.active();
         const knob = self.knobRect();
-        const area: HitArea = .{ .track = self.rect, .knob = knob };
-        const event = self.drag.update(area, 0) orelse return false;
+        const event = self.drag.update(clipped(self.*, clip), 0) orelse return false;
         if (event == .cancelled) return false;
         if (!active) {
             const start = self.drag.position.sub(self.drag.offset);
@@ -410,12 +450,11 @@ pub const Slider = struct {
             self.style.fill.draw(shape, fill);
         }
 
-        const area: HitArea = .{ .track = self.rect, .knob = knob };
-        const hover = window.mouse.hover(area);
         const style = self.style;
+        const hovered = self.hoverFrame == window.frameCount;
         const hoverPaint = style.knobHover orelse style.knob;
         const paint = if (self.drag.active()) style.knobPressed orelse hoverPaint //
-        else if (hover) hoverPaint else style.knob;
+        else if (hovered) hoverPaint else style.knob;
         paint.draw(rectShape(knob, style.knobRadius), null);
     }
 
@@ -490,6 +529,7 @@ pub const Scroll = struct {
     drag: Drag = .{},
     dragOrigin: f32 = 0, // 按下时的初始滚动偏移。
     dragBar: bool = false, // 当前拖拽是否作用于滚动条。
+    barHoverFrame: ?u64 = null,
     clickPos: ?Vector2 = null, // 本帧未触发滚动的点击松开位置。
 
     pub fn maxOffset(self: Scroll) f32 {
@@ -498,20 +538,39 @@ pub const Scroll = struct {
     }
 
     /// 处理拖拽、点击和滚轮，返回滚动偏移是否变化。
+    /// 子控件先更新。
     pub fn update(self: *Scroll) bool {
+        return self.updateWithClip(null);
+    }
+
+    /// 在父裁剪区内更新滚动区域，已捕获的拖拽可继续。
+    pub fn updateClipped(self: *Scroll, clip: Rect) bool {
+        return self.updateWithClip(clip);
+    }
+
+    fn updateWithClip(self: *Scroll, clip: ?Rect) bool {
         self.clickPos = null;
         const before = self.offset;
         const max = self.maxOffset();
         self.offset = std.math.clamp(before, 0, max);
-        self.updateDrag(self.dragTrack(), max);
+        self.updateDrag(self.dragTrack(), max, clip);
 
-        if (max > 0 and !self.drag.active() and window.mouse.scrollY != 0) {
-            const overBar = if (self.bar) |b| window.mouse.hover(b.track) else false;
-            if (overBar or window.mouse.hover(self.rect)) {
-                self.offset -= window.mouse.takeScrollY() * self.wheelStep;
+        const mouse = window.mouse;
+        if (max > 0 and !self.drag.active() and mouse.scrollY != 0) {
+            const onBar = if (self.bar) |bar| mouse.hover(bar.track) else false;
+            const onScroll = onBar or mouse.hover(self.rect);
+            if (onScroll and insideClip(mouse.pos, clip)) {
+                self.offset -= mouse.takeScrollY() * self.wheelStep;
             }
         }
         self.offset = std.math.clamp(self.offset, 0, max);
+        self.barHoverFrame = null;
+        if (self.barRect()) |thumb| {
+            const area = clipped(self.bar.?.track, clip);
+            if (mouse.takeHover(area) and mouse.hover(thumb)) {
+                self.barHoverFrame = window.frameCount;
+            }
+        }
         return self.offset != before;
     }
 
@@ -523,23 +582,24 @@ pub const Scroll = struct {
         return .{ .track = bar.track, .thumb = thumb, .travel = travel };
     }
 
-    fn updateDrag(self: *Scroll, bar: ?DragTrack, max: f32) void {
+    fn updateDrag(self: *Scroll, bar: ?DragTrack, max: f32, clip: ?Rect) void {
         const starting = !self.drag.active() or (self.dragBar and bar == null);
         if (starting) {
             self.drag.reset();
             // 有可拖动的轨道时，先让它认领按下的触点。
-            self.drag.press = if (bar) |b| capturePress(b.track) else null;
-            self.dragBar = self.drag.press != null;
+            const press = if (bar) |b| capturePress(clipped(b.track, clip)) else null;
+            self.drag.press = press;
+            self.dragBar = press != null;
             self.dragOrigin = self.offset;
         }
 
         const onBar = self.dragBar;
-        const area = if (onBar) bar.?.track else self.rect;
+        const area = clipped(if (onBar) bar.?.track else self.rect, clip);
         const threshold = if (onBar) 0 else self.threshold;
         const event = self.drag.update(area, threshold) orelse return;
         self.dragBar = onBar and self.drag.active();
 
-        if (event == .release and !onBar and self.rect.contains(self.drag.position)) {
+        if (event == .release and !onBar and area.contains(self.drag.position)) {
             self.clickPos = self.drag.position;
         }
         if (event != .move and event != .drop) return;
@@ -560,12 +620,18 @@ pub const Scroll = struct {
         self.offset = self.dragOrigin + delta * (max / geometry.travel);
     }
 
+    /// 返回内容与父裁剪区的交集，全裁剪时返回零面积矩形。
+    /// 顶层滚动区的 parent 可用 camera.windowRect()。
+    pub fn contentClip(self: Scroll, parent: Rect) Rect {
+        return self.rect.overlapArea(parent) orelse .zero;
+    }
+
     /// 裁剪到 rect 与当前裁剪区的交集，完全不可见时返回 null。
     pub fn begin(self: Scroll) ?Clip {
         const state = batch.queryViewState();
         const viewport = Rect.init(.zero, state.size);
-        var area = viewport.overlapArea(self.rect) orelse return null;
-        if (state.scissor) |prev| area = prev.overlapArea(area) orelse return null;
+        const clip = self.contentClip(state.scissor orelse viewport);
+        const area = viewport.overlapArea(clip) orelse return null;
         _ = batch.useScissor(area);
         return .{ .previous = state.scissor };
     }
@@ -601,10 +667,10 @@ pub const Scroll = struct {
         const thumb = self.barRect() orelse return;
         const style = bar.style;
         style.track.draw(rectShape(bar.track, style.radius), null);
+        const hovered = self.barHoverFrame == window.frameCount;
         const hoverPaint = style.thumbHover orelse style.thumb;
         const paint = if (self.dragBar) style.thumbPressed orelse hoverPaint //
-        else if (window.mouse.hover(thumb)) hoverPaint //
-            else style.thumb;
+        else if (hovered) hoverPaint else style.thumb;
         paint.draw(rectShape(thumb, style.radius), null);
     }
 };
@@ -644,13 +710,17 @@ pub const ButtonGroup = struct {
         cancel: bool = false,
     };
 
-    // nav = null 统一表示由接收方决定默认导航
-    pub const Option = struct { nav: ?Nav = null, wrap: bool = true };
+    pub const Option = struct {
+        nav: ?Nav = null, // 由接收方决定默认导航。
+        wrap: bool = true,
+        clip: ?Rect = null, // 窗口逻辑坐标中的鼠标和触摸裁剪区。
+    };
 
     items: []const Button = &.{},
     trigger: Click.Trigger = .release,
     hoverSound: ?[]const u8 = null,
     clickSound: ?[]const u8 = null,
+    /// 拦截指针输入，跳过选择与触发。
     disabled: []const usize = &.{},
     selected: ?usize = 0,
     pressed: ?usize = null,
@@ -663,10 +733,21 @@ pub const ButtonGroup = struct {
         self.pressed, self.touchPress = .{ null, null };
     }
 
+    /// 处理点击、悬停与导航；组内靠前的按钮优先命中。
     pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) ?u16 {
         if (self.items.len == 0) return null;
         const previous = self.selected;
-        const clicked = self.updateTouch(origin);
+        const clicked = self.updateTouch(origin, option.clip);
+        const touchBusy = self.touchPress != null or clicked != null;
+        const selectOnHover = window.mouse.moved and !touchBusy;
+
+        for (self.items, 0..) |button, index| {
+            const area = clipped(button.shape.offset(origin), option.clip);
+            if (!window.mouse.takeHover(area)) continue;
+            if (self.isDisabled(index)) break;
+            if (selectOnHover) self.selected = index;
+            break;
+        }
 
         const nav = option.nav orelse Nav.none;
         self.selectByNav(nav, option.wrap);
@@ -689,50 +770,47 @@ pub const ButtonGroup = struct {
         return self.items[index].event;
     }
 
-    // 输入位置减去宿主原点，按钮形状保持组内坐标。
-    fn updateTouch(self: *ButtonGroup, origin: Vector2) ?usize {
+    fn updateTouch(self: *ButtonGroup, origin: Vector2, clip: ?Rect) ?usize {
+        var clicked: ?usize = null;
+        var busy = false;
         if (self.pressed) |index| active: {
             if (index >= self.items.len or self.isDisabled(index)) break :active;
             const press = &(self.touchPress orelse break :active);
-            const shape = self.items[index].shape;
-            const state = pressState(press, shape, origin) orelse break :active;
+            const area = clipped(self.items[index].shape.offset(origin), clip);
+            const state = pressState(press, area) orelse break :active;
+            busy = true;
             if (window.anyMoved()) self.selected = index;
-            if (state == .held) return null;
+            if (state == .held) break :active;
 
             self.pressed, self.touchPress = .{ null, null };
             const trigger = self.items[index].trigger orelse self.trigger;
-            return if (trigger == .release) index else null;
+            if (trigger == .release) clicked = index;
         }
-        self.pressed, self.touchPress = .{ null, null };
+        if (!busy) self.pressed, self.touchPress = .{ null, null };
 
-        var hover: ?usize = null;
-        if (window.mouse.moved) {
-            const pos = window.mouse.pos.sub(origin);
-            for (self.items, 0..) |button, index| {
-                if (self.isDisabled(index)) continue;
-                if (button.shape.contains(pos)) {
-                    hover = index;
-                    break;
-                }
-            }
-        }
-
+        // 每帧只处理一个可用按钮，禁用项仍拦截其余触点。
         for (touch.points(), 0..) |slot, slotIndex| {
             const point = slot orelse continue;
             if (!point.canCapture()) continue;
-            const start = point.startPosition().sub(origin);
+            const start = point.startPosition();
             for (self.items, 0..) |button, index| {
-                if (self.isDisabled(index) or !button.shape.contains(start)) continue;
+                const area = clipped(button.shape.offset(origin), clip);
+                if (!area.contains(start)) continue;
+                const disabled = self.isDisabled(index);
+                if (busy and !disabled) break;
                 var press = touch.capture(slotIndex) orelse break;
+                if (disabled) break;
+
+                busy = true;
                 self.selected = index;
-                const state = pressState(&press, button.shape, origin);
+                const state = pressState(&press, area);
                 if (state == .held) self.pressed, self.touchPress = .{ index, press };
                 const trigger = button.trigger orelse self.trigger;
-                return if (trigger == .press or state == .released) index else null;
+                if (trigger == .press or state == .released) clicked = index;
+                break;
             }
         }
-        if (hover) |index| self.selected = index;
-        return null;
+        return clicked;
     }
 
     pub fn draw(self: ButtonGroup, origin: Vector2) void {
@@ -869,9 +947,11 @@ pub const Menu = struct {
     }
 
     pub fn update(self: *Menu, option: ButtonGroup.Option) ?u16 {
-        const nav = option.nav orelse self.defaultNav();
+        var opts = option;
+        const nav = opts.nav orelse self.defaultNav();
         if (nav.cancel) if (self.cancelEvent) |event| return event;
-        return self.buttons.update(self.position, .{ .nav = nav, .wrap = option.wrap });
+        opts.nav = nav;
+        return self.buttons.update(self.position, opts);
     }
 
     /// 更新菜单，并将事件编号转为指定枚举。

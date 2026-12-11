@@ -124,7 +124,9 @@ pub fn init(cmds: []Command, image: ?Image) void {
 pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
     // 必须先调用 batch.init 创建默认流水线。
     std.debug.assert(defaultPipeline.id != 0);
+    std.debug.assert(!camera.drawing);
     std.debug.assert(camera.local() == null);
+    camera.drawing = true;
     assets.beginDraw();
     commands.clearRetainingCapacity();
     flushed = false;
@@ -634,12 +636,14 @@ pub fn flush() void {
 }
 
 pub fn endDraw() void {
+    std.debug.assert(camera.drawing);
     std.debug.assert(commands.items.len != 0);
 
     if (!flushed) flush();
     sk.gfx.endPass();
     sk.gfx.commit();
     commandPeak = @max(commandPeak, commands.items.len);
+    camera.drawing = false;
 }
 
 fn beginPass(clearColor: ?Color, renderPass: RenderPass) math.Rect {

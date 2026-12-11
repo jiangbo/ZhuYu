@@ -162,6 +162,7 @@ fn beginFrame() f32 {
 }
 
 fn endFrame(start: u64) void {
+    std.debug.assert(!camera.drawing);
     finishInput();
     frameCost = sk.time.since(start);
 }
@@ -376,6 +377,7 @@ fn finishInput() void {
     touch.endInput();
     key.blockedState = .empty;
     mouse.blocked = false;
+    mouse.hoverTaken = false;
 
     // 根据本帧提交的虚拟键，生成下一帧的按下和释放边沿。
     const changes = key.virtualState.xorWith(key.virtualNext);
@@ -433,6 +435,7 @@ pub fn resetInput() void {
     mouse.rawScrollY = 0;
     mouse.scrollY = 0;
     mouse.blocked = false;
+    mouse.hoverTaken = false;
     press = .{};
     mouse.moved = false;
 }
@@ -509,6 +512,7 @@ pub const key = struct {
 
     /// 屏蔽本帧后续对这些键的查询。
     pub fn block(keys: []const Code) void {
+        std.debug.assert(!camera.drawing);
         for (keys) |code| blockedState.set(@intCast(@backingInt(code)));
     }
 
@@ -529,12 +533,14 @@ pub const key = struct {
     }
 
     pub fn takePressed(keyCode: Code) bool {
+        std.debug.assert(!camera.drawing);
         if (!pressed(keyCode)) return false;
         pressedState.unset(@intCast(@backingInt(keyCode)));
         return true;
     }
 
     pub fn takeReleased(keyCode: Code) bool {
+        std.debug.assert(!camera.drawing);
         if (!released(keyCode)) return false;
         releasedState.unset(@intCast(@backingInt(keyCode)));
         return true;
@@ -659,6 +665,7 @@ pub const action = struct {
 
     /// 屏蔽本帧后续对这些动作及其绑定按键的查询。
     pub fn block(actions: []const Action) void {
+        std.debug.assert(!camera.drawing);
         for (actions) |id| {
             blocked.insert(id);
             key.block(get(id));
@@ -684,6 +691,7 @@ pub const action = struct {
 
     /// 消费本帧此动作的虚拟按下及所有绑定键的实际按下。
     pub fn takePressed(id: Action) bool {
+        std.debug.assert(!camera.drawing);
         if (blocked.contains(id)) return false;
         var taken = false;
         if (state.contains(id) and !previous.contains(id)) {
@@ -698,6 +706,7 @@ pub const action = struct {
 
     /// 消费本帧此动作的虚拟松开及所有绑定键的实际松开。
     pub fn takeReleased(id: Action) bool {
+        std.debug.assert(!camera.drawing);
         if (blocked.contains(id)) return false;
         var taken = false;
         if (previous.contains(id) and !state.contains(id)) {
@@ -797,15 +806,18 @@ pub const mouse = struct {
     pub var scrollY: f32 = 0; // 本帧尚未消费的纵向滚轮增量。
     /// 本帧鼠标是否已被上层拦截，帧末自动重置。
     pub var blocked: bool = false;
+    var hoverTaken: bool = false;
 
     /// 拦截本帧后续鼠标交互：标记 blocked、消费滚轮并屏蔽鼠标按键。
     pub fn block() void {
+        std.debug.assert(!camera.drawing);
         blocked, scrollY = .{ true, 0 };
         key.block(&.{ .MOUSE_LEFT, .MOUSE_RIGHT, .MOUSE_MIDDLE });
     }
 
     /// 消费并返回本帧纵向滚轮增量，已消费时返回 0；不修改 rawScrollY。
     pub fn takeScrollY() f32 {
+        std.debug.assert(!camera.drawing);
         const value = scrollY;
         scrollY = 0;
         return value;
@@ -814,5 +826,14 @@ pub const mouse = struct {
     // 判断鼠标逻辑坐标是否位于指定区域内。
     pub fn hover(area: anytype) bool {
         return area.contains(pos);
+    }
+
+    /// 鼠标命中、未被拦截且悬停尚未被取得时，取得悬停并返回 true。
+    /// 按优先级从高到低调用，不消费按键或滚轮；仅允许在绘制期之外调用。
+    pub fn takeHover(area: anytype) bool {
+        std.debug.assert(!camera.drawing);
+        if (blocked or hoverTaken or !hover(area)) return false;
+        hoverTaken = true;
+        return true;
     }
 };
