@@ -215,9 +215,13 @@ pub const ClickButton = struct {
         return clicked;
     }
 
+    /// 返回按钮本帧是否取得鼠标悬停。
+    pub fn hovered(self: ClickButton) bool {
+        return self.hoverFrame == window.frameCount;
+    }
+
     pub fn draw(self: ClickButton) void {
-        const hovered = self.hoverFrame == window.frameCount;
-        const idle: Button.State = if (hovered) .hover else .normal;
+        const idle: Button.State = if (self.hovered()) .hover else .normal;
         const state = if (self.click.pressed()) .pressed else idle;
         self.button.drawImage(state, .zero);
         self.button.drawText(state, .zero);
@@ -406,6 +410,11 @@ pub const Slider = struct {
         return true;
     }
 
+    /// 返回滑块本帧是否取得鼠标悬停。
+    pub fn hovered(self: Slider) bool {
+        return self.hoverFrame == window.frameCount;
+    }
+
     /// 返回滑块手柄的绘制与命中矩形。
     pub fn knobRect(self: Slider) Rect {
         std.debug.assert(self.value >= 0 and self.value <= 1);
@@ -451,10 +460,9 @@ pub const Slider = struct {
         }
 
         const style = self.style;
-        const hovered = self.hoverFrame == window.frameCount;
         const hoverPaint = style.knobHover orelse style.knob;
         const paint = if (self.drag.active()) style.knobPressed orelse hoverPaint //
-        else if (hovered) hoverPaint else style.knob;
+        else if (self.hovered()) hoverPaint else style.knob;
         paint.draw(rectShape(knob, style.knobRadius), null);
     }
 
