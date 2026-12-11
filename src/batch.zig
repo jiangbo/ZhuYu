@@ -334,9 +334,12 @@ const Transform = struct {
 };
 
 /// 偏移以当前绘制坐标系为单位，平移从 start 起已写入的顶点。
+/// 需在切换坐标系（目标、视口、相机或局部相机）前调用。
 pub fn offsetVertices(start: u32, delta: Vector2) void {
     std.debug.assert(!flushed);
-    if (start >= vertexCount() or delta.equal(.zero)) return;
+    const end = vertexCount();
+    std.debug.assert(start <= end);
+    if (start == end or delta.equal(.zero)) return;
     const shift = if (localTransform) |*t| delta.mul(t.scale) else delta;
     assets.vertex.transformFrom(start, 1, shift);
 }
