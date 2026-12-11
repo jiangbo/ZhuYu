@@ -182,14 +182,6 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
         .sources = scan.sources.items,
         .layout = layout,
     });
-
-    std.log.info("atlas description: {s}", .{options.output});
-    std.log.info("packed {} images into {} page(s), size={}x{}", .{
-        scan.sources.items.len,
-        layout.pageCount,
-        layout.width,
-        layout.height,
-    });
 }
 
 fn scanFiles(scan: *Scan, dir: std.Io.Dir, rules: core.PathRules) !void {
@@ -299,20 +291,16 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         }, source, placement);
     }
 
-    // 纹理数组的总页数包含字体图片。
-    const pageCount = layout.pageCount + fontImages.len;
-    if (pageCount > 256) {
-        std.log.err("atlas needs {} pages (including {} font pages), limit is 256", .{
-            pageCount, fontImages.len,
-        });
-        return error.AtlasLayerLimitExceeded;
-    }
-    const imagePaths = try gpa.alloc([]const u8, pageCount);
+    const paths = try gpa.alloc([]const u8, pages.len + fontImages.len);
+    const layerByPage = try gpa.alloc(u32, pages.len);
+    var layerByPath: std.StringHashMapUnmanaged(u32) = .empty;
+    defer layerByPath.deinit(gpa);
+    var pageCount: u32 = 0;
     var useOxipng = true;
-    for (pages, 0..) |*page, index| {
-        if (output.options.pngquant == null) core.premultiply(page.*);
+    for (pages, 0..) |pixels, index| {
+        if (output.options.pngquant == null) core.premultiply(pixels);
         var bytes = try core.encodePng(gpa, .{
-            .pixels = page.*,
+            .pixels = pixels,
             .width = layout.width,
             .height = layout.height,
         }, false);
@@ -338,24 +326,47 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         const name = try std.fmt.allocPrint(gpa, "{s}.png", .{hash});
         const resource = try std.fs.path.join(gpa, &.{ output.options.images, name });
         std.mem.replaceScalar(u8, resource, '\\', '/');
-        imagePaths[index] = resource;
-        page.* = bytes;
+        const entry = try layerByPath.getOrPut(gpa, resource);
+        if (entry.found_existing) {
+            const layer = entry.value_ptr.*;
+            if (!std.mem.eql(u8, pages[layer], bytes)) {
+                std.log.err("atlas page hash conflict: {s}", .{resource});
+                return error.DuplicateAtlasPage;
+            }
+            layerByPage[index] = layer;
+            continue;
+        }
+        // 按首次出现的顺序保留页，同内容的装箱页指向同一层。
+        entry.value_ptr.* = pageCount;
+        layerByPage[index] = pageCount;
+        paths[pageCount] = resource;
+        pages[pageCount] = bytes;
+        pageCount += 1;
     }
 
-    // 仅追加原字体图片路径，保持字体页顺序，不修改图片及字形坐标。
-    @memcpy(imagePaths[layout.pageCount..], fontImages);
-    for (imagePaths, 0..) |path, i| {
-        for (imagePaths[0..i], 0..) |other, first| {
-            if (!std.mem.eql(u8, path, other)) continue;
-            std.log.err("atlas pages {} and {} share path {s}", .{ first, i, path });
+    const layerCount = pageCount + fontImages.len;
+    if (layerCount > 256) {
+        std.log.err("atlas needs {} pages (including {} font pages), limit is 256", .{
+            layerCount, fontImages.len,
+        });
+        return error.AtlasLayerLimitExceeded;
+    }
+    // 追加原字体图片路径，保持字体页顺序。
+    for (fontImages, pageCount..) |path, layer| {
+        const entry = try layerByPath.getOrPut(gpa, path);
+        if (entry.found_existing) {
+            const first = entry.value_ptr.*;
+            std.log.err("atlas pages {} and {} share path {s}", .{ first, layer, path });
             return error.DuplicateAtlasPage;
         }
+        entry.value_ptr.* = @intCast(layer);
+        paths[layer] = path;
     }
 
     // 页路径校验通过后再重建独占目录，移除旧页面。
     try cwd.deleteTree(io, directory);
     try cwd.createDirPath(io, directory);
-    for (pages, imagePaths[0..pages.len]) |bytes, resource| {
+    for (pages[0..pageCount], paths[0..pageCount]) |bytes, resource| {
         const name = std.fs.path.basename(resource);
         const path = try std.fs.path.join(gpa, &.{ directory, name });
         try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
@@ -367,7 +378,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         const padY: u32 = if (source.height == layout.height) 0 else 1;
         image.* = .{
             .view = .{ .id = source.id },
-            .layer = placement.page,
+            .layer = layerByPage[placement.page],
             .offset = .{
                 .x = @intCast(placement.x + padX),
                 .y = @intCast(placement.y + padY),
@@ -385,7 +396,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     }.lessThan);
 
     const atlas = Atlas{
-        .imagePaths = imagePaths,
+        .imagePaths = paths[0..layerCount],
         .size = .{
             .x = @intCast(layout.width),
             .y = @intCast(layout.height),
@@ -398,6 +409,10 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     var writer = file.writer(io, &buffer);
     try std.zon.stringify.serialize(atlas, .{}, &writer.interface);
     try writer.interface.flush();
+    std.log.info("atlas description: {s}", .{output.options.output});
+    std.log.info("packed {} images into {} page(s), size={}x{}", .{
+        sources.len, pageCount, layout.width, layout.height,
+    });
 }
 
 // 将图片边缘复制到页内的一像素留白。
