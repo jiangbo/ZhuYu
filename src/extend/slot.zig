@@ -3,7 +3,6 @@ const std = @import("std");
 
 const math = @import("../internal/math.zig");
 const batch = @import("../batch.zig");
-const camera = @import("../camera.zig");
 const graphics = @import("../graphics.zig");
 const text = @import("../text.zig");
 const touch = @import("../touch.zig");
@@ -730,8 +729,8 @@ pub fn BagView(Bag: type) type {
 
         /// 绘制背包面板、槽位、物品图标、数量与可选页码。
         pub fn drawBag(self: Self, bag: *const Bag, icons: anytype) void {
-            const previous = camera.swapLocal(.windowAt(self.panelPos(.bag)));
-            defer _ = camera.swapLocal(previous);
+            const previous = batch.swapLocal(.windowAt(self.panelPos(.bag)));
+            defer _ = batch.swapLocal(previous);
 
             const pageSize = self.bag.slots.len;
             const first = self.page * pageSize;
@@ -762,8 +761,8 @@ pub fn BagView(Bag: type) type {
 
         /// 绘制快捷栏面板、槽位、选中框、物品图标与数量。
         pub fn drawBar(self: Self, bag: *const Bag, icons: anytype) void {
-            const previous = camera.swapLocal(.windowAt(self.panelPos(.bar)));
-            defer _ = camera.swapLocal(previous);
+            const previous = batch.swapLocal(.windowAt(self.panelPos(.bar)));
+            defer _ = batch.swapLocal(previous);
 
             const count = @min(self.bar.slots.len, barLen);
             self.bar.drawFrame(bag.selected, count);
@@ -784,8 +783,8 @@ pub fn BagView(Bag: type) type {
         /// 绘制正在拖动的物品半透明预览与数量。
         pub fn drawDrag(self: Self, bag: *const Bag, icons: anytype) void {
             const stack = self.activeDragStack(bag) orelse return;
-            const previous = camera.swapLocal(.window);
-            defer _ = camera.swapLocal(previous);
+            const previous = batch.swapLocal(.window);
+            defer _ = batch.swapLocal(previous);
 
             const pos = self.drag.position;
             const size = self.bag.slotSize;

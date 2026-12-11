@@ -328,7 +328,6 @@ pub const Emitter = struct {
     pub fn draw(self: *const Emitter) void {
         if (self.count == 0) return;
         const options = &self.options;
-        var group = batch.imageGroup();
         for (self.buffer[0..self.count]) |particle| {
             const t = particle.age / particle.life;
             const image = switch (options.visual) {
@@ -348,7 +347,7 @@ pub const Emitter = struct {
             if (options.relativeRotation and !particle.velocity.equal(.zero)) {
                 rotation += particle.velocity.atan2();
             }
-            group.draw(image, particle.position, .{
+            batch.drawImage(image, particle.position, .{
                 .size = size,
                 .scale = .all(scale),
                 .anchor = .center,

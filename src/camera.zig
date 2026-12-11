@@ -16,7 +16,7 @@ pub const ScaleMode = enum {
 /// 初始化默认视口与主相机。
 pub fn init(size_: Vector2) void {
     std.debug.assert(size_.x > 0 and size_.y > 0);
-    logicSize, bound, main, localCamera = .{ size_, size_, .window, null };
+    logicSize, bound, main = .{ size_, size_, .window };
     drawing = false;
     pixel.scaleMode, pixel.alignment = .{ .fit, .center };
     pixel.rect = .init(.zero, size_);
@@ -65,32 +65,7 @@ pub const Camera = struct {
 pub var main: Camera = .window;
 pub var drawing: bool = false; // batch.beginDraw 到 endDraw 之间为 true。
 pub var bound: Vector2 = undefined; // 主相机跟随时使用的世界尺寸。
-var localCamera: ?Camera = null;
 var logicSize: Vector2 = undefined;
-
-/// 返回当前局部相机，未设置时返回 null。
-pub fn local() ?Camera {
-    return localCamera;
-}
-
-fn isBaseCamera(cam: ?Camera) bool {
-    const value = cam orelse return true;
-    return value.isWindow();
-}
-
-/// 替换局部绘制相机，不切批；null 表示关闭，返回旧值供恢复。
-/// 前后至少一个为 null 或窗口相机，禁止两个非基准相机直接切换。
-pub fn swapLocal(next: ?Camera) ?Camera {
-    const previous = localCamera;
-    std.debug.assert(isBaseCamera(previous) or isBaseCamera(next));
-    localCamera = next;
-    return previous;
-}
-
-/// 转换到当前局部相机坐标系；未设置时原样返回。
-pub fn toLocal(point: Vector2) Vector2 {
-    return if (localCamera) |cam| cam.toWorld(point) else point;
-}
 
 /// 返回默认游戏画面的逻辑尺寸。
 pub fn size() Vector2 {

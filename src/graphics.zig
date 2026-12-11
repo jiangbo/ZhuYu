@@ -513,6 +513,26 @@ pub const NineImage = struct {
     }
 };
 
+pub const TrimImage = struct {
+    pub const Source = struct {
+        rect: math.Rect,
+        offset: Vector2, // 裁切小块在原图内的左上角偏移。
+        size: Vector2, // 裁切前的原图尺寸。
+    };
+
+    image: Image, // 空帧时 size 为零。
+    offset: Vector2, // 裁切小块在原图内的左上角偏移。
+    size: Vector2, // 裁切前的原图尺寸。
+
+    pub fn init(image: Image, offset: Vector2, size: Vector2) TrimImage {
+        return .{ .image = image, .offset = offset, .size = size };
+    }
+
+    pub fn from(image: Image, source: Source) TrimImage {
+        return .init(image.sub(source.rect), source.offset, source.size);
+    }
+};
+
 pub const Atlas = struct {
     imagePaths: []const [:0]const u8,
     size: Vector2,

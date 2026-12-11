@@ -118,7 +118,7 @@ fn layout(
 
     var next: ?usize = null;
     var count: usize = 0;
-    var group: batch.ImageGroup = if (render) batch.imageGroup() else undefined;
+    const vertexStart = if (render) batch.vertexCount() else 0;
     var width: f32, var line: f32 = .{ 0, 1 };
     var maxWidth: f32 = 0;
     var iterator = Utf8View.initUnchecked(text).iterator();
@@ -158,7 +158,7 @@ fn layout(
         if (glyph.rect.size.x > 0 and glyph.rect.size.y > 0) {
             const drawPos = start.add(.xy(x, (line - 1) * height));
             const charPos = drawPos.add(glyph.rect.min.mul(scale));
-            group.draw(glyph.image, charPos, .{
+            batch.drawImage(glyph.image, charPos, .{
                 .size = glyph.rect.size.mul(scale),
                 .color = option.color,
                 .snap = snapGlyphs,
@@ -171,7 +171,7 @@ fn layout(
     if (render) {
         if (option.anchor) |anchor| {
             const area = bounds orelse Vector2.zero;
-            group.offset(area.sub(size).mul(anchor));
+            batch.offsetVertices(vertexStart, area.sub(size).mul(anchor));
         }
     }
     return .{ .size = size, .count = count, .next = next };

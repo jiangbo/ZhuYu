@@ -10,6 +10,7 @@ const assets = @import("assets.zig");
 
 const Camera = camera.Camera;
 const Image = graphics.Image;
+const TrimImage = graphics.TrimImage;
 const ImageId = graphics.ImageId;
 const Color = graphics.Color;
 const Rect = math.Rect;
@@ -77,6 +78,8 @@ var commandPeak: usize = 0;
 pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
 var viewState: ViewState = undefined;
+var localCamera: ?Camera = null;
+var localTransform: ?Transform = null;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
@@ -125,7 +128,7 @@ pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
     // 必须先调用 batch.init 创建默认流水线。
     std.debug.assert(defaultPipeline.id != 0);
     std.debug.assert(!camera.drawing);
-    std.debug.assert(camera.local() == null);
+    std.debug.assert(localCamera == null);
     camera.drawing = true;
     assets.beginDraw();
     commands.clearRetainingCapacity();
@@ -141,9 +144,7 @@ pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
     endDrawCommand();
     currentPipeline = null;
     appendCommand(.{ .target = .{ .clearColor = clearColor, .pass = pass } });
-    viewState.viewRect = pass.queryViewport();
-    viewState.size = pass.querySize();
-    viewState.scissor = null;
+    setViewport(pass.queryViewport(), pass.querySize());
 }
 
 // 切换后续批次使用的流水线；null 恢复纹理或默认流水线。
@@ -155,10 +156,10 @@ pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
     return previous;
 }
 
-// use* 接口会切换 GPU 批次状态并打断合批；不切批的局部变换请用 camera.swapLocal。
+// use* 接口会切换 GPU 批次状态并打断合批；不切批的局部变换请用 batch.swapLocal。
 // 切换后续批次的基准相机，同值时继续合批。调用前需清除局部相机。
 pub fn useCamera(next: Camera) Camera {
-    std.debug.assert(!flushed and camera.local() == null);
+    std.debug.assert(!flushed and localCamera == null);
     const previous = viewState.camera;
     if (std.meta.eql(previous, next)) return previous;
     endDrawCommand();
@@ -174,11 +175,36 @@ pub fn queryViewState() ViewState {
 /// 切换基准相机、视口和裁剪，并返回旧状态。
 /// 调用前需清除局部相机。
 pub fn useViewState(state: ViewState) ViewState {
-    std.debug.assert(camera.local() == null);
+    std.debug.assert(localCamera == null);
     const previous = useViewport(state.viewRect, state.size);
     viewState.camera = state.camera;
     if (state.scissor != null) _ = useScissor(state.scissor);
     return previous;
+}
+
+fn isBaseCamera(cam: ?Camera) bool {
+    const value = cam orelse return true;
+    return value.isWindow();
+}
+
+/// 替换局部绘制相机，不切批；null 表示关闭，返回旧值供恢复。
+/// 前后至少一个为 null 或窗口相机，禁止两个非基准相机直接切换。
+pub fn swapLocal(next: ?Camera) ?Camera {
+    const previous = localCamera;
+    std.debug.assert(isBaseCamera(previous) or isBaseCamera(next));
+    localCamera = next;
+    localTransform = if (next) |source| computeTransform(source) else null;
+    return previous;
+}
+
+fn computeTransform(source: Camera) Transform {
+    const target = alignCamera(viewState.camera);
+    const active = alignCamera(source);
+    return .{
+        .scale = active.scale.div(target.scale),
+        .source = active.position,
+        .target = target.position,
+    };
 }
 
 fn alignCamera(active: Camera) Camera {
@@ -194,7 +220,7 @@ fn alignCamera(active: Camera) Camera {
 
 // 当前绘制坐标系中每个单位对应的目标像素数。
 pub fn queryPixelScale() Vector2 {
-    return pixelScale(camera.local() orelse viewState.camera);
+    return pixelScale(localCamera orelse viewState.camera);
 }
 
 /// 指定相机在当前视口内的逻辑单位到目标像素的比例。
@@ -213,11 +239,16 @@ pub fn viewDpi() Camera {
 pub fn useViewport(rect: math.Rect, size: Vector2) ViewState {
     endDrawCommand();
     const previous = viewState;
+    setViewport(rect, size);
+    appendCommand(.{ .viewport = rect });
+    return previous;
+}
+
+fn setViewport(rect: Rect, size: Vector2) void {
     viewState.viewRect = rect;
     viewState.size = size;
     viewState.scissor = null;
-    appendCommand(.{ .viewport = rect });
-    return previous;
+    if (localCamera) |source| localTransform = computeTransform(source);
 }
 
 // 裁剪使用当前视口的逻辑坐标，不受相机影响；null 恢复完整视口。
@@ -246,7 +277,6 @@ pub fn addCustomCommand(ctx: ?*anyopaque, func: CustomFn) void {
 
 // 存在未结束的绘制命令时结束它，下一次绘制会创建新命令。
 fn endDrawCommand() void {
-    if (ImageGroup.safety) ImageGroup.currentId +%= 1;
     if (currentDraw()) |draw| draw.end = vertexCount();
 }
 
@@ -303,79 +333,12 @@ const Transform = struct {
     target: Vector2,
 };
 
-pub const ImageGroup = struct {
-    view: graphics.View = undefined,
-    filter: graphics.Filter = undefined,
-    source: ?Camera,
-    id: Id,
-    start: ?u32 = null,
-    transform: ?Transform = null,
-
-    const safety = @import("builtin").mode.runtimeSafety();
-    const Id = if (safety) usize else void;
-    var currentId: Id = if (safety) 0 else {};
-
-    pub fn draw(self: *ImageGroup, image: Image, pos: Vector2, option: Option) void {
-        std.debug.assert(!flushed and (!safety or self.id == currentId));
-        if (self.start == null) {
-            const target = ensureDraw(image).camera;
-            if (self.source) |source| {
-                const active = alignCamera(source);
-                self.transform = .{
-                    .scale = active.scale.div(target.scale),
-                    .source = active.position,
-                    .target = target.position,
-                };
-            }
-
-            self.view = image.view;
-            self.filter = image.filter;
-            self.start = vertexCount();
-        } else std.debug.assert(same(self.view, self.filter, image));
-
-        const size = option.size orelse image.size;
-        // 中心使用缩放前的尺寸，改变 scale 时保持位置不变。
-        var center = pos.add(size.mul(option.pivot.sub(option.anchor)));
-        var drawSize = size.mul(option.scale);
-        if (self.transform) |t| {
-            drawSize = drawSize.mul(t.scale);
-            center = center.sub(t.source).mul(t.scale).add(t.target);
-        }
-
-        assets.vertex.append(.{
-            .position = center,
-            .layer = image.layer,
-            .filter = image.filter,
-            .radian = option.radian,
-            .size = drawSize,
-            .pivot = option.pivot,
-            .uvRect = image.uvFlip(option.flip),
-            .color = option.color,
-            .addColor = option.addColor,
-            .skew = option.skew,
-            .snap = option.snap orelse snap,
-        });
-    }
-
-    // 偏移以组的源坐标为单位，只平移本组已写入的实例。
-    pub fn offset(self: *const ImageGroup, delta: Vector2) void {
-        std.debug.assert(!flushed and (!safety or self.id == currentId));
-        const start = self.start orelse return;
-        if (delta.equal(.zero)) return;
-        const shift = if (self.transform) |t| delta.mul(t.scale) else delta;
-        assets.vertex.transformFrom(start, 1, shift);
-    }
-};
-
-// 首张图片决定组的纹理和采样。开新组、组外提交或切批前先用完旧组。
-pub fn imageGroup() ImageGroup {
-    return imageGroupCamera(camera.local());
-}
-
-pub fn imageGroupCamera(source: ?Camera) ImageGroup {
+/// 偏移以当前绘制坐标系为单位，平移从 start 起已写入的顶点。
+pub fn offsetVertices(start: u32, delta: Vector2) void {
     std.debug.assert(!flushed);
-    if (ImageGroup.safety) ImageGroup.currentId +%= 1;
-    return .{ .source = source, .id = ImageGroup.currentId };
+    if (start >= vertexCount() or delta.equal(.zero)) return;
+    const shift = if (localTransform) |*t| delta.mul(t.scale) else delta;
+    assets.vertex.transformFrom(start, 1, shift);
 }
 
 pub fn vertexCount() u32 {
@@ -403,7 +366,6 @@ pub const VertexOption = struct {
 /// 通过 usePipeline 选择无纹理流水线后，可传入 Image.empty。
 /// 自定义着色器使用 batch 的顶点和投影 uniform 布局。
 pub fn drawVertices(image: Image, items: []const Vertex, opt: VertexOption) void {
-    if (ImageGroup.safety) ImageGroup.currentId +%= 1;
     _ = ensureDraw(image);
     const start = assets.vertex.count();
     assets.vertex.appendSlice(items);
@@ -461,12 +423,12 @@ pub const ShapeOption = struct {
     clip: ?Rect = null,
 };
 
-fn drawPiece(group: *ImageGroup, image: Image, dest: Rect, option: ShapeOption) void {
+fn drawPiece(image: Image, dest: Rect, option: ShapeOption) void {
     if (dest.size.x <= 0 or dest.size.y <= 0) return;
     var part = graphics.Clipped{ .image = image, .rect = dest };
     if (option.clip) |clip| part = image.clipTo(dest, clip) orelse return;
 
-    group.draw(part.image, part.rect.min, .{
+    drawImage(part.image, part.rect.min, .{
         .size = part.rect.size,
         .color = option.color,
     });
@@ -491,11 +453,10 @@ fn drawRoundRect(shape: math.RoundRect, option: ShapeOption) void {
     if (diameter <= 0) return;
     const radius = shape.radius;
     std.debug.assert(radius >= 0 and radius <= diameter * 0.5);
-    var pieces = imageGroup();
-    if (radius == 0) return drawPiece(&pieces, whiteImage, rect, option);
+    if (radius == 0) return drawPiece(whiteImage, rect, option);
     if (radius * 2 == diameter) {
         if (rect.size.x == rect.size.y) {
-            return drawPiece(&pieces, circleImage, rect, option);
+            return drawPiece(circleImage, rect, option);
         }
         const axis: Vector2 = if (rect.size.x > rect.size.y) .xy(1, 0) else .xy(0, 1);
         const halfAxis = axis.scale(0.5);
@@ -507,9 +468,9 @@ fn drawRoundRect(shape: math.RoundRect, option: ShapeOption) void {
         const first = circleImage.sub(.init(.zero, sourceSize));
         const last = circleImage.sub(.init(sourceSize.mul(axis), sourceSize));
         const middle = Rect.init(rect.min.add(capOffset), middleSize);
-        drawPiece(&pieces, first, .init(rect.min, capSize), option);
-        drawPiece(&pieces, whiteImage, middle, option);
-        drawPiece(&pieces, last, .init(end, capSize), option);
+        drawPiece(first, .init(rect.min, capSize), option);
+        drawPiece(whiteImage, middle, option);
+        drawPiece(last, .init(end, capSize), option);
         return;
     }
 
@@ -526,7 +487,7 @@ fn drawRoundRect(shape: math.RoundRect, option: ShapeOption) void {
     };
     for (corners) |part| {
         const image = circleImage.sub(.init(part.src, half));
-        drawPiece(&pieces, image, .init(part.pos, corner), option);
+        drawPiece(image, .init(part.pos, corner), option);
     }
 
     const midW = rect.size.x - radius * 2;
@@ -536,7 +497,7 @@ fn drawRoundRect(shape: math.RoundRect, option: ShapeOption) void {
         .init(min.addY(radius), .xy(rect.size.x, midH)),
         .init(.xy(min.x + radius, end.y), .xy(midW, radius)),
     };
-    for (fills) |dest| drawPiece(&pieces, whiteImage, dest, option);
+    for (fills) |dest| drawPiece(whiteImage, dest, option);
 }
 
 pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: ShapeOption) void {
@@ -553,7 +514,6 @@ pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: ShapeOption) void 
     const src = [4]Vector2{ .zero, nine.patch.min, sourceEnd, nine.image.size };
     const dst = [4]Vector2{ .zero, innerMin, innerMax, rect.size };
 
-    var pieces = imageGroup();
     for (0..3) |row| {
         for (0..3) |col| {
             const dstMin = Vector2.xy(dst[col].x, dst[row].y);
@@ -563,26 +523,70 @@ pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: ShapeOption) void 
             const srcMax = Vector2.xy(src[col + 1].x, src[row + 1].y);
             const image = nine.image.sub(.fromMax(srcMin, srcMax));
             const dest = Rect.init(rect.min.add(dstMin), size);
-            drawPiece(&pieces, image, dest, option);
+            drawPiece(image, dest, option);
         }
     }
 }
 
 /// 按轴对齐目标矩形绘制图片，clip 与 rect 使用同一源坐标系。
 pub fn drawImageRect(image: Image, rect: Rect, option: ShapeOption) void {
-    var single = imageGroup();
-    drawPiece(&single, image, rect, option);
+    drawPiece(image, rect, option);
 }
 
 // 使用当前局部相机绘制图片，未设置时直接使用批次坐标。
 pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
-    drawCamera(image, pos, camera.local(), option);
+    std.debug.assert(!flushed);
+    _ = ensureDraw(image);
+    const size = option.size orelse image.size;
+    // 中心使用缩放前的尺寸，改变 scale 时保持位置不变。
+    var center = pos.add(size.mul(option.pivot.sub(option.anchor)));
+    var drawSize = size.mul(option.scale);
+    if (localTransform) |*t| {
+        drawSize = drawSize.mul(t.scale);
+        center = center.sub(t.source).mul(t.scale).add(t.target);
+    }
+
+    assets.vertex.append(.{
+        .position = center,
+        .layer = image.layer,
+        .filter = image.filter,
+        .radian = option.radian,
+        .size = drawSize,
+        .pivot = option.pivot,
+        .uvRect = image.uvFlip(option.flip),
+        .color = option.color,
+        .addColor = option.addColor,
+        .skew = option.skew,
+        .snap = option.snap orelse snap,
+    });
+}
+
+// 使用当前局部相机绘制裁切图片，未设置时直接使用批次坐标。
+pub fn drawTrim(trim: TrimImage, pos: Vector2, option: Option) void {
+    const part = trim.image.size;
+    if (part.x <= 0 or part.y <= 0) return;
+    std.debug.assert(trim.size.x > 0 and trim.size.y > 0);
+
+    const size = option.size orelse trim.size;
+    var min = trim.offset;
+    if (option.flip.x) min.x = trim.size.x - min.x - part.x;
+    if (option.flip.y) min.y = trim.size.y - min.y - part.y;
+
+    var opt = option;
+    opt.size = part.mul(size.div(trim.size));
+    opt.pivot = option.pivot.mul(trim.size).sub(min).div(part);
+    opt.anchor = opt.pivot;
+
+    const center = pos.add(size.mul(option.pivot.sub(option.anchor)));
+    drawImage(trim.image, center, opt);
 }
 
 // 使用指定的源相机绘制图片，null 直接使用批次坐标。
 pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, opt: Option) void {
-    var single = imageGroupCamera(cam);
-    single.draw(image, pos, opt);
+    const previous = localTransform;
+    defer localTransform = previous;
+    localTransform = if (cam) |source| computeTransform(source) else null;
+    drawImage(image, pos, opt);
 }
 
 pub fn flush() void {
@@ -637,6 +641,7 @@ pub fn flush() void {
 
 pub fn endDraw() void {
     std.debug.assert(camera.drawing);
+    std.debug.assert(localCamera == null);
     std.debug.assert(commands.items.len != 0);
 
     if (!flushed) flush();
