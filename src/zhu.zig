@@ -131,6 +131,7 @@ pub const graphics = struct {
     pub const RenderPass = graphicsMod.RenderPass;
     pub const RenderTarget = graphicsMod.RenderTarget;
     pub const Filter = graphicsMod.Filter;
+    pub const Flip = graphicsMod.Flip;
     pub const createRenderTarget = graphicsMod.createRenderTarget;
     pub const queryViewSize = graphicsMod.queryViewSize;
 

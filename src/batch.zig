@@ -24,7 +24,7 @@ pub const Option = struct {
     pivot: Vector2 = .center, // 缩放、斜切和旋转共用的固定中心。
     radian: f32 = 0, // 旋转弧度
     skew: Vector2 = .zero, // 斜切弧度，x 改变 Y 轴，y 改变 X 轴方向。
-    uvRect: ?math.Vector4 = null, // 纹理 UV 区域
+    flip: graphics.Flip = .{}, // 沿 X/Y 轴翻转纹理。
     color: Color = .white, // 乘色；Alpha 控制图片本身的不透明度。
     // 额外增加颜色，让画面变亮；Alpha 控制强度，零表示不加色。
     // 加色不受 color.a 控制，也不增加对背景的遮挡。
@@ -349,7 +349,7 @@ pub const ImageGroup = struct {
             .radian = option.radian,
             .size = drawSize,
             .pivot = option.pivot,
-            .uvRect = option.uvRect orelse image.uvRect(),
+            .uvRect = image.uvFlip(option.flip),
             .color = option.color,
             .addColor = option.addColor,
             .skew = option.skew,

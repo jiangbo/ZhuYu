@@ -415,6 +415,7 @@ const frame = struct {
 };
 
 pub const Filter = enum(u8) { nearest, linear };
+pub const Flip = struct { x: bool = false, y: bool = false };
 
 // 图集取样使用纹理像素，绘制区域使用相对排版起点的逻辑单位。
 pub const Glyph = struct { image: Image, rect: math.Rect, advance: f32 };
@@ -480,10 +481,10 @@ pub const Image = struct {
         return .init(self.offset, self.size);
     }
 
-    pub fn uvFlip(self: Image, x: bool, y: bool) math.Vector4 {
+    pub fn uvFlip(self: Image, flip: Flip) math.Vector4 {
         var uv = self.uvRect();
-        if (x) uv.x, uv.z = .{ uv.x + uv.z, -uv.z };
-        if (y) uv.y, uv.w = .{ uv.y + uv.w, -uv.w };
+        if (flip.x) uv.x, uv.z = .{ uv.x + uv.z, -uv.z };
+        if (flip.y) uv.y, uv.w = .{ uv.y + uv.w, -uv.w };
         return uv;
     }
 
