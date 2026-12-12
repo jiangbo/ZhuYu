@@ -3,7 +3,6 @@ const options = @import("options");
 const sk = @import("sokol");
 const shader = @import("shader");
 
-const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
 const assets = @import("assets.zig");
 const camera = @import("camera.zig");
@@ -146,293 +145,6 @@ pub fn queryViewSize(view: View) Vector2 {
     };
 }
 
-/// 配置使用整数或枚举扩展值，转换时该值必须能用 u16 表示。
-/// frames 始终借用原切片，调用方负责保持其有效。
-fn SourceT(comptime T: type) type {
-    return struct {
-        imageId: ImageId,
-        size: Vector2, // 单帧尺寸
-        frames: []const Animation.Frame,
-        loop: bool = true, // 是否循环播放
-        // 整数默认 0，枚举默认第一个声明的值。
-        extend: T = switch (@typeInfo(T)) {
-            .int => 0,
-            .@"enum" => std.enums.values(T)[0],
-            else => @compileError("extend must be an integer or enum"),
-        },
-
-        pub fn toSource(self: @This()) Animation.Source {
-            return .{
-                .imageId = self.imageId,
-                .size = self.size,
-                .frames = self.frames,
-                .loop = self.loop,
-                .extend = core.toIndex(u16, self.extend),
-            };
-        }
-    };
-}
-
-fn SliceSource(T: type) type {
-    return []const SourceT(T);
-}
-
-/// 按枚举名称配置动画源，可直接从 ZON 导入，省略的动作默认为 null。
-fn EnumSource(T: type) type {
-    const Source = ?Animation.Source;
-    return std.enums.EnumFieldStruct(T, Source, @as(Source, null));
-}
-
-fn Sources(T: type) type {
-    return struct {
-        sources: SliceSource(T),
-
-        pub fn init(sources: SliceSource(T)) @This() {
-            return .{ .sources = sources };
-        }
-
-        pub fn initChecked(sources: SliceSource(T)) @This() {
-            for (sources, 0..) |src, index| {
-                std.debug.assert(@backingInt(src.extend) == index);
-            }
-            return .init(sources);
-        }
-
-        /// 编译期整理缺项或乱序配置；枚举必须从零开始连续编号。
-        /// 缺省动作的 frames 为空，不能用于播放。
-        pub fn generate(comptime configs: SliceSource(T)) @This() {
-            const sources = comptime blk: {
-                const values = std.enums.values(T);
-                var result = std.mem.zeroes([values.len]SourceT(T));
-                for (values, 0..) |tag, index| {
-                    std.debug.assert(@backingInt(tag) == index);
-                    result[index].extend = tag;
-                }
-                for (configs) |src| {
-                    result[@backingInt(src.extend)] = src;
-                }
-                break :blk result;
-            };
-            return .{ .sources = &sources };
-        }
-
-        /// 编译期按字段名生成源，缺省动作保留空帧占位。
-        pub fn fromStruct(comptime configs: EnumSource(T)) @This() {
-            const sources = comptime blk: {
-                const values = std.enums.values(T);
-                var result: [values.len]SourceT(T) = undefined;
-                for (values, 0..) |tag, index| {
-                    std.debug.assert(@backingInt(tag) == index);
-                    const src = @field(configs, @tagName(tag)) orelse
-                        std.mem.zeroes(Animation.Source);
-                    result[index] = .{
-                        .imageId = src.imageId,
-                        .size = src.size,
-                        .frames = src.frames,
-                        .loop = src.loop,
-                        .extend = tag,
-                    };
-                }
-                break :blk result;
-            };
-            return .{ .sources = &sources };
-        }
-
-        pub fn get(self: @This(), action: T) Animation.Source {
-            return self.sources[core.toIndex(usize, action)].toSource();
-        }
-    };
-}
-
-const graphics = @This();
-pub const Animation = struct {
-    pub const Frame = struct {
-        offset: Vector2, // 图集中的偏移位置
-        duration: f32 = 0.1, // 持续时间，单位秒
-        extend: u32 = 0, // 自由扩展
-    };
-
-    pub const Frames = []const Frame;
-    pub const Step = enum { start, next, loop, end };
-    pub const Source = graphics.SourceT(u16);
-    pub const SourceT = graphics.SourceT;
-    pub const SliceSource = graphics.SliceSource;
-    pub const EnumSource = graphics.EnumSource;
-    pub const Sources = graphics.Sources;
-
-    pub const framesX = graphics.frame.x;
-    pub const reverseFrames = graphics.frame.reverse;
-    pub const pingPong = graphics.frame.pingPong;
-    pub const pingPongX = graphics.frame.pingPongX;
-
-    // 负号表示首帧事件尚未取出；其绝对值仍是累计时间。
-    elapsed: f32 = -0.0,
-    index: u16 = 0,
-    row: u16 = 0,
-    source: Source,
-    image: Image,
-
-    pub fn init(image: Image, size: Vector2, frames: Frames) Animation {
-        const id = std.math.maxInt(u32);
-        return create(.{ .imageId = id, .frames = frames, .size = size }, image);
-    }
-
-    pub fn initSource(source: Source) Animation {
-        return create(source, null);
-    }
-
-    fn create(source: Source, image: ?Image) Animation {
-        comptime std.debug.assert(@sizeOf(Animation) <= 40 + @sizeOf(Image));
-        std.debug.assert(source.frames.len != 0);
-        for (source.frames) |f| std.debug.assert(f.duration > 0);
-        const img = image orelse assets.getImageById(source.imageId).?;
-        return .{ .source = source, .image = img };
-    }
-
-    pub fn initFinished(source: Source) Animation {
-        var self = Animation.initSource(source);
-        self.stop();
-        return self;
-    }
-
-    pub fn subImage(self: *const Animation) Image {
-        return self.subImageAt(@intCast(self.index));
-    }
-
-    pub fn frame(self: *const Animation) Frame {
-        const frames = self.source.frames;
-        return frames[@min(frames.len - 1, self.index)];
-    }
-
-    pub fn subImageAt(self: *const Animation, index: usize) Image {
-        const frames = self.source.frames;
-        var offset = frames[@min(frames.len - 1, index)].offset;
-        offset.y += @as(f32, @floatFromInt(self.row)) * self.source.size.y;
-        return self.image.sub(.init(offset, self.source.size));
-    }
-
-    pub fn play(self: *Animation, source: Source, row: anytype) void {
-        self.* = .initSource(source);
-        self.row = core.toIndex(u16, row);
-    }
-
-    pub fn playSource(self: *Animation, source: Source) void {
-        self.play(source, self.row);
-    }
-
-    pub fn playRow(self: *Animation, row: anytype) void {
-        self.row = core.toIndex(u16, row);
-        self.reset();
-    }
-
-    /// 推进到当前时间对应的帧，丢弃途中事件；有事件推进时返回 true。
-    pub fn update(self: *Animation, delta: f32) bool {
-        if (!self.advance(delta)) return false;
-        while (self.nextStep() != null) {}
-        return true;
-    }
-
-    /// 累加时间；返回本帧是否有事件待 nextStep 取出。
-    pub fn advance(self: *Animation, delta: f32) bool {
-        std.debug.assert(delta >= 0);
-        if (self.isFinished()) return false;
-        if (std.math.signbit(self.elapsed)) {
-            self.elapsed -= delta;
-            return true;
-        }
-        self.elapsed += delta;
-        return self.elapsed >= self.source.frames[self.index].duration;
-    }
-
-    /// 取出下一个事件；play/reset 会清除剩余时间并重新产生首帧事件。
-    pub fn nextStep(self: *Animation) ?Step {
-        if (self.isFinished()) return null;
-        if (std.math.signbit(self.elapsed)) {
-            self.elapsed = -self.elapsed;
-            return .start;
-        }
-        const current = self.source.frames[self.index];
-        if (self.elapsed < current.duration) return null; // 还未到下一帧
-
-        self.elapsed -= current.duration;
-        self.index += 1;
-        if (self.index < self.source.frames.len) return .next; // 下一帧
-        if (!self.source.loop) return .end; // 动画结束
-        self.index = 0; // 循环播放
-        return .loop;
-    }
-
-    pub fn getEnumFrame(self: *const Animation, T: type) T {
-        return @fromBackingInt(@intCast(self.frame().extend));
-    }
-
-    pub fn getEnumExtend(self: *const Animation, T: type) T {
-        return @fromBackingInt(@intCast(self.source.extend));
-    }
-
-    pub fn stop(self: *Animation) void {
-        self.index = @intCast(self.source.frames.len);
-    }
-
-    pub fn isRunning(self: *const Animation) bool {
-        return self.index < self.source.frames.len;
-    }
-
-    pub fn isFinished(self: *const Animation) bool {
-        return self.index == self.source.frames.len;
-    }
-
-    pub fn reset(self: *Animation) void {
-        self.index, self.elapsed = .{ 0, -0.0 };
-    }
-};
-
-const frame = struct {
-    const Frame = Animation.Frame;
-
-    fn x(comptime count: u8, size: Vector2, d: f32) [count]Frame {
-        var result: [count]Frame = undefined;
-        for (&result, 0..) |*item, i| {
-            const index: f32 = @floatFromInt(i);
-            item.* = .{ .offset = .xy(index * size.x, 0), .duration = d };
-        }
-        return result;
-    }
-
-    /// 倒序复制完整帧；输入非空，输出容量至少为输入长度，不能重叠。
-    fn reverse(frames: []const Frame, buffer: []Frame) []Frame {
-        std.debug.assert(frames.len > 0 and buffer.len >= frames.len);
-        const result = buffer[0..frames.len];
-        @memcpy(result, frames);
-        std.mem.reverse(Frame, result);
-        return result;
-    }
-
-    /// 生成不重复端点的往返序列；输入非空，输出容量需足够，不能重叠。
-    fn pingPong(frames: []const Frame, buffer: []Frame) []Frame {
-        const len = pingPongLen(frames.len);
-        std.debug.assert(buffer.len >= len);
-        const result = buffer[0..len];
-        @memcpy(result[0..frames.len], frames);
-        if (frames.len > 2) {
-            _ = reverse(frames[1 .. frames.len - 1], result[frames.len..]);
-        }
-        return result;
-    }
-
-    fn pingPongLen(len: usize) usize {
-        std.debug.assert(len > 0);
-        return if (len == 1) 1 else len * 2 - 2;
-    }
-
-    fn pingPongX(comptime n: u8, size: Vector2, d: f32) [pingPongLen(n)]Frame {
-        const frames = x(n, size, d);
-        var result: [pingPongLen(n)]Frame = undefined;
-        _ = pingPong(&frames, &result);
-        return result;
-    }
-};
-
 pub const Filter = enum(u8) { nearest, linear };
 pub const Flip = struct { x: bool = false, y: bool = false };
 
@@ -567,6 +279,55 @@ pub const Image = struct {
 
     pub fn uvRect(self: Image) math.Vector4 {
         return .initSize(self.offset, self.pixelSize());
+    }
+};
+
+/// 规则精灵表，所有坐标基于裁切前的逻辑图片。
+pub const Sheet = struct {
+    image: Image,
+    grid: Grid,
+
+    pub const Grid = struct {
+        size: Vector2,
+        columns: u32,
+        margin: u16 = 0,
+        spacing: u16 = 0,
+
+        pub fn offset(self: Grid, index: u32) Vector2 {
+            std.debug.assert(self.columns > 0);
+            return self.offsetAt(index % self.columns, index / self.columns);
+        }
+
+        pub fn offsetAt(self: Grid, x: u32, y: u32) Vector2 {
+            std.debug.assert(x < self.columns);
+            const cell = Vector2.xy(@floatFromInt(x), @floatFromInt(y));
+            const stride = self.size.add(.all(self.spacing));
+            return stride.mul(cell).add(.all(self.margin));
+        }
+    };
+
+    /// 紧密排列的网格从原图宽度推导列数；有边距或间隔时直接指定 grid。
+    pub fn init(image: Image, size: Vector2) Sheet {
+        std.debug.assert(size.x > 0 and size.y > 0);
+        std.debug.assert(image.size.x >= size.x and image.size.y >= size.y);
+        const columns: u32 = @intFromFloat(image.size.x / size.x);
+        return .{ .image = image, .grid = .{ .size = size, .columns = columns } };
+    }
+
+    pub fn get(self: *const Sheet, index: u32) Image {
+        return self.imageAtOffset(self.grid.offset(index));
+    }
+
+    /// 按从零开始的列号和行号取图。
+    pub fn at(self: *const Sheet, x: u32, y: u32) Image {
+        return self.imageAtOffset(self.grid.offsetAt(x, y));
+    }
+
+    fn imageAtOffset(self: *const Sheet, offset: Vector2) Image {
+        const rect = math.Rect.init(offset, self.grid.size);
+        const bounds = math.Rect.init(.zero, self.image.size);
+        std.debug.assert(bounds.containsRect(rect));
+        return self.image.sub(rect);
     }
 };
 
@@ -754,5 +515,147 @@ pub const Color = extern struct {
         const result = if (v <= 0.0031308) v * 12.92 else //
             1.055 * std.math.pow(f32, v, 1.0 / 2.4) - 0.055;
         return @intFromFloat(@round(std.math.clamp(result * 255, 0, 255)));
+    }
+};
+
+/// 动画与播放器都借用原始帧切片。
+pub const Animation = struct {
+    pub const Frame = struct {
+        index: u32, // 帧编号，允许在播放序列中重复出现。
+        duration: f32 = 0.1, // 持续时间，单位秒。
+        extend: u32 = 0,
+    };
+
+    frames: []const Frame,
+    loop: bool = true,
+
+    pub fn framesX(comptime count: u8, duration: f32) [count]Frame {
+        var result: [count]Frame = undefined;
+        for (&result, 0..) |*item, i| {
+            item.* = .{ .index = @intCast(i), .duration = duration };
+        }
+        return result;
+    }
+
+    /// 倒序复制完整帧；输入非空，输出容量至少为输入长度，不能重叠。
+    pub fn reverseFrames(frames: []const Frame, buffer: []Frame) []Frame {
+        std.debug.assert(frames.len > 0 and buffer.len >= frames.len);
+        const result = buffer[0..frames.len];
+        @memcpy(result, frames);
+        std.mem.reverse(Frame, result);
+        return result;
+    }
+
+    /// 生成不重复端点的往返序列；输入非空，输出容量需足够，不能重叠。
+    pub fn pingPong(frames: []const Frame, buffer: []Frame) []Frame {
+        const len = pingPongLen(frames.len);
+        std.debug.assert(buffer.len >= len);
+        const result = buffer[0..len];
+        @memcpy(result[0..frames.len], frames);
+        if (frames.len > 2) {
+            _ = reverseFrames(frames[1 .. frames.len - 1], result[frames.len..]);
+        }
+        return result;
+    }
+
+    fn pingPongLen(len: usize) usize {
+        std.debug.assert(len > 0);
+        return if (len == 1) 1 else len * 2 - 2;
+    }
+
+    pub fn pingPongX(comptime n: u8, duration: f32) [pingPongLen(n)]Frame {
+        const frames = framesX(n, duration);
+        var result: [pingPongLen(n)]Frame = undefined;
+        _ = pingPong(&frames, &result);
+        return result;
+    }
+};
+
+/// 仅管理播放进度和事件，帧编号由调用方映射到图片。
+pub const Animator = struct {
+    /// 进入帧时携带该帧的 extend，播放结束时不再进入新帧。
+    pub const Step = union(enum) {
+        start: u32,
+        next: u32,
+        loop: u32,
+        end,
+    };
+
+    animation: Animation,
+    remaining: f32 = 0, // 当前帧剩余秒数，负值表示需要补进后续帧的时间。
+    index: u16 = 0, // 播放序号，等于帧数时已结束。
+    started: bool = false,
+
+    pub fn init(animation: Animation) Animator {
+        const frames = animation.frames;
+        std.debug.assert(frames.len > 0 and frames.len <= std.math.maxInt(u16));
+        for (frames) |f| std.debug.assert(f.duration > 0);
+        return .{ .animation = animation };
+    }
+
+    pub fn initFinished(animation: Animation) Animator {
+        var self = init(animation);
+        self.stop();
+        return self;
+    }
+
+    /// 返回当前帧的编号，播放结束后仍返回最后一帧的编号。
+    pub fn frameIndex(self: *const Animator) u32 {
+        const frames = self.animation.frames;
+        return frames[@min(frames.len - 1, self.index)].index;
+    }
+
+    pub fn play(self: *Animator, animation: Animation) void {
+        self.* = init(animation);
+    }
+
+    /// 推进到当前时间对应的帧，丢弃途中事件；有事件推进时返回 true。
+    pub fn update(self: *Animator, delta: f32) bool {
+        if (!self.advance(delta)) return false;
+        while (self.nextStep() != null) {}
+        return true;
+    }
+
+    /// 扣除经过的时间，返回是否有事件待 nextStep 取出。
+    pub fn advance(self: *Animator, delta: f32) bool {
+        std.debug.assert(delta >= 0);
+        if (self.isFinished()) return false;
+        self.remaining -= delta;
+        return self.remaining <= 0;
+    }
+
+    /// 每次进入一帧都累加该帧时长，保留跨帧的时间差。
+    pub fn nextStep(self: *Animator) ?Step {
+        if (self.remaining > 0 or self.isFinished()) return null;
+        const frames = self.animation.frames;
+        if (!self.started) {
+            self.started = true;
+            self.remaining += frames[0].duration;
+            return .{ .start = frames[0].extend };
+        }
+
+        self.index += 1;
+        if (self.index < frames.len) {
+            const current = frames[self.index];
+            self.remaining += current.duration;
+            return .{ .next = current.extend };
+        }
+
+        if (!self.animation.loop) return .end;
+        self.index = 0;
+        self.remaining += frames[0].duration;
+        return .{ .loop = frames[0].extend };
+    }
+
+    pub fn stop(self: *Animator) void {
+        self.index = @intCast(self.animation.frames.len);
+    }
+
+    pub fn isFinished(self: *const Animator) bool {
+        return self.index == self.animation.frames.len;
+    }
+
+    pub fn reset(self: *Animator) void {
+        self.index, self.remaining, self.started = .{ 0, 0, false };
     }
 };

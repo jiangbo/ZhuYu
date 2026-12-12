@@ -87,26 +87,14 @@ pub const Map = struct {
     /// 返回未翻转的子图；翻转和旋转由 TileExtend 在绘制时应用。
     pub fn getImage(self: Map, gid: u32) ?Image {
         const tileSet, const localId = self.findTileRef(gid);
-        if (tileSet.columns == 0) {
-            const tile = tileSet.getTileByLocalId(localId).?;
-            const image = assets.getImageById(tile.id) orelse return null;
-            return if (tile.imageRect) |rect| image.sub(rect) else image;
-        }
-        if (tileSet.image == 0) return null;
-        const image = assets.getImageById(tileSet.image) orelse return null;
-        const offset = tileSet.tileOffset(localId);
-        return image.sub(.init(offset, tileSet.tileSize));
+        return tileSet.getImage(localId);
     }
 
+    /// 帧编号是瓦片集内的局部 ID，取图时交给对应的 TileSet。
     pub fn getAnimation(self: Map, gid: u32) ?graphics.Animation {
-        const tileSet, const localId = self.findTileRef(gid);
-        const tile = tileSet.getTileByLocalId(localId) orelse return null;
+        const tile = self.getTile(gid) orelse return null;
         if (tile.animation.len == 0) return null;
-        return graphics.Animation.initSource(.{
-            .imageId = tileSet.image,
-            .size = tileSet.tileSize,
-            .frames = tile.animation,
-        });
+        return .{ .frames = tile.animation };
     }
 };
 
@@ -252,19 +240,40 @@ pub const TileSet = struct {
     tileCount: i32,
     image: u32,
     tileSize: Vector2,
-    margin: u32 = 0,
-    spacing: u32 = 0,
+    margin: u16 = 0,
+    spacing: u16 = 0,
     tiles: []const Tile,
     wangSets: []const WangSet = &.{},
 
-    pub fn tileOffset(self: TileSet, localId: u32) Vector2 {
+    fn grid(self: *const TileSet) graphics.Sheet.Grid {
         std.debug.assert(self.columns != 0);
-        const col: f32 = @floatFromInt(localId % self.columns);
-        const row: f32 = @floatFromInt(localId / self.columns);
-        const margin: f32 = @floatFromInt(self.margin);
-        const spacing: f32 = @floatFromInt(self.spacing);
-        const stride = self.tileSize.add(.all(spacing));
-        return stride.mul(.xy(col, row)).add(.all(margin));
+        return .{
+            .size = self.tileSize,
+            .columns = self.columns,
+            .margin = self.margin,
+            .spacing = self.spacing,
+        };
+    }
+
+    pub fn tileOffset(self: *const TileSet, localId: u32) Vector2 {
+        return self.grid().offset(localId);
+    }
+
+    /// 单图瓦片集可直接复用精灵表，图片集合没有统一网格。
+    pub fn getSheet(self: *const TileSet) ?graphics.Sheet {
+        if (self.columns == 0 or self.image == 0) return null;
+        const image = assets.getImageById(self.image) orelse return null;
+        return .{ .image = image, .grid = self.grid() };
+    }
+
+    pub fn getImage(self: *const TileSet, localId: u32) ?Image {
+        if (self.columns != 0) {
+            const sheet = self.getSheet() orelse return null;
+            return sheet.get(localId);
+        }
+        const tile = self.getTileByLocalId(localId) orelse return null;
+        const image = assets.getImageById(tile.id) orelse return null;
+        return if (tile.imageRect) |rect| image.sub(rect) else image;
     }
 
     pub fn getWangSet(self: TileSet, name: []const u8) ?*const WangSet {

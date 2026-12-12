@@ -238,7 +238,7 @@ const Convert = struct {
                     .imageRect = if (tile.image != null) tile.imageRect() else null,
                     .objectGroup = group,
                     .properties = try self.parseProperties(tile.properties orelse &.{}),
-                    .animation = try self.parseAnimation(tile.animation, set),
+                    .animation = try self.parseAnimation(tile.animation),
                 };
             }
             set.tiles = tiles;
@@ -274,14 +274,10 @@ const Convert = struct {
         return sets;
     }
 
-    fn parseAnimation(
-        self: Convert,
-        frames: []const JsonFrame,
-        set: tiled.TileSet,
-    ) ![]zhu.Animation.Frame {
+    fn parseAnimation(self: Convert, frames: []const JsonFrame) ![]zhu.Animation.Frame {
         const result = try self.gpa.alloc(zhu.Animation.Frame, frames.len);
         for (result, frames) |*frame, old| frame.* = .{
-            .offset = set.tileOffset(old.tileid),
+            .index = old.tileid,
             .duration = @as(f32, @floatFromInt(old.duration)) / 1000.0,
         };
         return result;
@@ -729,7 +725,7 @@ const JsonTileSet = struct {
     /// 源图像的宽度 (像素)
     imagewidth: ?i32 = null,
     /// 图像边缘与第一个瓦片之间的间距 (像素)
-    margin: u32 = 0,
+    margin: u16 = 0,
     /// 瓦片集名称
     name: []const u8 = &.{},
     /// 瓦片物体的对齐方式 (默认 unspecified)
@@ -739,7 +735,7 @@ const JsonTileSet = struct {
     /// 包含此瓦片集数据的外部文件路径
     source: ?[]const u8 = null,
     /// 图像中相邻瓦片之间的间距 (像素)
-    spacing: u32 = 0,
+    spacing: u16 = 0,
     /// 地形定义数组 (可选)
     terrains: ?[]const JsonTerrain = null,
     /// 此瓦片集中的瓦片数量

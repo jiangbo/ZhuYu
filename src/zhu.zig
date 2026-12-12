@@ -118,7 +118,9 @@ pub const NineImage = graphicsMod.NineImage;
 pub const Atlas = graphicsMod.Atlas;
 pub const ImageOption = assetsMod.ImageOption;
 pub const Color = graphicsMod.Color;
+pub const Sheet = graphicsMod.Sheet;
 pub const Animation = graphicsMod.Animation;
+pub const Animator = graphicsMod.Animator;
 pub const Camera = cameraMod.Camera;
 
 pub const graphics = struct {

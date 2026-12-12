@@ -410,8 +410,11 @@ pub fn Tween(comptime T: type) type {
 pub const enums = struct {
     const Array = std.EnumArray;
 
-    /// 以枚举名作为字段名，每个字段都必须显式赋值。
+    /// 以枚举名作为字段名，可选类型默认值为 null，其余字段必填。
     pub fn FieldStruct(E: type, V: type) type {
+        if (@typeInfo(V) == .optional) {
+            return std.enums.EnumFieldStruct(E, V, @as(V, null));
+        }
         return std.enums.EnumFieldStruct(E, V, null);
     }
 
