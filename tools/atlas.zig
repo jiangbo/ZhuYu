@@ -1,6 +1,7 @@
 //! 图集合并。
 const std = @import("std");
 const core = @import("core.zig");
+const zhuOptions = @import("zhu_options");
 const packing = @import("packing.zig");
 
 const Build = std.Build;
@@ -63,6 +64,7 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
         }),
     });
     tool.root_module.addOptions("options", config);
+    tool.root_module.addImport("zhu_options", dep.module("zhu_options"));
     core.addImageImport(dep, tool.root_module);
 
     const run = b.addRunArtifact(tool);
@@ -73,13 +75,18 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
     b.step(options.name, "Generate image atlas").dependOn(&run.step);
 }
 
-const Vec2 = struct { x: i32, y: i32 };
+const Vec2 = struct { x: u32, y: u32 };
+const Trim = struct {
+    min: Vec2 = .{ .x = 0, .y = 0 },
+    max: Vec2 = .{ .x = 0, .y = 0 },
+};
 const View = struct { id: u32 };
 const Image = struct {
     view: View,
     layer: u32,
     offset: Vec2,
     size: Vec2,
+    trim: Trim = .{},
 };
 const Atlas = struct {
     imagePaths: []const []const u8,
@@ -99,14 +106,55 @@ const Font = struct {
 const Source = struct {
     path: []const u8,
     id: u32,
-    width: u32,
-    height: u32,
-    pixels: []const u8,
+    image: core.PngImage,
+    trim: Trim,
+
+    fn pixelSize(self: Source) Vec2 {
+        return .{
+            .x = self.image.width - self.trim.min.x - self.trim.max.x,
+            .y = self.image.height - self.trim.min.y - self.trim.max.y,
+        };
+    }
 };
+
+// 四边各保留一个原图像素，维持线性采样时的透明过渡。
+fn findTrim(image: core.PngImage, maxSize: u32) Trim {
+    var min = Vec2{ .x = image.width, .y = image.height };
+    var max = min;
+    const stride = @as(usize, image.width) * 4;
+    for (0..image.height) |y| {
+        const row = image.pixels[y * stride ..][0..stride];
+        for (0..image.width) |x| {
+            if (row[x * 4 + 3] == 0) continue;
+            const px: u32 = @intCast(x);
+            const py: u32 = @intCast(y);
+            min.x = @min(min.x, px);
+            min.y = @min(min.y, py);
+            max.x = @min(max.x, image.width - px - 1);
+            max.y = @min(max.y, image.height - py - 1);
+        }
+    }
+    // 全透明图片保留逻辑尺寸，像素尺寸为零。
+    if (min.x == image.width) return .{ .min = min };
+    keepBorder(image.width, maxSize, &min.x, &max.x);
+    keepBorder(image.height, maxSize, &min.y, &max.y);
+    return .{ .min = min, .max = max };
+}
+
+fn keepBorder(size: u32, maxSize: u32, start: *u32, end: *u32) void {
+    start.* -|= 1;
+    end.* -|= 1;
+    // 距满页仅差一像素时，两侧扩边放不下，保留原图像素贴满整页。
+    const span = size - start.* - end.*;
+    if (span + 1 == maxSize and size >= maxSize) {
+        if (start.* > 0) start.* -= 1 else end.* -= 1;
+    }
+}
 
 const Scan = struct {
     io: std.Io,
     gpa: std.mem.Allocator,
+    maxSize: u32,
     sources: std.ArrayListUnmanaged(Source) = .empty,
     ids: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
 };
@@ -150,6 +198,7 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
     var scan = Scan{
         .io = io,
         .gpa = gpa,
+        .maxSize = options.maxSize,
     };
     const rules = core.PathRules.init(options.include, options.exclude);
     try scanFiles(&scan, input, rules);
@@ -165,11 +214,10 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
     }.lessThan);
 
     const items = try gpa.alloc(packing.PackItem, scan.sources.items.len);
-    for (items, scan.sources.items) |*item, source| item.* = .{
-        .path = source.path,
-        .width = source.width,
-        .height = source.height,
-    };
+    for (items, scan.sources.items) |*item, source| {
+        const size = source.pixelSize();
+        item.* = .{ .path = source.path, .width = size.x, .height = size.y };
+    }
 
     const layout = packing.pack(gpa, items, .{
         .maxSize = options.maxSize,
@@ -227,9 +275,8 @@ fn scanFiles(scan: *Scan, dir: std.Io.Dir, rules: core.PathRules) !void {
         try scan.sources.append(scan.gpa, .{
             .path = path,
             .id = id,
-            .width = decoded.width,
-            .height = decoded.height,
-            .pixels = decoded.pixels,
+            .image = decoded,
+            .trim = if (zhuOptions.trim) findTrim(decoded, scan.maxSize) else .{},
         });
     }
 }
@@ -299,12 +346,22 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         @memset(page.*, 0);
     }
 
-    for (sources, layout.placements) |source, placement| {
-        copyExtruded(.{
+    const images = try gpa.alloc(Image, sources.len);
+    const names = try gpa.alloc([]const u8, sources.len);
+    for (sources, layout.placements, 0..) |source, placement, i| {
+        const page = Page{
             .pixels = pages[placement.page],
             .width = layout.width,
             .height = layout.height,
-        }, source, placement);
+        };
+        names[i] = source.path;
+        images[i] = .{
+            .view = .{ .id = source.id },
+            .layer = placement.page,
+            .offset = copyExtruded(page, source, placement),
+            .size = .{ .x = source.image.width, .y = source.image.height },
+            .trim = source.trim,
+        };
     }
 
     const paths = try gpa.alloc([]const u8, pages.len + fontImages.len);
@@ -387,31 +444,10 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
         std.log.info("atlas image {s}: {} bytes", .{ resource, bytes.len });
     }
-    const images = try gpa.alloc(Image, sources.len);
-    const names = try gpa.alloc([]const u8, sources.len);
-    for (sources, layout.placements, 0..) |source, placement, i| {
-        names[i] = source.path;
-        const padX: u32 = if (source.width == layout.width) 0 else 1;
-        const padY: u32 = if (source.height == layout.height) 0 else 1;
-        images[i] = .{
-            .view = .{ .id = source.id },
-            .layer = layerByPage[placement.page],
-            .offset = .{
-                .x = @intCast(placement.x + padX),
-                .y = @intCast(placement.y + padY),
-            },
-            .size = .{
-                .x = @intCast(source.width),
-                .y = @intCast(source.height),
-            },
-        };
-    }
+    for (images) |*image| image.layer = layerByPage[image.layer];
     const atlas = Atlas{
         .imagePaths = paths[0..layerCount],
-        .size = .{
-            .x = @intCast(layout.width),
-            .y = @intCast(layout.height),
-        },
+        .size = .{ .x = layout.width, .y = layout.height },
         .images = images,
         .names = names,
         .filter = output.options.filter,
@@ -421,7 +457,10 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     defer file.close(io);
     var buffer: [4096]u8 = undefined;
     var writer = file.writer(io, &buffer);
-    try std.zon.stringify.serialize(atlas, .{}, &writer.interface);
+    const format: std.zon.stringify.SerializeOptions = .{
+        .emit_default_optional_fields = false,
+    };
+    try std.zon.stringify.serialize(atlas, format, &writer.interface);
     try writer.interface.flush();
     std.log.info("atlas description: {s}", .{output.options.output});
     std.log.info("packed {} images into {} page(s), size={}x{}", .{
@@ -432,35 +471,31 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
 // 将图片边缘复制到页内的一像素留白。
 const Page = struct { pixels: []u8, width: u32, height: u32 };
 
-fn copyExtruded(page: Page, source: Source, placement: packing.Placement) void {
+fn copyExtruded(page: Page, source: Source, placement: packing.Placement) Vec2 {
     // 把源图边缘向外复制一像素，避免线性采样混入透明颜色；贴满整页的轴免扩边。
-    const width: usize = source.width;
-    const height: usize = source.height;
-    const padX: usize = if (source.width == page.width) 0 else 1;
-    const padY: usize = if (source.height == page.height) 0 else 1;
+    const size = source.pixelSize();
+    if (size.x == 0) return .{ .x = placement.x, .y = placement.y };
+    const width: usize = size.x;
+    const height: usize = size.y;
+    const padX: u32 = @intFromBool(width != page.width);
+    const padY: u32 = @intFromBool(height != page.height);
     const dstWidth = width + padX * 2;
     const dstHeight = height + padY * 2;
     for (0..dstHeight) |dy| {
-        const sourceY = if (padY == 0)
-            dy
-        else if (dy == 0)
-            0
-        else
-            @min(dy - 1, height - 1);
-        const sourceStart = sourceY * width * 4;
+        const sourceY = @min(dy -| padY, height - 1);
+        const y = source.trim.min.y + sourceY;
+        const start = (y * source.image.width + source.trim.min.x) * 4;
+        const pixels = source.image.pixels[start..][0 .. width * 4];
         const destinationY = @as(usize, placement.y) + dy;
         const destinationX: usize = placement.x;
         const destinationStart = (destinationY * page.width + destinationX) * 4;
         const row = page.pixels[destinationStart..][0 .. dstWidth * 4];
         const offsetX = padX * 4;
-        @memcpy(
-            row[offsetX .. offsetX + width * 4],
-            source.pixels[sourceStart..][0 .. width * 4],
-        );
+        @memcpy(row[offsetX..][0..pixels.len], pixels);
         if (padX != 0) {
-            @memcpy(row[0..4], source.pixels[sourceStart..][0..4]);
-            const sourceEnd = sourceStart + (width - 1) * 4;
-            @memcpy(row[4 + width * 4 ..][0..4], source.pixels[sourceEnd..][0..4]);
+            @memcpy(row[0..4], pixels[0..4]);
+            @memcpy(row[row.len - 4 ..], pixels[pixels.len - 4 ..]);
         }
     }
+    return .{ .x = placement.x + padX, .y = placement.y + padY };
 }

@@ -62,7 +62,10 @@ pub fn build(b: *std.Build) !void {
     if (atlasFile) |file| {
         zhu.addAnonymousImport("atlas", .{ .root_source_file = file });
     }
-    zhu.addOptions("options", options);
+    const zhuOptions = b.addModule("zhu_options", .{
+        .root_source_file = options.getOutput(),
+    });
+    zhu.addImport("options", zhuOptions);
 
     if (target.result.os.tag == .ios or target.result.os.tag == .macos) {
         zhu.linkSystemLibrary("objc", .{ .use_pkg_config = .no });
