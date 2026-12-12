@@ -469,6 +469,18 @@ pub const Image = struct {
         return sk.gfx.queryImageState(texture) == .VALID;
     }
 
+    /// 从图集或其子图获取首个完整可写页。图集必须已创建并预留可写页。
+    pub fn writable(self: Image) Image {
+        const view = self.view;
+        const layer = assets.gpu.firstWritable(view).?;
+        return .{
+            .view = view,
+            .layer = layer,
+            .size = queryViewSize(view),
+            .filter = self.filter,
+        };
+    }
+
     pub fn withFilter(self: Image, filter: Filter) Image {
         var image = self;
         image.filter = filter;

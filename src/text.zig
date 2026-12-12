@@ -378,7 +378,7 @@ pub const system = if (options.font == .system) struct {
 
     // 初始化所选平台的系统字体和度量，不提前生成字形像素。
     // 公共像素缓冲和字形缓存由 assets.font 管理，平台内部内存由平台管理。
-    // atlas.layer 为首个字形层，后续层均可写。
+    // atlas.layer 为首个字形层，后续层均可写。共享图集时传入 image.writable()。
     pub fn init(atlas: Image, config: system.Option) void {
         std.debug.assert(pixelSize == 0);
         std.debug.assert(config.resizeDelay >= 0);

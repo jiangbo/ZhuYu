@@ -97,7 +97,7 @@ pub fn loadImage(path: Path, size: Vector2, option: ImageOption) Image {
         .size = size,
         .filter = option.filter,
     };
-    gpu.addView(imageView);
+    gpu.addView(imageView, .{});
     fetch.load(path, imageView.id, loadImageHandler, .{ .kind = .image });
     return entry.value_ptr.*;
 }
@@ -233,9 +233,14 @@ pub const vertex = struct {
 };
 
 pub const gpu = struct {
+    const ViewInfo = struct {
+        pipeline: ?graphics.Pipeline = null,
+        firstWritable: ?u8 = null,
+    };
+
     // 统一持有缓冲句柄，提前销毁时移除，退出时释放剩余缓冲。
     var buffers: HashMap(sk.gfx.Buffer, void) = .empty;
-    var views: HashMap(graphics.View, ?graphics.Pipeline) = .empty;
+    var views: HashMap(graphics.View, ViewInfo) = .empty;
     var textureBytes: usize = 0; // 纹理存储估算。
     var pipelines: std.ArrayListUnmanaged(sk.gfx.Pipeline) = .empty;
     var shaders: std.ArrayListUnmanaged(sk.gfx.Shader) = .empty;
@@ -299,21 +304,25 @@ pub const gpu = struct {
     // 创建并登记采样视图，退出时统一销毁。
     pub fn makeView(desc: sk.gfx.ViewDesc) graphics.View {
         const view = sk.gfx.makeView(desc);
-        addView(view);
+        addView(view, .{});
         return view;
     }
 
-    // 新视图使用默认图片流水线。
-    fn addView(view: graphics.View) void {
-        views.putNoClobber(gpa, view, null) catch oom();
+    fn addView(view: graphics.View, info: ViewInfo) void {
+        views.putNoClobber(gpa, view, info) catch oom();
+    }
+
+    pub fn firstWritable(view: graphics.View) ?u8 {
+        return views.get(view).?.firstWritable;
     }
 
     pub fn setViewPipeline(view: graphics.View, pipeline: ?graphics.Pipeline) void {
-        views.getPtr(view).?.* = pipeline;
+        views.getPtr(view).?.pipeline = pipeline;
     }
 
     pub fn getViewPipeline(source: graphics.View) ?graphics.Pipeline {
-        return views.get(source) orelse null;
+        const info = views.get(source) orelse return null;
+        return info.pipeline;
     }
 
     // 提前释放采样视图，同时移除记录，退出时不再重复销毁。
@@ -352,24 +361,30 @@ pub const atlas = struct {
     // 打包为文件加载回调的 64 位标识。
     const PageIndex = packed struct(u64) { atlasId: Id, layer: i32 };
 
-    // 加载图片并预留可写页；返回整页 Image，layer 是首个可写层。
+    /// 加载图集并返回第 0 层。预留可写页时可调用 Image.writable()。
     pub fn load(source: graphics.Atlas) Image {
-        // 层号使用一个字节，创建 GPU 纹理前检查图集页数。
+        std.debug.assert(source.imagePaths.len > 0);
+        const atlasId = id(source.imagePaths[0]);
+        if (cache.contains(atlasId)) {
+            const image = imageCache.get(atlasId).?;
+            std.debug.assert(image.filter == source.filter);
+            const texture = sk.gfx.queryViewImage(image.view);
+            const layers = source.imagePaths.len + source.pages;
+            std.debug.assert(sk.gfx.queryImageNumSlices(texture) == layers);
+            const start = gpu.firstWritable(image.view);
+            std.debug.assert((start orelse layers) == source.imagePaths.len);
+            return image;
+        }
+
+        const image = create(source);
+        loadPages(source);
+        return image;
+    }
+
+    fn create(source: graphics.Atlas) Image {
         const pageCount = source.imagePaths.len;
         const layers = pageCount + source.pages;
         std.debug.assert(pageCount > 0 and layers <= 256);
-
-        const layer: u8 = if (source.pages == 0) 0 else @intCast(pageCount);
-        const atlasId = id(source.imagePaths[0]);
-        const entry = cache.getOrPut(gpa, atlasId) catch oom();
-        if (entry.found_existing) {
-            var image = imageCache.get(atlasId).?;
-            std.debug.assert(image.filter == source.filter);
-            const texture = sk.gfx.queryViewImage(image.view);
-            std.debug.assert(sk.gfx.queryImageNumSlices(texture) == layers);
-            image.layer = layer;
-            return image;
-        }
 
         const atlasView = sk.gfx.makeView(.{
             .texture = .{ .image = gpu.makeImage(.{
@@ -380,8 +395,11 @@ pub const atlas = struct {
                 .num_slices = @intCast(layers),
             }) },
         });
-        gpu.addView(atlasView);
-        entry.value_ptr.* = @intCast(pageCount);
+        gpu.addView(atlasView, .{
+            .firstWritable = if (source.pages > 0) @intCast(pageCount) else null,
+        });
+        const atlasId = id(source.imagePaths[0]);
+        cache.putNoClobber(gpa, atlasId, @intCast(pageCount)) catch oom();
 
         const len: u32 = @intCast(pageCount + source.images.len);
         imageCache.ensureUnusedCapacity(gpa, len) catch oom();
@@ -393,12 +411,6 @@ pub const atlas = struct {
                 .offset = .zero,
                 .size = source.size,
             });
-
-            const pageIndex = PageIndex{
-                .atlasId = atlasId,
-                .layer = @intCast(i),
-            };
-            fetch.load(path, @bitCast(pageIndex), handler, .{ .kind = .image });
         }
 
         for (source.images) |image| {
@@ -409,10 +421,20 @@ pub const atlas = struct {
         }
         return .{
             .view = atlasView,
-            .layer = layer,
             .size = source.size,
             .filter = source.filter,
         };
+    }
+
+    fn loadPages(source: graphics.Atlas) void {
+        const atlasId = id(source.imagePaths[0]);
+        for (source.imagePaths, 0..) |path, i| {
+            const index: u64 = @bitCast(PageIndex{
+                .atlasId = atlasId,
+                .layer = @intCast(i),
+            });
+            fetch.load(path, index, handler, .{ .kind = .image });
+        }
     }
 
     fn handler(index: u64, _: [:0]const u8, content: Content) void {
