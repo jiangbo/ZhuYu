@@ -346,8 +346,6 @@ pub const gpu = struct {
 };
 
 pub const atlas = struct {
-    pub const Option = struct { pages: u8 = 0, filter: Filter = .nearest };
-
     // 记录每个图集剩余待加载的图片页数。
     var cache: HashMap(Id, i32) = .empty;
 
@@ -355,38 +353,43 @@ pub const atlas = struct {
     const PageIndex = packed struct(u64) { atlasId: Id, layer: i32 };
 
     // 加载图片并预留可写页；返回整页 Image，layer 是首个可写层。
-    pub fn load(source: graphics.Atlas, option: Option) Image {
+    pub fn load(source: graphics.Atlas) Image {
         // 层号使用一个字节，创建 GPU 纹理前检查图集页数。
-        std.debug.assert(source.imagePaths.len > 0);
-        std.debug.assert(source.imagePaths.len + option.pages <= 256);
+        const pageCount = source.imagePaths.len;
+        const layers = pageCount + source.pages;
+        std.debug.assert(pageCount > 0 and layers <= 256);
+
+        const layer: u8 = if (source.pages == 0) 0 else @intCast(pageCount);
         const atlasId = id(source.imagePaths[0]);
         const entry = cache.getOrPut(gpa, atlasId) catch oom();
         if (entry.found_existing) {
             var image = imageCache.get(atlasId).?;
-            std.debug.assert(image.filter == option.filter);
-            image.layer = if (option.pages == 0) 0 else @intCast(source.imagePaths.len);
+            std.debug.assert(image.filter == source.filter);
+            const texture = sk.gfx.queryViewImage(image.view);
+            std.debug.assert(sk.gfx.queryImageNumSlices(texture) == layers);
+            image.layer = layer;
             return image;
         }
 
         const atlasView = sk.gfx.makeView(.{
             .texture = .{ .image = gpu.makeImage(.{
-                .usage = .{ .write_unsealed = true, .copy_dst = option.pages > 0 },
+                .usage = .{ .write_unsealed = true, .copy_dst = source.pages > 0 },
                 .width = @intFromFloat(source.size.x),
                 .height = @intFromFloat(source.size.y),
                 .type = .ARRAY,
-                .num_slices = @intCast(source.imagePaths.len + option.pages),
+                .num_slices = @intCast(layers),
             }) },
         });
         gpu.addView(atlasView);
-        entry.value_ptr.* = @intCast(source.imagePaths.len);
+        entry.value_ptr.* = @intCast(pageCount);
 
-        const len: u32 = @intCast(source.imagePaths.len + source.images.len);
+        const len: u32 = @intCast(pageCount + source.images.len);
         imageCache.ensureUnusedCapacity(gpa, len) catch oom();
         for (source.imagePaths, 0..) |path, i| {
             imageCache.putAssumeCapacity(id(path), .{
                 .view = atlasView,
                 .layer = @intCast(i),
-                .filter = option.filter,
+                .filter = source.filter,
                 .offset = .zero,
                 .size = source.size,
             });
@@ -401,14 +404,14 @@ pub const atlas = struct {
         for (source.images) |image| {
             var img = image;
             img.view = atlasView;
-            img.filter = option.filter;
+            img.filter = source.filter;
             imageCache.putAssumeCapacity(image.view.id, img);
         }
         return .{
             .view = atlasView,
-            .layer = if (option.pages == 0) 0 else @intCast(source.imagePaths.len),
+            .layer = layer,
             .size = source.size,
-            .filter = option.filter,
+            .filter = source.filter,
         };
     }
 

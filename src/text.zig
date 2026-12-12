@@ -288,7 +288,8 @@ pub const static = if (options.font == .static) struct {
                 .imagePaths = zon.images,
                 .size = zon.imageSize,
                 .images = &.{},
-            }, .{ .filter = option.filter });
+                .filter = option.filter,
+            });
         }
 
         for (zon.images, 0..) |path, i| {

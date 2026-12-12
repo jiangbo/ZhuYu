@@ -14,6 +14,8 @@ pub const Options = struct {
     images: []const u8 = "atlas", // 相对于 assets 的专用输出目录，生成前清空。
     output: []const u8 = "src/zon/atlas.zon",
     maxSize: u32 = 1024,
+    filter: Filter = .nearest,
+    pages: u8 = 0, // 图集末尾预留的可写层数。
     fixed: bool = false, // 固定输出 maxSize × maxSize，关闭时自动确定页尺寸。
     mergeFont: bool = false, // 是否将字体图片路径加入图集。
     font: []const u8 = "src/zon/font.zon", // 开启合入前先生成字体描述。
@@ -21,6 +23,7 @@ pub const Options = struct {
     name: []const u8 = "atlas", // 同一项目可注册多组资源转换。
 };
 
+pub const Filter = enum { nearest, linear };
 pub const Pngquant = core.Pngquant;
 
 // 图集工具复用引擎 PNG 读写，不引入第三方图片库。
@@ -39,6 +42,8 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
     config.addOption([]const u8, "images", options.images);
     config.addOption([]const u8, "output", options.output);
     config.addOption(u32, "max_size", options.maxSize);
+    config.addOption(Filter, "filter", options.filter);
+    config.addOption(u8, "pages", options.pages);
     config.addOption(bool, "fixed", options.fixed);
     config.addOption(bool, "merge_font", options.mergeFont);
     config.addOption([]const u8, "font", options.font);
@@ -80,6 +85,8 @@ const Atlas = struct {
     imagePaths: []const []const u8,
     size: Vec2,
     images: []const Image,
+    filter: Filter,
+    pages: u8,
 };
 
 // 只读取字体图片及尺寸，字形数据仍由字体描述管理。
@@ -114,6 +121,8 @@ pub fn main(init: std.process.Init) !void {
         .output = config.output,
         .maxSize = config.max_size,
         .fixed = config.fixed,
+        .filter = @field(Filter, @tagName(config.filter)),
+        .pages = config.pages,
         .mergeFont = config.merge_font,
         .font = config.font,
         .pngquant = if (config.pngquant) .{
@@ -345,10 +354,9 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     }
 
     const layerCount = pageCount + fontImages.len;
-    if (layerCount > 256) {
-        std.log.err("atlas needs {} pages (including {} font pages), limit is 256", .{
-            layerCount, fontImages.len,
-        });
+    const total = layerCount + output.options.pages;
+    if (total > 256) {
+        std.log.err("atlas needs {} layers, limit 256", .{total});
         return error.AtlasLayerLimitExceeded;
     }
     // 追加原字体图片路径，保持字体页顺序。
@@ -402,6 +410,8 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
             .y = @intCast(layout.height),
         },
         .images = images,
+        .filter = output.options.filter,
+        .pages = output.options.pages,
     };
     const file = try std.Io.Dir.cwd().createFile(io, output.options.output, .{});
     defer file.close(io);

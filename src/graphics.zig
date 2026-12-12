@@ -562,6 +562,8 @@ pub const Atlas = struct {
     imagePaths: []const [:0]const u8,
     size: Vector2,
     images: []const Image,
+    filter: Filter = .nearest,
+    pages: u8 = 0, // 在图片页之后预留的可写层数。
 };
 
 pub const RenderTarget = struct {
