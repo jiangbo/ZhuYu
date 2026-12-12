@@ -42,7 +42,12 @@ pub const Theme = struct {
     overlay: Color = .gray(0, 140),
     panel: Paint = .{ .color = .rgb(32, 36, 44) },
     text: Color = .white,
-    button: Button.Styles = .{
+    button: struct {
+        normal: Button.Style,
+        hover: Button.Style,
+        pressed: Button.Style,
+        disabled: Button.Style,
+    } = .{
         .normal = .{
             .paint = .{ .color = .rgb(56, 62, 74) },
             .text = .{ .color = .white },
@@ -146,32 +151,25 @@ pub const Button = struct {
         paint: Paint = .{},
         text: text.Option = .{},
     };
-    pub const Styles = struct {
-        normal: Style = .{},
-        hover: Style = .{},
-        pressed: Style = .{},
-        disabled: Style = .{},
-
-        pub fn get(self: Styles, state: State) Style {
-            return switch (state) {
-                .normal => self.normal,
-                .hover => self.hover,
-                .pressed => self.pressed,
-                .disabled => self.disabled,
-            };
-        }
-    };
 
     shape: math.Shape, // 命中和绘制共用的区域。
     event: u16,
     // 缺省时沿用菜单设置，独立按钮缺省在松开时触发。
     trigger: ?Click.Trigger = null,
     label: []const u8 = "",
-    styles: Styles = .{},
+    normal: Style = .{},
+    hover: Style = .{},
+    pressed: Style = .{},
+    disabled: Style = .{},
 
     // 根据状态返回对应样式。
     pub fn style(self: Button, state: State) Style {
-        return self.styles.get(state);
+        return switch (state) {
+            .normal => self.normal,
+            .hover => self.hover,
+            .pressed => self.pressed,
+            .disabled => self.disabled,
+        };
     }
 
     // 根据形状绘制背景，并在区域内绘制图片。
