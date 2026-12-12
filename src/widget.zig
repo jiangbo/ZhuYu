@@ -9,7 +9,6 @@ const batch = @import("batch.zig");
 const graphics = @import("graphics.zig");
 const text = @import("text.zig");
 const audio = @import("audio.zig");
-const assets = @import("assets.zig");
 
 const Vector2 = math.Vector2;
 const Rect = math.Rect;
@@ -18,7 +17,7 @@ const Color = graphics.Color;
 /// 控件共用的视觉填充，支持纯色、图片、图集子区域和九宫格。
 pub const Paint = struct {
     color: ?Color = null,
-    image: ?graphics.ImageId = null,
+    image: graphics.Image.Ref = .none,
     source: ?Rect = null,
     patch: ?graphics.NineImage.Patch = null,
 
@@ -29,7 +28,7 @@ pub const Paint = struct {
         if (self.color) |color| {
             batch.drawShape(shape, .{ .color = color, .clip = clip });
         }
-        var image = assets.getImageById(self.image orelse return).?;
+        var image = graphics.Image.fromRef(self.image) orelse return;
         if (self.source) |source| image = image.sub(source);
         if (self.patch) |patch| {
             return batch.drawNine(.init(image, patch), rect, .{ .clip = clip });

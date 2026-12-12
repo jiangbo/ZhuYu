@@ -356,7 +356,24 @@ pub const gpu = struct {
 };
 
 pub const atlas = struct {
-    const sourceAtlas: graphics.Atlas = @import("atlas");
+    const config: graphics.Atlas = @import("atlas");
+    const sourceAtlas = blk: {
+        var source = config;
+        source.names = &.{};
+        break :blk source;
+    };
+
+    pub const StaticImage = if (options.hasAtlas) blk: {
+        const names = config.names;
+        if (names.len != config.images.len) {
+            @compileError("Missing atlas image names. Run zig build atlas");
+        }
+        if (names.len == 0) break :blk enum {};
+        const Tag = std.math.IntFittingRange(0, names.len - 1);
+        @setEvalBranchQuota(names.len + 1000);
+        const values: [names.len]Tag = std.simd.iota(Tag, names.len);
+        break :blk @Enum(Tag, .exhaustive, names, &values);
+    } else enum {};
 
     // Sokol 首个 View 的代数和槽位均为 1，静态图集必须最先创建。
     const staticView: graphics.View = .{ .id = 0x00010001 };
@@ -382,19 +399,11 @@ pub const atlas = struct {
         };
     }
 
-    pub fn lookup(comptime path: Path) Image {
-        return comptime found: {
-            const key = id(path);
-            @setEvalBranchQuota(100_000);
-            for (sourceAtlas.images) |entry| {
-                if (entry.view.id != key) continue;
-                var result = entry;
-                result.view = staticView;
-                result.filter = sourceAtlas.filter;
-                break :found result;
-            }
-            @compileError("Unknown atlas image: " ++ path);
-        };
+    pub fn get(name: StaticImage) Image {
+        var image = sourceAtlas.images[@backingInt(name)];
+        image.view = staticView;
+        image.filter = sourceAtlas.filter;
+        return image;
     }
 
     // 记录每个图集剩余待加载的图片页数。

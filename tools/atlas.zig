@@ -85,6 +85,7 @@ const Atlas = struct {
     imagePaths: []const []const u8,
     size: Vec2,
     images: []const Image,
+    names: []const []const u8,
     filter: Filter,
     pages: u8,
 };
@@ -156,6 +157,12 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
         std.log.err("no PNG files found in {s}", .{options.input});
         return error.NoPngFiles;
     }
+
+    std.mem.sortUnstable(Source, scan.sources.items, {}, struct {
+        fn lessThan(_: void, a: Source, b: Source) bool {
+            return a.id < b.id;
+        }
+    }.lessThan);
 
     const items = try gpa.alloc(packing.PackItem, scan.sources.items.len);
     for (items, scan.sources.items) |*item, source| item.* = .{
@@ -381,10 +388,12 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         std.log.info("atlas image {s}: {} bytes", .{ resource, bytes.len });
     }
     const images = try gpa.alloc(Image, sources.len);
-    for (images, sources, layout.placements) |*image, source, placement| {
+    const names = try gpa.alloc([]const u8, sources.len);
+    for (sources, layout.placements, 0..) |source, placement, i| {
+        names[i] = source.path;
         const padX: u32 = if (source.width == layout.width) 0 else 1;
         const padY: u32 = if (source.height == layout.height) 0 else 1;
-        image.* = .{
+        images[i] = .{
             .view = .{ .id = source.id },
             .layer = layerByPage[placement.page],
             .offset = .{
@@ -397,12 +406,6 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
             },
         };
     }
-    std.mem.sortUnstable(Image, images, {}, struct {
-        fn lessThan(_: void, a: Image, b: Image) bool {
-            return a.view.id < b.view.id;
-        }
-    }.lessThan);
-
     const atlas = Atlas{
         .imagePaths = paths[0..layerCount],
         .size = .{
@@ -410,6 +413,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
             .y = @intCast(layout.height),
         },
         .images = images,
+        .names = names,
         .filter = output.options.filter,
         .pages = output.options.pages,
     };

@@ -30,10 +30,13 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) []const Build.La
         .target = b.graph.host,
         .optimize = .safe,
     });
-    const zhuOptions = b.addOptions();
-    zhuOptions.addOption(enum { static, system, custom }, "font", .static);
     const zhu = b.createModule(.{ .root_source_file = dep.path("src/zhu.zig") });
-    zhu.addOptions("options", zhuOptions);
+    const app = dep.module("zhu");
+    zhu.addImport("options", app.import_table.get("options").?);
+    if (app.import_table.get("atlas")) |atlas| zhu.addImport("atlas", atlas);
+    // 宿主工具只需要 Sokol 类型，不链接目标平台的图形库。
+    const sokol = app.import_table.get("sokol").?;
+    zhu.addAnonymousImport("sokol", .{ .root_source_file = sokol.root_source_file });
     module.addImport("zhu", zhu);
 
     const schemas = b.graph.alloc([]const u8, items.len);
@@ -163,6 +166,8 @@ fn convert(T: type, init: std.process.Init, input: []const u8, path: []const u8)
     const cwd = std.Io.Dir.cwd();
     const src = try cwd.readFileAllocOptions(io, input, arena, .unlimited, .of(u8), 0);
     var diagnostics: std.zon.parse.Diagnostics = undefined;
+    // ZON 解析器会在编译期递归检查嵌套类型。
+    @setEvalBranchQuota(100_000);
     const value = std.zon.parse.fromSlice(T, .{
         .gpa = init.gpa,
         .arena = arena,

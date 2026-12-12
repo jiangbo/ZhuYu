@@ -455,7 +455,27 @@ pub const Image = struct {
         max: Vector2 = .zero, // 右、下裁切量。
     };
 
+    pub const Static = assets.atlas.StaticImage;
+    const hasStatic = @typeInfo(Static).@"enum".field_names.len != 0;
+
+    /// 配置中的图片引用。只有静态图集包含图片时才提供 static 分支。
+    pub const Ref = if (hasStatic) union(enum) {
+        none,
+        static: Static,
+        path: []const u8,
+        id: ImageId,
+    } else union(enum) { none, path: []const u8, id: ImageId };
+
     pub const empty: Image = .{};
+
+    /// static 直接按索引取图，path 和 id 只查询已注册的资源。
+    pub fn fromRef(ref: Ref) ?Image {
+        if (ref == .none) return null;
+        if (hasStatic and ref == .static) return assets.atlas.get(ref.static);
+
+        const id = if (ref == .path) assets.id(ref.path) else ref.id;
+        return assets.getImageById(id);
+    }
 
     /// 是否持有图片视图。
     pub fn isValid(self: *const Image) bool {
@@ -574,6 +594,7 @@ pub const Atlas = struct {
     imagePaths: []const [:0]const u8,
     size: Vector2,
     images: []const Image,
+    names: []const []const u8 = &.{}, // 与 images 一一对应，编译期生成路径枚举。
     filter: Filter = .nearest,
     pages: u8 = 0, // 在图片页之后预留的可写层数。
 };
