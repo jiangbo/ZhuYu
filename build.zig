@@ -25,7 +25,9 @@ pub fn build(b: *std.Build) !void {
     const imgui = b.option(bool, "imgui", "Enable ImGui") orelse false;
     const action = b.option(std.Build.LazyPath, "action", "Action bindings zon") orelse
         b.addWriteFiles().add("action.zon", ".{}");
+    const atlasFile = b.option(std.Build.LazyPath, "atlas", "Static atlas zon");
     const options = b.addOptions();
+    options.addOption(bool, "hasAtlas", atlasFile != null);
     options.addOption(FontMode, "font", fontMode);
     options.addOption(bool, "samplers", samplers);
     options.addOption(bool, "trim", trim);
@@ -57,6 +59,9 @@ pub fn build(b: *std.Build) !void {
     zhu.addImport("sokol", sokolModule);
     zhu.addImport("shader", shader);
     zhu.addAnonymousImport("action", .{ .root_source_file = action });
+    if (atlasFile) |file| {
+        zhu.addAnonymousImport("atlas", .{ .root_source_file = file });
+    }
     zhu.addOptions("options", options);
 
     if (target.result.os.tag == .ios or target.result.os.tag == .macos) {

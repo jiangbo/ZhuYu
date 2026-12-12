@@ -93,6 +93,7 @@ fn Handler(comptime option: Option) type {
             const gpa = windowInit(option.pack);
             if (option.gamepad) gamepad.init();
             if (callbacks.init) |func| func(gpa);
+            assets.atlas.loadStatic();
         }
 
         fn event(raw: ?*const Event) callconv(.c) void {

@@ -41,12 +41,13 @@ pub fn init(pack: ?Pack) std.mem.Allocator {
     std.debug.assert(sampler.nearest.id == 0);
     fetch.init(pack);
     sampler.init();
+    atlas.createStatic();
     return gpa;
 }
 
 pub const PackFormat = enum { raw, zpk };
 
-/// setup 后可在主线程注册多个包。
+/// setup 后可在主线程注册多个包。静态图集依赖的包应在应用 init 返回前注册。
 /// raw 借用输入，直到资源模块销毁。
 /// zpk 从 ZPK0 包头读取解压后的大小，返回后可释放输入。
 /// 同 ID 视为同一资源，保留已有条目。
@@ -355,6 +356,47 @@ pub const gpu = struct {
 };
 
 pub const atlas = struct {
+    const sourceAtlas: graphics.Atlas = @import("atlas");
+
+    // Sokol 首个 View 的代数和槽位均为 1，静态图集必须最先创建。
+    const staticView: graphics.View = .{ .id = 0x00010001 };
+
+    fn createStatic() void {
+        if (!options.hasAtlas) return;
+        const image = create(sourceAtlas);
+        std.debug.assert(image.view.id == staticView.id);
+    }
+
+    // 应用初始化时可以注册静态图集所需的资源包。
+    pub fn loadStatic() void {
+        if (options.hasAtlas) loadPages(sourceAtlas);
+    }
+
+    /// 返回静态图集的第 0 层。预留可写页时可调用 Image.writable()。
+    pub fn getStatic() Image {
+        if (!options.hasAtlas) @panic("Static atlas is not configured");
+        return .{
+            .view = staticView,
+            .size = sourceAtlas.size,
+            .filter = sourceAtlas.filter,
+        };
+    }
+
+    pub fn lookup(comptime path: Path) Image {
+        return comptime found: {
+            const key = id(path);
+            @setEvalBranchQuota(100_000);
+            for (sourceAtlas.images) |entry| {
+                if (entry.view.id != key) continue;
+                var result = entry;
+                result.view = staticView;
+                result.filter = sourceAtlas.filter;
+                break :found result;
+            }
+            @compileError("Unknown atlas image: " ++ path);
+        };
+    }
+
     // 记录每个图集剩余待加载的图片页数。
     var cache: HashMap(Id, i32) = .empty;
 

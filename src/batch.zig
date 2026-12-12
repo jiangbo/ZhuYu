@@ -10,7 +10,6 @@ const assets = @import("assets.zig");
 
 const Camera = camera.Camera;
 const Image = graphics.Image;
-const ImageId = graphics.ImageId;
 const Color = graphics.Color;
 const Rect = math.Rect;
 const RenderPass = graphics.RenderPass;
