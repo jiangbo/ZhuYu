@@ -21,12 +21,14 @@ pub fn build(b: *std.Build) !void {
     const gles = b.option(bool, "gles3", "Use GLES3 on Linux") orelse false;
     // 默认按纹理绑定一个采样器，开启后允许实例分别选择过滤方式。
     const samplers = b.option(bool, "samplers", "Use two samplers") orelse false;
+    const trim = b.option(bool, "trim", "Enable image trimming") orelse false;
     const imgui = b.option(bool, "imgui", "Enable ImGui") orelse false;
     const action = b.option(std.Build.LazyPath, "action", "Action bindings zon") orelse
         b.addWriteFiles().add("action.zon", ".{}");
     const options = b.addOptions();
     options.addOption(FontMode, "font", fontMode);
     options.addOption(bool, "samplers", samplers);
+    options.addOption(bool, "trim", trim);
 
     // 参数读取完成后，统一计算平台和构建方式。
     const linuxOnly = target.result.os.tag == .linux and !target.result.abi.isAndroid();

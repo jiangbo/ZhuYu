@@ -1,4 +1,5 @@
 const std = @import("std");
+const options = @import("options");
 const sk = @import("sokol");
 const shader = @import("shader");
 
@@ -113,6 +114,24 @@ pub const Vertex = extern struct {
     // 加色规则见 batch.Option；自己的 Alpha 控制强度，不受 color.a 控制。
     addColor: Color = .all(0),
     skew: Vector2 = .zero, // 斜切弧度，x 改变 Y 轴，y 改变 X 轴方向。
+
+    /// 根据已翻转的 UV 将逻辑顶点缩到有效区域，保持变换中心不变。
+    pub fn applyTrim(self: *Vertex, image: Image) void {
+        if (!options.trim) return;
+        const part = Vector2.xy(@abs(self.uvRect.z), @abs(self.uvRect.w));
+        if (part.x <= 0 or part.y <= 0) {
+            self.size = .zero;
+            return;
+        }
+        if (part.equal(image.size)) return;
+
+        var min = image.trim.min;
+        if (self.uvRect.z < 0) min.x = image.trim.max.x;
+        if (self.uvRect.w < 0) min.y = image.trim.max.y;
+        self.pivot = self.pivot.mul(image.size).sub(min).div(part);
+        self.size = self.size.mul(part.div(image.size));
+    }
+
     comptime {
         // 编译时检查实例大小，防止字段变更破坏布局约定。
         std.debug.assert(@sizeOf(Vertex) == 64);
@@ -263,7 +282,7 @@ pub const Animation = struct {
     }
 
     fn create(source: Source, image: ?Image) Animation {
-        comptime std.debug.assert(@sizeOf(Animation) <= 64);
+        comptime std.debug.assert(@sizeOf(Animation) <= 40 + @sizeOf(Image));
         std.debug.assert(source.frames.len != 0);
         for (source.frames) |f| std.debug.assert(f.duration > 0);
         const img = image orelse assets.getImageById(source.imageId).?;
@@ -427,8 +446,14 @@ pub const Image = struct {
     view: sk.gfx.View = .{},
     layer: u8 = 0, // 纹理数组层号，范围 0～255。
     filter: Filter = .nearest, // 图片默认的采样方式。
-    offset: Vector2 = .zero,
-    size: Vector2 = .zero,
+    offset: Vector2 = .zero, // 有效像素在纹理中的起点。
+    size: Vector2 = .zero, // 裁切前的逻辑尺寸。
+    trim: if (options.trim) Trim else struct {} = .{},
+
+    pub const Trim = struct {
+        min: Vector2 = .zero, // 左、上裁切量。
+        max: Vector2 = .zero, // 右、下裁切量。
+    };
 
     pub const empty: Image = .{};
 
@@ -450,10 +475,29 @@ pub const Image = struct {
         return image;
     }
 
+    pub fn pixelSize(self: *const Image) Vector2 {
+        if (!options.trim) return self.size;
+        return self.size.sub(self.trim.min).sub(self.trim.max);
+    }
+
+    /// 子区域使用逻辑坐标，落在透明边距内时保留尺寸，像素区域为空。
     pub fn sub(self: *const Image, subRect: math.Rect) Image {
         var image = self.*;
-        image.offset = self.offset.add(subRect.min);
         image.size = subRect.size;
+        const pixels = self.pixelSize();
+        if (!options.trim or pixels.equal(self.size)) {
+            image.offset = self.offset.add(subRect.min);
+            return image;
+        }
+
+        const content = math.Rect.init(self.trim.min, pixels);
+        const part = content.overlapArea(subRect) orelse {
+            image.trim = .{ .min = subRect.size };
+            return image;
+        };
+        image.offset = self.offset.add(part.min.sub(content.min));
+        image.trim.min = part.min.sub(subRect.min);
+        image.trim.max = subRect.max().sub(part.max());
         return image;
     }
 
@@ -477,8 +521,9 @@ pub const Image = struct {
         return self.clipTo(whole, whole.part(from, percent));
     }
 
+    /// 纹理中的有效像素区域。
     pub fn rect(self: *const Image) math.Rect {
-        return .init(self.offset, self.size);
+        return .init(self.offset, self.pixelSize());
     }
 
     pub fn uvFlip(self: Image, flip: Flip) math.Vector4 {
@@ -489,7 +534,7 @@ pub const Image = struct {
     }
 
     pub fn uvRect(self: Image) math.Vector4 {
-        return .initSize(self.offset, self.size);
+        return .initSize(self.offset, self.pixelSize());
     }
 };
 
@@ -510,26 +555,6 @@ pub const NineImage = struct {
 
     pub fn from(image: Image, source: Source) NineImage {
         return .init(image.sub(source.rect), source.patch);
-    }
-};
-
-pub const TrimImage = struct {
-    pub const Source = struct {
-        rect: math.Rect,
-        offset: Vector2, // 裁切小块在原图内的左上角偏移。
-        size: Vector2, // 裁切前的原图尺寸。
-    };
-
-    image: Image, // 空帧时 size 为零。
-    offset: Vector2, // 裁切小块在原图内的左上角偏移。
-    size: Vector2, // 裁切前的原图尺寸。
-
-    pub fn init(image: Image, offset: Vector2, size: Vector2) TrimImage {
-        return .{ .image = image, .offset = offset, .size = size };
-    }
-
-    pub fn from(image: Image, source: Source) TrimImage {
-        return .init(image.sub(source.rect), source.offset, source.size);
     }
 };
 

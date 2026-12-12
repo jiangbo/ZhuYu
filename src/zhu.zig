@@ -115,7 +115,6 @@ pub const extend = struct {
 pub const Image = graphicsMod.Image;
 pub const Vertex = graphicsMod.Vertex;
 pub const NineImage = graphicsMod.NineImage;
-pub const TrimImage = graphicsMod.TrimImage;
 pub const Atlas = graphicsMod.Atlas;
 pub const ImageOption = assetsMod.ImageOption;
 pub const AtlasOption = assetsMod.atlas.Option;

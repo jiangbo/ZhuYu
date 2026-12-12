@@ -10,7 +10,6 @@ const assets = @import("assets.zig");
 
 const Camera = camera.Camera;
 const Image = graphics.Image;
-const TrimImage = graphics.TrimImage;
 const ImageId = graphics.ImageId;
 const Color = graphics.Color;
 const Rect = math.Rect;
@@ -539,7 +538,6 @@ pub fn drawImageRect(image: Image, rect: Rect, option: ShapeOption) void {
 // 使用当前局部相机绘制图片，未设置时直接使用批次坐标。
 pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
     std.debug.assert(!flushed);
-    _ = ensureDraw(image);
     const size = option.size orelse image.size;
     // 中心使用缩放前的尺寸，改变 scale 时保持位置不变。
     var center = pos.add(size.mul(option.pivot.sub(option.anchor)));
@@ -549,7 +547,7 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
         center = center.sub(t.source).mul(t.scale).add(t.target);
     }
 
-    assets.vertex.append(.{
+    var vertex = Vertex{
         .position = center,
         .layer = image.layer,
         .filter = image.filter,
@@ -561,27 +559,13 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
         .addColor = option.addColor,
         .skew = option.skew,
         .snap = option.snap orelse snap,
-    });
-}
-
-// 使用当前局部相机绘制裁切图片，未设置时直接使用批次坐标。
-pub fn drawTrim(trim: TrimImage, pos: Vector2, option: Option) void {
-    const part = trim.image.size;
-    if (part.x <= 0 or part.y <= 0) return;
-    std.debug.assert(trim.size.x > 0 and trim.size.y > 0);
-
-    const size = option.size orelse trim.size;
-    var min = trim.offset;
-    if (option.flip.x) min.x = trim.size.x - min.x - part.x;
-    if (option.flip.y) min.y = trim.size.y - min.y - part.y;
-
-    var opt = option;
-    opt.size = part.mul(size.div(trim.size));
-    opt.pivot = option.pivot.mul(trim.size).sub(min).div(part);
-    opt.anchor = opt.pivot;
-
-    const center = pos.add(size.mul(option.pivot.sub(option.anchor)));
-    drawImage(trim.image, center, opt);
+    };
+    if (options.trim and image.isValid()) {
+        vertex.applyTrim(image);
+        if (vertex.size.equal(.zero)) return;
+    }
+    _ = ensureDraw(image);
+    assets.vertex.append(vertex);
 }
 
 // 使用指定的源相机绘制图片，null 直接使用批次坐标。

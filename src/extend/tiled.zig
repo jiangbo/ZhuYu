@@ -394,6 +394,7 @@ pub const TileExtend = struct {
             result.size = .xy(area.size.y, area.size.x);
             result.radian = std.math.pi / 2.0;
         }
+        result.applyTrim(image);
         return result;
     }
 };
