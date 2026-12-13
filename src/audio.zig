@@ -296,7 +296,7 @@ pub fn pauseMusic() void {
     setMusicPaused(true);
 }
 
-pub fn resumeMusic() void {
+pub fn unpauseMusic() void {
     setMusicPaused(false);
 }
 

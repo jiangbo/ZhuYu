@@ -909,6 +909,7 @@ pub const ButtonGroup = struct {
 
 /// 独立菜单，负责遮罩、面板、标题、放置及默认导航与取消。
 pub const Menu = struct {
+    /// action 可选，未配置时也能直接绑定按键。
     pub const NavKeys = struct {
         // null 使用默认来源，空列表关闭对应的导航项。
         left: ?[]const window.key.Code = null,

@@ -117,7 +117,7 @@ fn layout(
     const snapGlyphs = option.snap orelse snap;
 
     var next: ?usize = null;
-    var count: usize = 0;
+    var pageCount: usize = 0;
     const vertexStart = if (render) batch.vertexCount() else 0;
     var width: f32, var line: f32 = .{ 0, 1 };
     var maxWidth: f32 = 0;
@@ -152,8 +152,8 @@ fn layout(
         width += advance;
         maxWidth = @max(maxWidth, width);
 
-        count += 1;
-        if (!render or count > option.count) continue;
+        pageCount += 1;
+        if (!render or pageCount > option.count) continue;
 
         if (glyph.rect.size.x > 0 and glyph.rect.size.y > 0) {
             const drawPos = start.add(.xy(x, (line - 1) * height));
@@ -174,7 +174,7 @@ fn layout(
             batch.offsetVertices(vertexStart, area.sub(size).mul(anchor));
         }
     }
-    return .{ .size = size, .count = count, .next = next };
+    return .{ .size = size, .count = pageCount, .next = next };
 }
 
 pub fn drawLines(lines: Lines, position: Vector2, spacing: f32) void {
@@ -210,7 +210,8 @@ pub fn sizeToScale(size: f32) Vector2 {
     return .all(size / (font.size * fontScale));
 }
 
-pub fn computeTextCount(text: String) usize {
+/// 按 Option.count 的规则统计全文码点数，不计换行符 '\n'。
+pub fn count(text: String) usize {
     var iterator = Utf8View.initUnchecked(text).iterator();
     var total: usize = 0;
     while (iterator.nextCodepoint()) |code| {
@@ -219,10 +220,11 @@ pub fn computeTextCount(text: String) usize {
     return total;
 }
 
+/// 将码点序列编码为 UTF-8，返回已写入的切片。
+/// buffer 必须容纳完整结果，每个码点最多占 4 字节。
 pub fn encodeUtf8(buffer: []u8, unicode: []const u21) []u8 {
     var len: usize = 0;
     for (unicode) |code| {
-        // 将单个 unicode 编码为 utf8
         len += std.unicode.utf8Encode(code, buffer[len..]) //
             catch std.debug.panic("illegal unicode: {}", .{code});
     }
@@ -300,13 +302,13 @@ pub const static = if (options.font == .static) struct {
         invalidGlyph = searchGlyph('?').?;
         for (&ascii, 0..) |*glyph, i| glyph.* = buildGlyph(@intCast(i));
         fontScale = (option.size orelse zon.size) / zon.size;
-        var count: usize = 0; // 静态字库的字形数量和容量相同。
-        for (zon.pages) |page| count += page.chars.len;
+        var glyphCount: usize = 0; // 静态字库的字形数量和容量相同。
+        for (zon.pages) |page| glyphCount += page.chars.len;
         assets.fontStats = .{
             .name = zon.name,
             .size = zon.size * fontScale,
-            .count = count,
-            .capacity = count,
+            .count = glyphCount,
+            .capacity = glyphCount,
         };
     }
 

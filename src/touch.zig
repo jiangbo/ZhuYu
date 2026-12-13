@@ -14,7 +14,7 @@ const graphics = @import("graphics.zig");
 const Color = graphics.Color;
 const Circle = math.Circle;
 const RoundRect = math.RoundRect;
-const Vector = math.Vector;
+const Vector2 = math.Vector2;
 
 const hasTouch = platform.isMobile or platform.isWeb;
 // 桌面仅保留鼠标槽位，其他平台的鼠标槽位紧跟真实触点。
@@ -22,20 +22,20 @@ const mouseIndex = if (hasTouch) (sk.app.Event{}).touches.len else 0;
 
 pub const Point = struct {
     id: usize, // 真实触点使用系统标识，鼠标固定为 0。
-    start: Vector, // 按下时的原始像素坐标，后续保持不变。
+    start: Vector2, // 按下时的原始像素坐标，后续保持不变。
     startTime: u64 = 0, // 按下时的 Sokol 计时刻度。
     endTime: u64 = 0,
-    raw: Vector, // 原始像素坐标。
+    raw: Vector2, // 原始像素坐标。
     maxDistance2: f32 = 0, // 从按下位置出发的最大原始像素距离平方。
     // 帧开始时更新的游戏逻辑坐标，新触点在换算前不命中 UI。
-    pos: Vector = Vector.inf.neg(),
+    pos: Vector2 = Vector2.inf.neg(),
     state: enum { held, ended, cancelled } = .held, // 当前触点状态。
     began: bool = true, // 本帧是否按下。
     /// 捕获保留到触点移除，避免松手那一帧被下层控件读到。
     captured: bool = false,
 
     /// 按下位置，使用与 pos 相同的游戏逻辑坐标。
-    pub fn startPosition(self: Point) Vector {
+    pub fn startPosition(self: Point) Vector2 {
         return camera.pixel.toLogic(self.start);
     }
 
@@ -44,7 +44,7 @@ pub const Point = struct {
         return self.began and !self.captured and self.state != .cancelled;
     }
 
-    fn move(self: *Point, raw: Vector) void {
+    fn move(self: *Point, raw: Vector2) void {
         self.raw = raw;
         const distance2 = raw.sub(self.start).length2();
         self.maxDistance2 = @max(self.maxDistance2, distance2);
@@ -103,15 +103,15 @@ pub const gesture = struct {
 
     // 帧末判定的结果在下一帧可读。位置和位移使用游戏逻辑坐标。
     /// 单击在松手时确认，值为松手位置。
-    pub var tap: ?Vector = null;
+    pub var tap: ?Vector2 = null;
     /// 双击返回第二次松手的位置。只启用双击时，第一下只参与配对。
-    pub var doubleTap: ?Vector = null;
+    pub var doubleTap: ?Vector2 = null;
     /// 按住达到长按阈值时触发一次，值为触发位置。
-    pub var hold: ?Vector = null;
+    pub var hold: ?Vector2 = null;
     /// 快速划动松手时的累计位移。
-    pub var swipe: ?Vector = null;
+    pub var swipe: ?Vector2 = null;
     /// 拖动期间的累计位移，松手时可与 swipe 同时有效。
-    pub var drag: ?Vector = null;
+    pub var drag: ?Vector2 = null;
     /// 当前帧的双指距离倍率。无可用结果时为 null，距离不变时为 1。
     pub var pinch: ?f32 = null;
 
@@ -122,7 +122,7 @@ pub const gesture = struct {
     };
     var enabled: std.EnumSet(Kind) = .empty;
     var track: ?Track = null;
-    var lastTap: ?struct { raw: Vector, time: u64, mouse: bool } = null;
+    var lastTap: ?struct { raw: Vector2, time: u64, mouse: bool } = null;
     var pinchTrack: union(enum) {
         idle: ?u64, // 重置输入的当帧跳过配对。
         active: struct { fingers: [2]Capture, distance: f32 },
@@ -178,7 +178,7 @@ pub const gesture = struct {
     fn updatePinch() ?f32 {
         if (pinchTrack != .active) return null;
         const active = &pinchTrack.active;
-        var positions: [2]Vector = undefined;
+        var positions: [2]Vector2 = undefined;
         for (&active.fingers, &positions) |*finger, *position| {
             const point = finger.update();
             if (point == null or point.?.state != .held) {
@@ -352,7 +352,7 @@ pub fn handleWindowEvent(ev: *const window.Event) void {
             if (ev.mouse_button != .LEFT) return;
 
             // 鼠标左键固定使用最后一个槽位，结束后同样保留到帧末。
-            const raw: Vector = .xy(ev.mouse_x, ev.mouse_y);
+            const raw: Vector2 = .xy(ev.mouse_x, ev.mouse_y);
             if (ev.type == .MOUSE_DOWN) {
                 slots[mouseIndex] = .{
                     .id = 0,
@@ -375,7 +375,7 @@ pub fn handleWindowEvent(ev: *const window.Event) void {
             const time = sk.time.now();
             for (ev.touches[0..@intCast(ev.num_touches)]) |point| {
                 if (!point.changed) continue;
-                const raw: Vector = .xy(point.pos_x, point.pos_y);
+                const raw: Vector2 = .xy(point.pos_x, point.pos_y);
                 if (ev.type == .TOUCHES_BEGAN) {
                     // 真实触点不使用鼠标槽位，ID 不作为数组索引。
                     const index = for (slots[0..mouseIndex], 0..) |slot, i| {
@@ -478,7 +478,7 @@ pub const Gamepad = struct {
         pressedImage: ?graphics.Image = null, // 缺省沿用常态图片。
         shape: ?math.Shape = null, // 缺省使用该角色的默认形状。
         // 默认形状的偏移使用界面坐标。
-        offset: Vector = .zero,
+        offset: Vector2 = .zero,
         visible: bool = true,
 
         pub const hidden: Option = .{ .visible = false };
@@ -515,8 +515,8 @@ pub const Gamepad = struct {
     /// 按钮和摇杆共用的配色。
     colors: Colors = .{},
     // 对应两侧默认控件组的界面坐标偏移。
-    leftOffset: Vector = .xy(10, -10),
-    rightOffset: Vector = .xy(-56, -40),
+    leftOffset: Vector2 = .xy(10, -10),
+    rightOffset: Vector2 = .xy(-56, -40),
     stick: struct {
         // 自定义启动区使用绝对界面坐标。
         area: ?math.Rect = null,
@@ -524,7 +524,7 @@ pub const Gamepad = struct {
         radius: f32 = 56, // 绘制半径，原始位移可超过此距离。
         // 选择摇杆输出。none 时仍可直接查询摇杆状态。
         emit: enum { none, bindings, stick } = .bindings,
-        active: ?struct { press: Capture, center: Vector, offset: Vector } = null,
+        active: ?struct { press: Capture, center: Vector2, offset: Vector2 } = null,
     } = .{},
 
     mode: Mode,
@@ -568,11 +568,6 @@ pub const Gamepad = struct {
         self.enabled = enabled;
     }
 
-    /// 在更新前设置绑定。传 null 时只记录实例状态。
-    pub fn setBinding(self: *Gamepad, role: Button, binding: ?Binding) void {
-        self.buttons.getPtr(role).binding = binding;
-    }
-
     /// 判断待设置的绑定是否与当前绑定不同。
     pub fn bindingChanged(self: *const Gamepad, role: Button, binding: ?Binding) bool {
         return !std.meta.eql(self.buttons.get(role).binding, binding);
@@ -604,11 +599,17 @@ pub const Gamepad = struct {
         return if (useStickState) &self.stickState else &self.buttonState;
     }
 
+    /// 停止跟踪所有已捕获的按钮触点，松手后重新按下才能触发。
+    /// 不影响摇杆、本帧按钮状态和已提交的输入。
+    pub fn cancelButtons(self: *Gamepad) void {
+        self.buttonTouches = @splat(null);
+    }
+
     /// 清除实例的交互状态。
     pub fn reset(self: *Gamepad) void {
         self.buttonState = .{};
         self.stickState = .{};
-        self.buttonTouches = @splat(null);
+        self.cancelButtons();
         self.stick.active = null;
     }
 
@@ -641,12 +642,12 @@ pub const Gamepad = struct {
     }
 
     /// 读取最近一次采样的摇杆位移，单位为界面坐标。空闲时返回 null。
-    pub fn stickOffset(self: *const Gamepad) ?Vector {
+    pub fn stickOffset(self: *const Gamepad) ?Vector2 {
         return if (self.stick.active) |active| active.offset else null;
     }
 
     /// 读取当帧的摇杆方向和力度，死区内返回零。
-    pub fn stickValue(self: *const Gamepad) Vector {
+    pub fn stickValue(self: *const Gamepad) Vector2 {
         if (self.stickState.frame != window.frameCount) return .zero;
         const shift = self.stickOffset() orelse return .zero;
         const deadZone = self.stick.deadZone;
@@ -659,7 +660,7 @@ pub const Gamepad = struct {
     }
 
     /// 读取最近一次采样的摇杆单位方向，死区内返回零。
-    pub fn stickDirection(self: *const Gamepad) Vector {
+    pub fn stickDirection(self: *const Gamepad) Vector2 {
         const shift = self.stickOffset() orelse return .zero;
         const deadZone = self.stick.deadZone;
         if (shift.length2() <= deadZone * deadZone) return .zero;
@@ -696,7 +697,7 @@ pub const Gamepad = struct {
         if (option.shape) |shape| return shape;
         const size = window.dpiSize();
         const onLeft = isDirection(role);
-        const anchor = if (onLeft) Vector.xy(0, size.y) else size;
+        const anchor = if (onLeft) Vector2.xy(0, size.y) else size;
         const groupOffset = if (onLeft) self.leftOffset else self.rightOffset;
         const circle = defaultCircles.get(role).offset(anchor);
         return .{ .circle = circle.offset(groupOffset.add(option.offset)) };
@@ -770,7 +771,7 @@ pub const Gamepad = struct {
             const area = self.stick.area orelse blk: {
                 const size = window.dpiSize();
                 const areaSize = size.mul(.xy(0.25, 2.0 / 3.0));
-                const origin = Vector.xy(0, size.y - areaSize.y).add(self.leftOffset);
+                const origin = Vector2.xy(0, size.y - areaSize.y).add(self.leftOffset);
                 break :blk math.Rect.init(origin, areaSize);
             };
             const start = self.buttonCamera.toWorld(point.start);

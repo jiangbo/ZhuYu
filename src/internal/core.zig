@@ -33,7 +33,6 @@ pub const Counter = struct {
     // 各项独立统计，不要求读取时属于同一个瞬间。
     used: std.atomic.Value(usize) = .init(0),
     max: std.atomic.Value(usize) = .init(0),
-    count: std.atomic.Value(usize) = .init(0),
 
     pub fn init(child: std.mem.Allocator) Counter {
         return .{ .child = child };
@@ -55,7 +54,6 @@ pub const Counter = struct {
     fn alloc(ctx: *anyopaque, len: usize, a: A, r: usize) ?[*]u8 {
         const self: *Counter = @ptrCast(@alignCast(ctx));
         const p = self.child.rawAlloc(len, a, r) orelse return null;
-        _ = self.count.fetchAdd(1, .monotonic);
         const used = self.used.fetchAdd(len, .monotonic) + len;
         if (used > self.max.load(.monotonic)) {
             _ = self.max.fetchMax(used, .monotonic);
@@ -67,7 +65,6 @@ pub const Counter = struct {
         const self: *Counter = @ptrCast(@alignCast(ctx));
         const stable = self.child.rawResize(b, a, len, r);
         if (stable) {
-            _ = self.count.fetchAdd(1, .monotonic);
             if (len > b.len) {
                 const growth = len - b.len;
                 const used = self.used.fetchAdd(growth, .monotonic) + growth;
@@ -84,7 +81,6 @@ pub const Counter = struct {
     fn remap(ctx: *anyopaque, m: []u8, a: A, len: usize, r: usize) ?[*]u8 {
         const self: *Counter = @ptrCast(@alignCast(ctx));
         const n = self.child.rawRemap(m, a, len, r) orelse return null;
-        _ = self.count.fetchAdd(1, .monotonic);
         if (len > m.len) {
             const growth = len - m.len;
             const used = self.used.fetchAdd(growth, .monotonic) + growth;
@@ -125,11 +121,6 @@ pub const Timer = struct {
         return self.isRunning();
     }
 
-    pub fn updateFinished(self: *Timer, delta: f32) bool {
-        self.update(delta);
-        return !self.isRunning();
-    }
-
     pub fn updateLooped(self: *Timer, delta: f32) bool {
         self.elapsed += delta;
         if (self.elapsed < self.duration) return false;
@@ -142,15 +133,17 @@ pub const Timer = struct {
     }
 
     pub fn stepIndex(self: *const Timer, step: f32) usize {
-        return @intFromFloat(@trunc(self.elapsed / step));
-    }
-
-    pub fn isEvenStep(self: *const Timer, step: f32) bool {
-        return self.stepIndex(step) & 1 == 0;
+        std.debug.assert(step > 0);
+        return @intFromFloat(self.elapsed / step);
     }
 
     pub fn progress(self: *const Timer) f32 {
         return @min(self.elapsed / self.duration, 1);
+    }
+
+    /// 返回当前缓动进度，不推进计时器。部分曲线的结果可超出 0～1。
+    pub fn ease(self: *const Timer, curve: Ease) f32 {
+        return applyEase(curve, self.progress());
     }
 
     pub fn restart(self: *Timer) void {
@@ -504,6 +497,7 @@ pub const random = struct {
         return get().intRangeLessThan(T, min, max);
     }
 
+    /// 只采样一次，返回 [min, max) 内的整数，分布可能有偏。
     pub fn intBiased(T: type, min: T, max: T) T {
         return get().intRangeLessThanBiased(T, min, max);
     }
@@ -512,6 +506,7 @@ pub const random = struct {
         return get().intRangeAtMost(T, min, max);
     }
 
+    /// 只采样一次，返回 [min, max] 内的整数，分布可能有偏。
     pub fn intMostBiased(T: type, min: T, max: T) T {
         return get().intRangeAtMostBiased(T, min, max);
     }

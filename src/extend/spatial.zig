@@ -728,7 +728,7 @@ pub const Static = struct {
     pub fn overlaps(self: Static, body: anytype) bool {
         const shape = Shape.from(body);
         if (self.bounds) |bounds| {
-            if (!bounds.contains(shape)) return true;
+            if (!bounds.containsRect(shape.toRect())) return true;
         }
         if (self.mask) |mask| if (mask.overlaps(shape)) return true;
         if (self.index) |index| if (index.overlaps(shape)) return true;

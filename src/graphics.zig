@@ -250,7 +250,7 @@ pub const Image = struct {
     /// 按结果矩形绘制；额外变换需另行处理原图中心。
     pub fn clipTo(self: Image, dest: math.Rect, clip: math.Rect) ?Clipped {
         if (dest.size.x <= 0 or dest.size.y <= 0) return null;
-        if (clip.contains(dest)) return .{ .image = self, .rect = dest };
+        if (clip.containsRect(dest)) return .{ .image = self, .rect = dest };
         const area = dest.overlapArea(clip) orelse return null;
         const ratio = self.size.div(dest.size);
         const min = area.min.sub(dest.min).mul(ratio);
@@ -548,45 +548,40 @@ pub const Animation = struct {
     frames: Frames,
     loop: bool = true,
 
-    pub fn framesX(comptime count: u8, duration: f32) [count]Frame {
-        var result: [count]Frame = undefined;
-        for (&result, 0..) |*item, i| {
-            item.* = .{ .index = @intCast(i), .duration = duration };
-        }
-        return result;
+    // 仅在编译期生成不可变帧切片。有运行时修改帧的需求时再考虑可变接口。
+
+    /// 从第 0 帧开始生成等时长的连续帧。
+    pub fn sequence(comptime count: u8, comptime duration: f32) Frames {
+        return comptime blk: {
+            std.debug.assert(count > 0 and duration > 0);
+            var result: [count]Frame = undefined;
+            for (&result, 0..) |*item, i| {
+                item.* = .{ .index = @intCast(i), .duration = duration };
+            }
+            const frames = result;
+            break :blk &frames;
+        };
     }
 
-    /// 倒序复制完整帧；输入非空，输出容量至少为输入长度，不能重叠。
-    pub fn reverseFrames(frames: Frames, buffer: []Frame) []Frame {
-        std.debug.assert(frames.len > 0 and buffer.len >= frames.len);
-        const result = buffer[0..frames.len];
-        @memcpy(result, frames);
-        std.mem.reverse(Frame, result);
-        return result;
+    /// 倒序排列完整帧，保留每帧的时长和事件数据。
+    pub fn reverse(comptime frames: Frames) Frames {
+        return comptime blk: {
+            std.debug.assert(frames.len > 0);
+            @setEvalBranchQuota(1000 + frames.len);
+            var result: [frames.len]Frame = undefined;
+            const last = frames.len - 1;
+            for (frames, 0..) |frame, i| result[last - i] = frame;
+            const reversed = result;
+            break :blk &reversed;
+        };
     }
 
-    /// 生成不重复端点的往返序列；输入非空，输出容量需足够，不能重叠。
-    pub fn pingPong(frames: Frames, buffer: []Frame) []Frame {
-        const len = pingPongLen(frames.len);
-        std.debug.assert(buffer.len >= len);
-        const result = buffer[0..len];
-        @memcpy(result[0..frames.len], frames);
-        if (frames.len > 2) {
-            _ = reverseFrames(frames[1 .. frames.len - 1], result[frames.len..]);
-        }
-        return result;
-    }
-
-    fn pingPongLen(len: usize) usize {
-        std.debug.assert(len > 0);
-        return if (len == 1) 1 else len * 2 - 2;
-    }
-
-    pub fn pingPongX(comptime n: u8, duration: f32) [pingPongLen(n)]Frame {
-        const frames = framesX(n, duration);
-        var result: [pingPongLen(n)]Frame = undefined;
-        _ = pingPong(&frames, &result);
-        return result;
+    /// 生成不重复首尾帧的往返序列。
+    pub fn pingPong(comptime frames: Frames) Frames {
+        comptime std.debug.assert(frames.len > 0);
+        if (frames.len <= 2) return frames;
+        const middle = frames[1 .. frames.len - 1];
+        return comptime frames ++ reverse(middle);
     }
 };
 

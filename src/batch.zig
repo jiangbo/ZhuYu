@@ -72,7 +72,9 @@ var commands: std.ArrayList(Command) = .empty;
 // 初始化以来，完整帧的命令数峰值。
 var commandPeak: usize = 0;
 
-// 满时提供更大的列表，保留原有命令及顺序。缓冲区仍由调用方管理。
+/// 命令缓冲区满时的逃生口，未设置则 panic。
+/// 有意让调用方自行实现扩容，促使开发者先关注命令数量和合批情况。
+/// 返回容量更大的列表，保留已有命令及顺序。新旧缓冲区均由调用方管理。
 pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
 var viewState: ViewState = undefined;
@@ -373,13 +375,10 @@ pub fn drawVertices(image: Image, items: []const Vertex, opt: VertexOption) void
     assets.vertex.transformFrom(start, opt.scale, opt.offset);
 }
 
-pub fn drawDebug(rect: math.Rect) void {
-    drawShape(rect, .{ .color = .rgba(255, 0, 255, 102) });
-}
-
 pub const LineOption = struct { color: Color = .white, width: f32 = 1 };
 
-/// 绘制轴对齐的线
+/// 绘制水平线或垂直线，两个端点的 x 或 y 坐标必须相同。
+/// 线宽为奇数时，水平线向下多占一个单位，垂直线向右多占一个单位。
 pub fn drawAxisLine(start: Vector2, end: Vector2, option: LineOption) void {
     const color = ShapeOption{ .color = option.color };
     const halfWidth = -@floor(option.width / 2);
@@ -387,7 +386,8 @@ pub fn drawAxisLine(start: Vector2, end: Vector2, option: LineOption) void {
         const min = Vector2.xy(start.x + halfWidth, @min(start.y, end.y));
         const size = Vector2.xy(option.width, @abs(end.y - start.y));
         drawShape(Rect.init(min, size), color);
-    } else if (start.y == end.y) {
+    } else {
+        std.debug.assert(start.y == end.y);
         const min = Vector2.xy(@min(start.x, end.x), start.y + halfWidth);
         const size = Vector2.xy(@abs(end.x - start.x), option.width);
         drawShape(Rect.init(min, size), color);

@@ -94,8 +94,13 @@ pub fn clampBound() void {
     main.position = main.position.clamp(min, max);
 }
 
+fn followTarget(pos: Vector2) Vector2 {
+    const halfView = logicSize.div(main.scale).scale(0.5);
+    return pos.sub(halfView);
+}
+
 pub fn directFollow(pos: Vector2) void {
-    main.position = pos.sub(logicSize.div(main.scale).scale(0.5));
+    main.position = followTarget(pos);
     clampBound();
 }
 
@@ -112,23 +117,30 @@ pub fn deadFollow(pos: Vector2, deadSize: Vector2) void {
     clampBound();
 }
 
-// speed * delta 为本次跟随比例，delta 使用秒；保留最小移动和临近吸附。
-pub fn smoothFollow(pos: Vector2, speed: f32, delta: f32) void {
-    const target = pos.sub(logicSize.div(main.scale).scale(0.5));
-    const distance = target.sub(main.position);
-    const smooth = std.math.clamp(speed * delta, 0, 1);
+/// 按 speed * delta 追赶目标，delta 单位为秒。
+/// 每轴非零步长至少为一个世界单位，剩余距离不足一个单位时直接贴合。
+pub fn snappyFollow(pos: Vector2, speed: f32, delta: f32) void {
+    const target = followTarget(pos);
+    const factor = std.math.clamp(speed * delta, 0, 1);
+    main.position.x = snappyAxis(main.position.x, target.x, factor);
+    main.position.y = snappyAxis(main.position.y, target.y, factor);
+    clampBound();
+}
 
-    if (@abs(distance.x) < 1) main.position.x = target.x else {
-        var moved = distance.x * smooth;
-        if (@abs(moved) < 1) moved = @floatFromInt(std.math.sign(moved));
-        main.position.x += moved;
-    }
+fn snappyAxis(current: f32, target: f32, factor: f32) f32 {
+    const distance = target - current;
+    if (@abs(distance) < 1) return target;
+    const step = distance * factor;
+    if (@abs(step) >= 1) return current + step;
+    const direction: f32 = @floatFromInt(std.math.sign(step));
+    return current + direction;
+}
 
-    if (@abs(distance.y) < 1) main.position.y = target.y else {
-        var moved = distance.y * smooth;
-        if (@abs(moved) < 1) moved = @floatFromInt(std.math.sign(moved));
-        main.position.y += moved;
-    }
+/// 平滑跟随，halfLife 为到静止目标的距离减半所需的秒数，0 表示立即到达。
+pub fn smoothFollow(pos: Vector2, halfLife: f32, delta: f32) void {
+    const target = followTarget(pos);
+    const factor = core.dampFactor(halfLife, delta);
+    main.position = main.position.mix(target, factor);
     clampBound();
 }
 

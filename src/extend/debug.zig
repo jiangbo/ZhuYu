@@ -21,6 +21,12 @@ pub fn toggle(key: window.key.Code) void {
     if (window.key.released(key)) enabled = !enabled;
 }
 
+/// 用半透明品红色绘制形状，不受调试面板开关影响。
+pub fn drawShape(shape: anytype) void {
+    const color = Color.magenta.withAlpha(0.4);
+    batch.drawShape(shape, .{ .color = color });
+}
+
 // 一行额外统计，三个字段均为单行文字。
 pub const Row = struct {
     label: []const u8,

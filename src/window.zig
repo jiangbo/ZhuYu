@@ -11,7 +11,7 @@ const camera = @import("camera.zig");
 const Camera = camera.Camera;
 const touch = @import("touch.zig");
 
-const Vector = math.Vector;
+const Vector2 = math.Vector2;
 const Direction = math.Direction;
 
 pub const Event = sk.app.Event;
@@ -25,7 +25,7 @@ pub const ScaleMode = camera.ScaleMode;
 
 pub const Option = struct {
     pack: ?assets.Pack = null,
-    logicSize: ?Vector = null, // 默认游戏逻辑尺寸，省略时使用请求的窗口尺寸。
+    logicSize: ?Vector2 = null, // 默认游戏逻辑尺寸，省略时使用请求的窗口尺寸。
     disableIME: bool = true, // 禁用输入法
     enableClipboard: bool = false, // 启用系统剪贴板
     gamepad: bool = false, // 启用实体手柄输入。
@@ -39,13 +39,13 @@ pub const Callbacks = struct {
     deinit: ?fn () void = null,
 };
 
-var pixelSize: Vector = .zero;
+var pixelSize: Vector2 = .zero;
 var pendingScaleMode: ?ScaleMode = null;
-var pendingAlignment: ?Vector = null;
+var pendingAlignment: ?Vector2 = null;
 var focused: bool = true;
 
 /// 返回整个窗口的渲染像素尺寸，包含留边。
-pub fn size() Vector {
+pub fn size() Vector2 {
     return pixelSize;
 }
 
@@ -55,12 +55,12 @@ pub fn setScaleMode(mode: ScaleMode) void {
 }
 
 /// 设置默认画面在窗口内的对齐方式，在窗口初始化或下一帧开始时应用。
-pub fn setAlignment(alignment: Vector) void {
+pub fn setAlignment(alignment: Vector2) void {
     pendingAlignment = alignment;
 }
 
 // 请求的窗口尺寸在高 DPI 下不等于实际渲染像素。
-pub fn run(title: [:0]const u8, size_: Vector, comptime option: Option) void {
+pub fn run(title: [:0]const u8, size_: Vector2, comptime option: Option) void {
     sk.time.setup();
     camera.init(option.logicSize orelse size_);
 
@@ -248,7 +248,7 @@ pub var frameCost: u64 = 0; // 上一帧回调耗时，单位为计时器 tick�
 pub const dpi = sk.app.dpiScale;
 
 /// 返回以界面单位表示的窗口尺寸，即渲染像素尺寸除以 DPI 倍率。
-pub fn dpiSize() Vector {
+pub fn dpiSize() Vector2 {
     return size().div(.all(dpi()));
 }
 
@@ -587,8 +587,8 @@ pub const action = struct {
     var next: std.EnumSet(Action) = .empty;
     var blocked: std.EnumSet(Action) = .empty;
 
-    var stickState: Vector = .zero;
-    var stickNext: Vector = .zero;
+    var stickState: Vector2 = .zero;
+    var stickNext: Vector2 = .zero;
 
     pub fn get(id: Action) []const key.Code {
         return bindings.get(id);
@@ -629,15 +629,15 @@ pub const action = struct {
     }
 
     /// 提交下一帧的虚拟摇杆输入。同帧保留力度最大的向量。
-    pub fn submitStick(value: Vector) void {
+    pub fn submitStick(value: Vector2) void {
         const clamped = if (value.length2() > 1) value.normalize() else value;
         if (clamped.length2() > stickNext.length2()) stickNext = clamped;
     }
 
     /// 合并四向动作、实体左摇杆和虚拟摇杆，返回方向与力度。
     /// 相反按键抵消，有效按键优先于摇杆。
-    pub fn vector() Vector {
-        var digital: Vector = .zero;
+    pub fn vector() Vector2 {
+        var digital: Vector2 = .zero;
         inline for (std.enums.values(Direction)) |dir| {
             const nav = comptime core.enums.fromTag(Nav, dir);
             if (getNav(nav)) |id| {
@@ -734,11 +734,11 @@ pub const gamepad = struct {
     var state: State = .{};
 
     /// 左摇杆方向和幅度，向右、向下为正，长度不超过 1。
-    pub fn stick() Vector {
+    pub fn stick() Vector2 {
         return state.leftStick;
     }
 
-    pub fn rightStick() Vector {
+    pub fn rightStick() Vector2 {
         return state.rightStick;
     }
 
@@ -789,7 +789,7 @@ pub const gamepad = struct {
         }
     }
 
-    fn applyDeadZone(analog: Vector, zone: f32) Vector {
+    fn applyDeadZone(analog: Vector2, zone: f32) Vector2 {
         const length = analog.length();
         if (length <= zone) return .zero;
         const strength = (@min(length, 1) - zone) / (1 - zone);
@@ -800,9 +800,9 @@ pub const gamepad = struct {
 pub const mouse = struct {
     // 当前帧收到移动事件，或逻辑位置因视口变化而改变。
     pub var moved: bool = false;
-    pub var raw: Vector = Vector.inf.neg(); // 原始像素坐标。
+    pub var raw: Vector2 = Vector2.inf.neg(); // 原始像素坐标。
     // 帧开始时更新的游戏逻辑坐标；事件回调中仍为上一帧的值。
-    pub var pos: Vector = Vector.inf.neg();
+    pub var pos: Vector2 = Vector2.inf.neg();
     pub var rawScrollY: f32 = 0; // 本帧原始纵向滚轮增量。
     pub var scrollY: f32 = 0; // 本帧尚未消费的纵向滚轮增量。
     /// 本帧鼠标是否已被上层拦截，帧末自动重置。

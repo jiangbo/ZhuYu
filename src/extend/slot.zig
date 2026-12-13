@@ -493,7 +493,7 @@ pub const Panel = struct {
 
     fn drawCount(self: Panel, index: usize, count: u64) void {
         const pos = self.localRect(index).max();
-        text.drawFmt("{d}", .{count}, pos, self.countOption);
+        text.drawNumber(count, pos, self.countOption);
     }
 };
 
@@ -795,7 +795,7 @@ pub fn BagView(Bag: type) type {
             });
             if (stack.count <= 1) return;
             const rect = Rect.init(pos.sub(size.scale(0.5)), size);
-            text.drawFmt("{d}", .{stack.count}, rect.max(), self.bag.countOption);
+            text.drawNumber(stack.count, rect.max(), self.bag.countOption);
         }
 
         /// 正在拖动指定面板时返回累计偏移，否则返回零向量。

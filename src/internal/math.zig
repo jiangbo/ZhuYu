@@ -3,17 +3,12 @@ const std = @import("std");
 
 pub const clamp = std.math.clamp;
 
-pub fn percentInt(a: anytype, b: anytype) f32 {
-    const aa: f32 = @floatFromInt(a);
-    return aa / @as(f32, @floatFromInt(b));
-}
-
-pub fn sinInt(T: type, angle: f32, min: T, max: T) T {
-    const minF: f32 = @floatFromInt(min);
-    const maxF: f32 = @floatFromInt(max);
-    const half = (maxF - minF) * 0.5;
-    const result = minF + half + @sin(angle) * half;
-    return @intFromFloat(@round(result));
+/// 返回两个整数的浮点比值，分母不能为零。
+pub fn ratio(a: anytype, b: anytype) f32 {
+    std.debug.assert(b != 0);
+    const numerator: f32 = @floatFromInt(a);
+    const denominator: f32 = @floatFromInt(b);
+    return numerator / denominator;
 }
 
 pub const epsilon = 1e-4;
@@ -57,7 +52,6 @@ pub const Direction = enum {
     }
 };
 
-pub const Vector = Vector2;
 pub const Vector2 = extern struct {
     x: f32 = 0,
     y: f32 = 0,
@@ -319,55 +313,40 @@ pub const Rect = extern struct {
         };
     }
 
-    // 从各边切出指定宽高的子矩形，并收缩当前矩形为剩余区域。
-    pub fn cutTop(self: *Rect, height: f32) Rect {
-        std.debug.assert(height >= 0);
-        const cut = @min(height, self.size.y);
-        const top = self.min;
-        self.min.y += cut;
-        self.size.y -= cut;
-        return .init(top, .xy(self.size.x, cut));
+    /// 从指定侧切出子矩形，原矩形收缩为剩余区域。
+    /// 左右按宽度切分，上下按高度切分，尺寸不能为负，超出时取全部。
+    pub fn cut(self: *Rect, side: Side, size: f32) Rect {
+        std.debug.assert(size >= 0);
+        var result = self.*;
+        switch (side) {
+            .left, .right => {
+                result.size.x = @min(size, self.size.x);
+                self.size.x -= result.size.x;
+            },
+            .top, .bottom => {
+                result.size.y = @min(size, self.size.y);
+                self.size.y -= result.size.y;
+            },
+        }
+        switch (side) {
+            .left => self.min.x += result.size.x,
+            .right => result.min.x += self.size.x,
+            .top => self.min.y += result.size.y,
+            .bottom => result.min.y += self.size.y,
+        }
+        return result;
     }
 
-    pub fn cutBottom(self: *Rect, height: f32) Rect {
-        std.debug.assert(height >= 0);
-        const cut = @min(height, self.size.y);
-        self.size.y -= cut;
-        return .init(self.min.addY(self.size.y), .xy(self.size.x, cut));
-    }
-
-    pub fn cutLeft(self: *Rect, width: f32) Rect {
-        std.debug.assert(width >= 0);
-        const cut = @min(width, self.size.x);
-        const left = self.min;
-        self.min.x += cut;
-        self.size.x -= cut;
-        return .init(left, .xy(cut, self.size.y));
-    }
-
-    pub fn cutRight(self: *Rect, width: f32) Rect {
-        std.debug.assert(width >= 0);
-        const cut = @min(width, self.size.x);
-        self.size.x -= cut;
-        return .init(self.min.addX(self.size.x), .xy(cut, self.size.y));
-    }
-
-    pub fn contains(self: Rect, other: anytype) bool {
-        const T = @TypeOf(other);
-        if (T == Vector2) return self.containsPoint(other);
-        if (T == Rect) return self.containsRect(other);
-        if (T == Shape) return self.containsRect(other.toRect());
-        @compileError("unsupported Rect.contains type");
-    }
-
-    pub fn containsPoint(self: Rect, point: Vector2) bool {
-        return point.x >= self.min.x and point.x <= self.max().x and
-            point.y >= self.min.y and point.y <= self.max().y;
+    pub fn contains(self: Rect, point: Vector2) bool {
+        const end = self.max();
+        return point.x >= self.min.x and point.x <= end.x and
+            point.y >= self.min.y and point.y <= end.y;
     }
 
     pub fn containsRect(self: Rect, other: Rect) bool {
-        const maxS, const maxO = .{ self.max(), other.max() };
-        return maxO.x <= maxS.x and maxO.y <= maxS.y and
+        const end = self.max();
+        const otherEnd = other.max();
+        return otherEnd.x <= end.x and otherEnd.y <= end.y and
             other.min.x >= self.min.x and other.min.y >= self.min.y;
     }
 
