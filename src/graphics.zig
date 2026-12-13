@@ -592,6 +592,12 @@ pub const Animation = struct {
 
 /// 播放器借用帧切片。使用 .empty 时由调用方根据 frameIndex 取图。
 pub const Animator = struct {
+    const State = packed struct(u8) {
+        started: bool = false,
+        paused: bool = false,
+        _: u6 = 0,
+    };
+
     /// 进入帧时携带该帧的 extend，播放结束时不再进入新帧。
     pub const Step = union(enum) {
         start: u32,
@@ -605,7 +611,7 @@ pub const Animator = struct {
     loop: bool = true,
     remaining: f32 = 0, // 当前帧剩余秒数，负值表示需要补进后续帧的时间。
     index: u16 = 0, // 播放序号，等于帧数时已结束。
-    started: bool = false,
+    state: State = .{},
 
     pub fn init(sheet: Sheet, frames: Animation.Frames) Animator {
         std.debug.assert(frames.len > 0 and frames.len <= std.math.maxInt(u16));
@@ -637,21 +643,32 @@ pub const Animator = struct {
         return result;
     }
 
+    pub fn withPaused(self: Animator, paused: bool) Animator {
+        var result = self;
+        if (paused) result.pause() else result.unpause();
+        return result;
+    }
+
     pub fn withFinished(self: Animator) Animator {
         var result = self;
         result.stop();
         return result;
     }
 
-    /// 仅用于带精灵表的动画。
+    /// 获取当前帧图片，播放结束后仍显示最后一帧。
     pub fn image(self: *const Animator) Image {
-        return self.imageAt(0);
+        return self.sheet.get(self.frameIndex());
     }
 
-    /// 以精灵表的第 row 行为起点，按当前帧编号取图。行号从零开始。
-    pub fn imageAt(self: *const Animator, row: u32) Image {
+    /// 将当前帧向下偏移 row 行后取图。
+    pub fn imageRow(self: *const Animator, row: u32) Image {
         const first = row * self.sheet.grid.columns;
         return self.sheet.get(first + self.frameIndex());
+    }
+
+    /// 按从零开始的播放序号取图，不改变播放进度。
+    pub fn imageAt(self: *const Animator, index: usize) Image {
+        return self.sheet.get(self.frames[index].index);
     }
 
     /// 返回当前帧的编号，播放结束后仍返回最后一帧的编号。
@@ -664,6 +681,23 @@ pub const Animator = struct {
         self.* = from(animation);
     }
 
+    /// 暂停时间推进和事件消费，保留尚未取出的帧事件。
+    pub fn pause(self: *Animator) void {
+        if (!self.isFinished()) self.state.paused = true;
+    }
+
+    pub fn unpause(self: *Animator) void {
+        self.state.paused = false;
+    }
+
+    pub fn isPaused(self: *const Animator) bool {
+        return self.state.paused;
+    }
+
+    pub fn isRunning(self: *const Animator) bool {
+        return !self.isPaused() and !self.isFinished();
+    }
+
     /// 推进到当前时间对应的帧，丢弃途中事件；有事件推进时返回 true。
     pub fn update(self: *Animator, delta: f32) bool {
         if (!self.advance(delta)) return false;
@@ -674,17 +708,17 @@ pub const Animator = struct {
     /// 扣除经过的时间，返回是否有事件待 nextStep 取出。
     pub fn advance(self: *Animator, delta: f32) bool {
         std.debug.assert(delta >= 0);
-        if (self.isFinished()) return false;
+        if (!self.isRunning()) return false;
         self.remaining -= delta;
         return self.remaining <= 0;
     }
 
     /// 每次进入一帧都累加该帧时长，保留跨帧的时间差。
     pub fn nextStep(self: *Animator) ?Step {
-        if (self.remaining > 0 or self.isFinished()) return null;
+        if (self.remaining > 0 or !self.isRunning()) return null;
         const frames = self.frames;
-        if (!self.started) {
-            self.started = true;
+        if (!self.state.started) {
+            self.state.started = true;
             self.remaining += frames[0].duration;
             return .{ .start = frames[0].extend };
         }
@@ -703,6 +737,7 @@ pub const Animator = struct {
     }
 
     pub fn stop(self: *Animator) void {
+        self.state.paused = false;
         self.index = @intCast(self.frames.len);
     }
 
@@ -711,6 +746,6 @@ pub const Animator = struct {
     }
 
     pub fn reset(self: *Animator) void {
-        self.index, self.remaining, self.started = .{ 0, 0, false };
+        self.index, self.remaining, self.state = .{ 0, 0, .{} };
     }
 };
