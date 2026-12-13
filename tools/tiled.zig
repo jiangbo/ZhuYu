@@ -10,6 +10,7 @@ const tiled = zhu.extend.tiled;
 
 pub const Options = struct {
     input: []const u8, // 资源根目录，与 atlas 的 input 相同，递归读取 TSJ/TMJ。
+    manifest: ?[]const u8 = null, // 用 Atlas 清单检查地图引用的同名裁剪区域。
     output: ?[]const u8 = null, // ZON 默认 src/zon，其余格式默认 assets。
     name: []const u8 = "tiled",
     format: enum { zon, bin, zlib } = .zon,
@@ -58,6 +59,26 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.arena.allocator();
     const options = @import("options").config;
+    var regions: Regions = .empty;
+    if (options.manifest) |file| {
+        const manifest = try core.readManifest(io, gpa, file);
+        var it = manifest.valueIterator();
+        while (it.next()) |entry| {
+            // Tiled 通过原图路径取图，其他名称的独立图片不参与坐标校验。
+            for (entry.regions orelse continue) |region| {
+                if (!std.mem.eql(u8, entry.path, region.name)) continue;
+                const id = std.hash.Fnv1a_32.hash(entry.path);
+                const slot = try regions.getOrPut(gpa, id);
+                if (slot.found_existing) {
+                    std.log.err("conflicting image IDs: {s}, {s}", .{
+                        slot.value_ptr.name, entry.path,
+                    });
+                    return error.AssetHashConflict;
+                }
+                slot.value_ptr.* = region;
+            }
+        }
+    }
     const root = try std.fs.path.resolveAlloc(gpa, &.{options.input});
     const cwd = std.Io.Dir.cwd();
     var dir = try cwd.openDir(io, root, .{ .iterate = true });
@@ -90,6 +111,9 @@ pub fn main(init: std.process.Init) !void {
             const value = try core.parseJson(JsonTileSet, gpa, entry.path, content);
             const id = try convert.fileId(path);
             const tileSet = try convert.parseTileSet(id, value);
+            if (regions.count() != 0) {
+                try checkWangSets(entry.path, &tileSet, &regions);
+            }
             try tileSets.append(gpa, tileSet);
             if (!options.mergeTileSets) {
                 const base = entry.path[0 .. entry.path.len - extension.len];
@@ -122,6 +146,9 @@ pub fn main(init: std.process.Init) !void {
         const content = try dir.readFileAlloc(io, relative, gpa, .unlimited);
         const value = try core.parseJson(JsonMap, gpa, relative, content);
         const map = try convert.parseMap(value);
+        if (regions.count() != 0) {
+            try checkMap(relative, map, tileSets.items, &regions);
+        }
         const base = relative[0 .. relative.len - std.fs.path.extension(relative).len];
         try writeOutput(io, gpa, options, base, map);
         std.log.info("converted map: {s}", .{relative});
@@ -129,6 +156,98 @@ pub fn main(init: std.process.Init) !void {
     std.log.info("converted {} tilesets and {} maps", .{
         tileSets.items.len, maps.items.len,
     });
+}
+
+const Regions = std.AutoHashMapUnmanaged(u32, core.ImageRegion);
+
+fn checkWangSets(
+    path: []const u8,
+    set: *const tiled.TileSet,
+    regions: *const Regions,
+) !void {
+    errdefer std.log.err("tileset: {s}", .{path});
+    for (set.wangSets) |wang| {
+        errdefer std.log.err("wang set: {s}", .{wang.name});
+        for (wang.tiles) |tile| try checkTile(regions, set, tile.tileId);
+    }
+}
+
+fn checkMap(
+    path: []const u8,
+    map: tiled.Map,
+    sets: []const tiled.TileSet,
+    regions: *const Regions,
+) !void {
+    errdefer std.log.err("map: {s}", .{path});
+    for (map.layers) |layer| {
+        errdefer std.log.err("layer: {s}", .{layer.name});
+        if (layer.type == .image) {
+            const size = zhu.Vector2.xy(layer.width, layer.height);
+            try checkRect(regions, layer.image, .init(.zero, size));
+        }
+        for (layer.data) |gid| try checkGid(map, sets, regions, gid);
+        for (layer.objects) |object| {
+            errdefer std.log.err("object: {}", .{object.id});
+            try checkGid(map, sets, regions, object.gid);
+        }
+    }
+}
+
+fn checkGid(
+    map: tiled.Map,
+    sets: []const tiled.TileSet,
+    regions: *const Regions,
+    raw: u32,
+) !void {
+    const gid = raw & 0x0fffffff;
+    if (gid == 0) return;
+    errdefer std.log.err("gid: {}", .{gid});
+    var refs = map.tileSetRefs;
+    while (refs.len > 0 and refs[refs.len - 1].firstGid > gid) refs.len -= 1;
+    if (refs.len == 0) return error.InvalidGid;
+    const ref = refs[refs.len - 1];
+    const set = for (sets) |*set| {
+        if (set.id == ref.id) break set;
+    } else return error.MissingTileSet;
+    if (set.columns != 0 and !regions.contains(set.image)) return;
+
+    const id = gid - ref.firstGid;
+    if (set.columns == 0 and id >= set.tiles.len) return error.InvalidTile;
+    const tile = set.getTileByLocalId(id) orelse return checkTile(regions, set, id);
+    if (tile.animation.len == 0) return checkTile(regions, set, id);
+    for (tile.animation) |frame| try checkTile(regions, set, frame.index);
+}
+
+fn checkTile(regions: *const Regions, set: *const tiled.TileSet, id: u32) !void {
+    errdefer std.log.err("local tile: {}", .{id});
+    if (set.columns == 0) {
+        if (id >= set.tiles.len) return error.InvalidTile;
+        const tile = set.tiles[id];
+        // 整图没有源矩形，只需检查原点。
+        try checkRect(regions, tile.id, tile.imageRect orelse .zero);
+    } else {
+        try checkRect(regions, set.image, .init(set.tileOffset(id), set.tileSize));
+    }
+}
+
+fn checkRect(regions: *const Regions, image: u32, rect: zhu.Rect) !void {
+    const region = regions.get(image) orelse return;
+    const r = region.rect;
+    // 地图仍按原图左上角计算坐标，裁掉左边或上边会使所有瓦片错位。
+    if (r.x != 0 or r.y != 0) {
+        std.log.err("{s}: expected crop origin (0, 0), got ({}, {})", .{
+            region.name, r.x, r.y,
+        });
+        return error.InvalidCropOrigin;
+    }
+    const size = zhu.Vector2.xy(@floatFromInt(r.w), @floatFromInt(r.h));
+    if (!zhu.Rect.init(.zero, size).containsRect(rect)) {
+        const end = rect.max();
+        std.log.err("{s}: needs {d}x{d}, crop is {}x{}", .{
+            region.name, end.x, end.y, r.w, r.h,
+        });
+        return error.TileOutOfBounds;
+    }
 }
 
 // 输出类型共用文件写入流程，地图子目录按需创建。

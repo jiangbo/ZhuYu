@@ -237,6 +237,7 @@ fn writeFont(
         .pages = pages,
     };
     try std.zon.stringify.serialize(font, .{}, &writer.interface);
+    try writer.interface.writeByte('\n');
     try writer.interface.flush();
     try file.replace(io);
     try removeOldPages(io, imageDir, images);

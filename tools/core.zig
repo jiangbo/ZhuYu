@@ -8,6 +8,77 @@ const Dependency = Build.Dependency;
 const Utf8View = std.unicode.Utf8View;
 const CharSet = std.AutoHashMapUnmanaged(u21, void);
 
+pub const ImageRect = struct { x: u32, y: u32, w: u32, h: u32 };
+pub const ImageRegion = struct { name: []const u8, rect: ImageRect };
+
+// 指定 regions 时只打包列出的区域，不能同时为整图指定 name。
+const ImageEntry = struct {
+    path: []const u8,
+    name: ?[]const u8 = null,
+    regions: ?[]const ImageRegion = null,
+};
+
+pub const Manifest = std.StringHashMapUnmanaged(ImageEntry);
+
+pub fn readManifest(io: std.Io, gpa: Allocator, file: []const u8) !Manifest {
+    const entries = try readZon([]const ImageEntry, io, gpa, file, false);
+    var listed: Manifest = .empty;
+    for (entries) |entry| {
+        const path = entry.path;
+        if (!validPath(path)) {
+            std.log.err("{s}: invalid input path: {s}", .{ file, path });
+            return error.InvalidImagePath;
+        }
+        if (entry.regions) |regions| {
+            if (entry.name != null or regions.len == 0) {
+                std.log.err("{s}: {s} requires nonempty regions without name", .{
+                    file, path,
+                });
+                return error.InvalidManifestEntry;
+            }
+        }
+        const slot = try listed.getOrPut(gpa, path);
+        if (slot.found_existing) {
+            std.log.err("{s}: duplicate path: {s}", .{ file, path });
+            return error.DuplicateImagePath;
+        }
+        slot.value_ptr.* = entry;
+    }
+    return listed;
+}
+
+pub fn readZon(
+    T: type,
+    io: std.Io,
+    gpa: Allocator,
+    path: []const u8,
+    ignoreUnknown: bool,
+) !T {
+    const cwd = std.Io.Dir.cwd();
+    const source = try cwd.readFileAllocOptions(io, path, gpa, .unlimited, .of(u8), 0);
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    return std.zon.parse.fromSlice(T, .{
+        .gpa = gpa,
+        .arena = gpa,
+        .source = source,
+        .diagnostics = &diagnostics,
+        .ignore_unknown_fields = ignoreUnknown,
+    }) catch |err| {
+        if (err == error.ParseZon) diagnostics.log(path);
+        return err;
+    };
+}
+
+fn validPath(path: []const u8) bool {
+    if (std.mem.findAny(u8, path, "\\:\x00") != null) return false;
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, ".."))
+            return false;
+    }
+    return true;
+}
+
 pub const PathRules = struct {
     include: []const []const u8,
     exclude: []const []const u8,
