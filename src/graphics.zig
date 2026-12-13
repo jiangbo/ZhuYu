@@ -282,10 +282,24 @@ pub const Image = struct {
     }
 };
 
+fn countColumns(area: Vector2, size: Vector2, margin: f32, spacing: f32) u32 {
+    std.debug.assert(size.x > 0 and size.y > 0);
+    const width = area.x - 2 * margin;
+    std.debug.assert(width >= size.x and area.y >= size.y + 2 * margin);
+    // 最后一列之后没有间隔。
+    return @intFromFloat((width + spacing) / (size.x + spacing));
+}
+
 /// 规则精灵表，所有坐标基于裁切前的逻辑图片。
 pub const Sheet = struct {
     image: Image,
     grid: Grid,
+
+    /// 没有规则网格，不能调用 get 或 at。
+    pub const empty: Sheet = .{
+        .image = .empty,
+        .grid = .{ .size = .zero, .columns = 0 },
+    };
 
     pub const Grid = struct {
         size: Vector2,
@@ -308,9 +322,7 @@ pub const Sheet = struct {
 
     /// 紧密排列的网格从原图宽度推导列数；有边距或间隔时直接指定 grid。
     pub fn init(image: Image, size: Vector2) Sheet {
-        std.debug.assert(size.x > 0 and size.y > 0);
-        std.debug.assert(image.size.x >= size.x and image.size.y >= size.y);
-        const columns: u32 = @intFromFloat(image.size.x / size.x);
+        const columns = countColumns(image.size, size, 0, 0);
         return .{ .image = image, .grid = .{ .size = size, .columns = columns } };
     }
 
@@ -518,15 +530,22 @@ pub const Color = extern struct {
     }
 };
 
-/// 动画与播放器都借用原始帧切片。
+/// 精灵动画借用帧切片，帧编号由精灵表解析。
 pub const Animation = struct {
+    pub const Frames = []const Frame;
+
     pub const Frame = struct {
         index: u32, // 帧编号，允许在播放序列中重复出现。
         duration: f32 = 0.1, // 持续时间，单位秒。
         extend: u32 = 0,
     };
 
-    frames: []const Frame,
+    image: Image.Ref,
+    size: Vector2,
+    columns: u32 = 0, // 0 表示按图片宽度推导。
+    margin: u16 = 0,
+    spacing: u16 = 0,
+    frames: Frames,
     loop: bool = true,
 
     pub fn framesX(comptime count: u8, duration: f32) [count]Frame {
@@ -538,7 +557,7 @@ pub const Animation = struct {
     }
 
     /// 倒序复制完整帧；输入非空，输出容量至少为输入长度，不能重叠。
-    pub fn reverseFrames(frames: []const Frame, buffer: []Frame) []Frame {
+    pub fn reverseFrames(frames: Frames, buffer: []Frame) []Frame {
         std.debug.assert(frames.len > 0 and buffer.len >= frames.len);
         const result = buffer[0..frames.len];
         @memcpy(result, frames);
@@ -547,7 +566,7 @@ pub const Animation = struct {
     }
 
     /// 生成不重复端点的往返序列；输入非空，输出容量需足够，不能重叠。
-    pub fn pingPong(frames: []const Frame, buffer: []Frame) []Frame {
+    pub fn pingPong(frames: Frames, buffer: []Frame) []Frame {
         const len = pingPongLen(frames.len);
         std.debug.assert(buffer.len >= len);
         const result = buffer[0..len];
@@ -571,7 +590,7 @@ pub const Animation = struct {
     }
 };
 
-/// 仅管理播放进度和事件，帧编号由调用方映射到图片。
+/// 播放器借用帧切片。使用 .empty 时由调用方根据 frameIndex 取图。
 pub const Animator = struct {
     /// 进入帧时携带该帧的 extend，播放结束时不再进入新帧。
     pub const Step = union(enum) {
@@ -581,32 +600,68 @@ pub const Animator = struct {
         end,
     };
 
-    animation: Animation,
+    sheet: Sheet,
+    frames: Animation.Frames,
+    loop: bool = true,
     remaining: f32 = 0, // 当前帧剩余秒数，负值表示需要补进后续帧的时间。
     index: u16 = 0, // 播放序号，等于帧数时已结束。
     started: bool = false,
 
-    pub fn init(animation: Animation) Animator {
-        const frames = animation.frames;
+    pub fn init(sheet: Sheet, frames: Animation.Frames) Animator {
         std.debug.assert(frames.len > 0 and frames.len <= std.math.maxInt(u16));
         for (frames) |f| std.debug.assert(f.duration > 0);
-        return .{ .animation = animation };
+        return .{ .sheet = sheet, .frames = frames };
     }
 
-    pub fn initFinished(animation: Animation) Animator {
-        var self = init(animation);
-        self.stop();
-        return self;
+    /// 图片引用必须有效，按路径或 ID 引用的图片须已注册。
+    pub fn from(animation: Animation) Animator {
+        const img = Image.fromRef(animation.image).?;
+        const margin: f32 = @floatFromInt(animation.margin);
+        const spacing: f32 = @floatFromInt(animation.spacing);
+        const limit = countColumns(img.size, animation.size, margin, spacing);
+        const columns = if (animation.columns == 0) limit else animation.columns;
+        std.debug.assert(columns <= limit);
+        const grid = Sheet.Grid{
+            .size = animation.size,
+            .columns = columns,
+            .margin = animation.margin,
+            .spacing = animation.spacing,
+        };
+        const sheet = Sheet{ .image = img, .grid = grid };
+        return init(sheet, animation.frames).withLoop(animation.loop);
+    }
+
+    pub fn withLoop(self: Animator, loop: bool) Animator {
+        var result = self;
+        result.loop = loop;
+        return result;
+    }
+
+    pub fn withFinished(self: Animator) Animator {
+        var result = self;
+        result.stop();
+        return result;
+    }
+
+    /// 仅用于带精灵表的动画。
+    pub fn image(self: *const Animator) Image {
+        return self.imageAt(0);
+    }
+
+    /// 以精灵表的第 row 行为起点，按当前帧编号取图。行号从零开始。
+    pub fn imageAt(self: *const Animator, row: u32) Image {
+        const first = row * self.sheet.grid.columns;
+        return self.sheet.get(first + self.frameIndex());
     }
 
     /// 返回当前帧的编号，播放结束后仍返回最后一帧的编号。
     pub fn frameIndex(self: *const Animator) u32 {
-        const frames = self.animation.frames;
+        const frames = self.frames;
         return frames[@min(frames.len - 1, self.index)].index;
     }
 
     pub fn play(self: *Animator, animation: Animation) void {
-        self.* = init(animation);
+        self.* = from(animation);
     }
 
     /// 推进到当前时间对应的帧，丢弃途中事件；有事件推进时返回 true。
@@ -627,7 +682,7 @@ pub const Animator = struct {
     /// 每次进入一帧都累加该帧时长，保留跨帧的时间差。
     pub fn nextStep(self: *Animator) ?Step {
         if (self.remaining > 0 or self.isFinished()) return null;
-        const frames = self.animation.frames;
+        const frames = self.frames;
         if (!self.started) {
             self.started = true;
             self.remaining += frames[0].duration;
@@ -641,18 +696,18 @@ pub const Animator = struct {
             return .{ .next = current.extend };
         }
 
-        if (!self.animation.loop) return .end;
+        if (!self.loop) return .end;
         self.index = 0;
         self.remaining += frames[0].duration;
         return .{ .loop = frames[0].extend };
     }
 
     pub fn stop(self: *Animator) void {
-        self.index = @intCast(self.animation.frames.len);
+        self.index = @intCast(self.frames.len);
     }
 
     pub fn isFinished(self: *const Animator) bool {
-        return self.index == self.animation.frames.len;
+        return self.index == self.frames.len;
     }
 
     pub fn reset(self: *Animator) void {

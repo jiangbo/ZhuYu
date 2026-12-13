@@ -90,11 +90,16 @@ pub const Map = struct {
         return tileSet.getImage(localId);
     }
 
-    /// 帧编号是瓦片集内的局部 ID，取图时交给对应的 TileSet。
-    pub fn getAnimation(self: Map, gid: u32) ?graphics.Animation {
-        const tile = self.getTile(gid) orelse return null;
-        if (tile.animation.len == 0) return null;
-        return .{ .frames = tile.animation };
+    /// 单图瓦片集可直接调用 animator.image()。
+    /// 图片集合使用 tileSet.getImage(animator.frameIndex())。
+    pub fn getAnimator(self: Map, gid: u32) ?graphics.Animator {
+        const set, const localId = self.findTileRef(gid);
+        const tile = set.getTileByLocalId(localId) orelse return null;
+        const frames = tile.animation;
+        if (frames.len == 0) return null;
+        if (set.columns == 0) return .init(.empty, frames);
+        const sheet = set.getSheet() orelse return null;
+        return .init(sheet, frames);
     }
 };
 
@@ -322,7 +327,7 @@ pub const Tile = struct {
     imageRect: ?Rect = null, // 图片集合瓦片在源图片中的裁剪区域。
     objectGroup: ?ObjectGroup = null,
     properties: []const Property,
-    animation: []const graphics.Animation.Frame = &.{},
+    animation: graphics.Animation.Frames = &.{},
 
     pub fn hasProperty(self: Tile, name: []const u8) bool {
         for (self.properties) |property| {
