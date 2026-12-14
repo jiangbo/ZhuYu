@@ -15,9 +15,10 @@ pub const Options = struct {
     antialias: bool = false, // 单色模式按 50% 覆盖率取整。
     images: []const u8 = "font", // 相对于 assets 的专用字体 PNG 输出目录。
     output: []const u8 = "src/zon/font.zon",
+    name: ?[]const u8 = "font", // null 时不注册独立命令。
 };
 
-pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
+pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !*Build.Step {
     if (options.size == 0) return error.InvalidFontSize;
     if (options.maxSize < 3 or options.maxSize > 16384) return error.InvalidFontMaxSize;
 
@@ -53,7 +54,10 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
     run.has_side_effects = true;
-    b.step("font", "Generate bitmap font").dependOn(&run.step);
+    if (options.name) |name| {
+        b.step(name, "Generate bitmap font").dependOn(&run.step);
+    }
+    return &run.step;
 }
 
 const TrueType = @import("TrueType");

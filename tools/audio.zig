@@ -14,11 +14,11 @@ pub const Options = struct {
     quality: ?i8 = null, // Vorbis 质量（-1 到 10），为空时使用编码器默认。
     exe: []const u8 = "ffmpeg",
     probe: []const u8 = "ffprobe",
-    name: []const u8 = "audio",
+    name: ?[]const u8 = "audio", // null 时不注册独立命令。
 };
 
-// 只在显式执行 audio 时扫描和转码，普通构建不调用 FFmpeg。
-pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
+// 执行此步骤时才扫描音频并调用 FFmpeg。
+pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     const input = b.root.joinString(b.allocator, options.input) catch
         @panic("out of memory");
     const output = b.root.joinString(b.allocator, options.output) catch
@@ -45,7 +45,10 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
     step.setCwd(b.path("."));
     // 每次生成都重新扫描，移除源目录已删除的音频。
     step.has_side_effects = true;
-    b.step(options.name, "Convert and copy audio assets").dependOn(&step.step);
+    if (options.name) |name| {
+        b.step(name, "Convert and copy audio assets").dependOn(&step.step);
+    }
+    return &step.step;
 }
 
 pub fn main(init: std.process.Init) !void {

@@ -26,17 +26,17 @@ pub const Options = struct {
     fixed: bool = false, // 固定输出 maxSize × maxSize，关闭时自动确定页尺寸。
     font: ?[]const u8 = null, // 指定字体 ZON 路径时将字体图片合入图集。
     pngquant: ?Pngquant = null, // 开启有损索引色压缩，系统需安装 pngquant。
-    name: []const u8 = "atlas", // 同一项目可注册多组资源转换。
+    name: ?[]const u8 = "atlas", // null 时不注册独立命令。
 };
 
 pub const Filter = enum { nearest, linear };
 pub const Pngquant = core.Pngquant;
 
 // 图集工具复用引擎 PNG 读写，不引入第三方图片库。
-pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
+pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     if (options.pngquant) |q| q.validate() catch |err| {
-        std.debug.panic("atlas step {s}: pngquant: {s}", .{
-            options.name, @errorName(err),
+        std.debug.panic("atlas {s}: pngquant: {s}", .{
+            options.output, @errorName(err),
         });
     };
     const config = b.addOptions();
@@ -77,7 +77,10 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
 
     // 每次显式生成时重新扫描目录，包含新增和删除的 PNG。
     run.has_side_effects = true;
-    b.step(options.name, "Generate image atlas").dependOn(&run.step);
+    if (options.name) |name| {
+        b.step(name, "Generate image atlas").dependOn(&run.step);
+    }
+    return &run.step;
 }
 
 const Vec2 = struct { x: u32, y: u32 };

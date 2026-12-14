@@ -13,16 +13,16 @@ pub const Options = struct {
     input: []const u8, // 资源根目录，与 atlas 的 input 相同，递归读取 TSJ/TMJ。
     manifest: ?[]const u8 = null, // 按原图路径检查连续图片和裁剪范围。
     output: ?[]const u8 = null, // ZON 默认 src/zon，其余格式默认 assets。
-    name: []const u8 = "tiled",
     format: enum { zon, bin, zlib } = .zon,
     terrain: bool = false, // 是否导出 Wang 地形规则。
     includeHiddenLayers: bool = false, // 是否导出隐藏层。
     mergeTileSets: bool = true, // 合并为 tileSet；关闭时保留 TSJ 相对路径。
     tileSetDir: []const u8 = "", // 合并瓦片集相对于 output 的目录。
+    name: ?[]const u8 = "tiled", // null 时不注册独立命令。
 };
 
 // 路径按调用项目解析，其余配置直接注入工具模块。
-pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
+pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     const output = options.output orelse switch (options.format) {
         .zon => "src/zon",
         .bin, .zlib => "assets",
@@ -48,7 +48,10 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
     run.setCwd(b.path("."));
     // 每次执行都扫描全部文件，新增的地图与瓦片集也会一起生成。
     run.has_side_effects = true;
-    b.step(options.name, "Generate Tiled tilesets and maps").dependOn(&run.step);
+    if (options.name) |name| {
+        b.step(name, "Generate Tiled tilesets and maps").dependOn(&run.step);
+    }
+    return &run.step;
 }
 
 // 配置由构建系统注入，入口不解析命令行。

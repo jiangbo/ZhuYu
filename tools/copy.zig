@@ -16,10 +16,13 @@ pub const Item = struct {
     pngquant: ?Pngquant = null, // 开启有损索引色压缩，系统需安装 pngquant。
 };
 
-pub const Options = struct { items: []const Item, name: []const u8 = "copy" };
+pub const Options = struct {
+    items: []const Item,
+    name: ?[]const u8 = "copy", // null 时不注册独立命令。
+};
 
 // PNG 按配置量化和预乘，PNG 和 ICO 尝试 oxipng 优化，其他文件原样拷贝。
-pub fn addStep(b: *Build, dep: *Dependency, options: Options) !void {
+pub fn addStep(b: *Build, dep: *Dependency, options: Options) !*Build.Step {
     const io = b.graph.io;
     const copy = b.addUpdateSourceFiles();
     var tool: ?*Build.Step.Compile = null;
@@ -61,7 +64,10 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) !void {
             });
         }
     }
-    b.step(options.name, "Copy standalone assets").dependOn(&copy.step);
+    if (options.name) |name| {
+        b.step(name, "Copy standalone assets").dependOn(&copy.step);
+    }
+    return &copy.step;
 }
 
 fn addFile(

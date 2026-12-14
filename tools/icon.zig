@@ -30,15 +30,19 @@ const macosSizes = sizes: {
 pub const Options = struct {
     input: Build.LazyPath,
     output: []const u8,
+    name: ?[]const u8 = "icon", // null 时不注册独立命令。
 };
 
-pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) void {
+pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) *Build.Step {
     std.debug.assert(!std.fs.path.isAbsolute(options.output));
     std.debug.assert(std.ascii.endsWithIgnoreCase(options.output, ".ico"));
     const ico = convert(b, dep, options.input, .{ .format = .windows });
     const update = b.addUpdateSourceFiles();
     update.addCopyFileToSource(ico, options.output);
-    b.step("icon", "Generate an ICO from a PNG").dependOn(&update.step);
+    if (options.name) |name| {
+        b.step(name, "Generate an ICO from a PNG").dependOn(&update.step);
+    }
+    return &update.step;
 }
 
 pub fn convert(

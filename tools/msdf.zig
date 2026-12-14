@@ -16,15 +16,21 @@ pub const Options = struct {
     spacing: u8 = 1, // 距离场边界之外增加的字形间距。
     images: []const u8 = "font", // 相对于 assets 的专用输出目录，生成前清空。
     output: []const u8 = "src/zon/font.zon",
+    name: ?[]const u8 = "msdf", // null 时不注册独立命令。
 };
 
 // 注册转换程序，收集并排序字符，分页由工具按尺寸上限决定。
-pub fn addStep(b: *Build, dep: *Dependency, options: Options) !void {
-    if (options.maxSize == 0) return error.InvalidFontMaxSize;
-    const codes = try core.collectChars(b, dep, options.input);
+pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
+    std.debug.assert(options.maxSize > 0);
+    const codes = core.collectChars(b, dep, options.input) catch |err| {
+        std.debug.panic("msdf {s}: collect characters: {s}", .{
+            options.output, @errorName(err),
+        });
+    };
     // 路径先按游戏项目解析，其余配置保持调用方的字段名。
     var toolOptions = options;
-    toolOptions.font = try b.root.joinString(b.allocator, options.font);
+    toolOptions.font = b.root.joinString(b.allocator, options.font) catch
+        @panic("out of memory");
     const config = b.addOptions();
     config.addOption(Options, "config", toolOptions);
     config.addOption([]const u21, "codes", codes);
@@ -43,7 +49,10 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) !void {
     run.addFileInput(b.path(options.font));
     _ = run.addOutputDirectoryArg2("msdf", .{});
     run.has_side_effects = true;
-    b.step("msdf", "Generate MSDF font").dependOn(&run.step);
+    if (options.name) |name| {
+        b.step(name, "Generate MSDF font").dependOn(&run.step);
+    }
+    return &run.step;
 }
 
 // 字表与中间文件保存在构建缓存内，不混入最终资源目录。
