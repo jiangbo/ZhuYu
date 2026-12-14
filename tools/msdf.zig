@@ -1,5 +1,5 @@
 const std = @import("std");
-const text = @import("text").static;
+const text = @import("zhu").text.static;
 
 const core = @import("core.zig");
 
@@ -36,9 +36,8 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) !void {
             .optimize = .safe,
         }),
     });
-    const configModule = config.createModule();
-    tool.root_module.addImport("options", configModule);
-    core.addTextImport(b, dep, tool.root_module);
+    tool.root_module.addOptions("options", config);
+    tool.root_module.addImport("zhu", dep.module("zhu_tool"));
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
     run.addFileInput(b.path(options.font));

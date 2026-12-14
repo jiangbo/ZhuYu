@@ -1,7 +1,7 @@
 const std = @import("std");
 
 const assets = @import("../assets.zig");
-const codec = @import("../internal/codec.zig");
+const bin = @import("../internal/bin.zig");
 const graphics = @import("../graphics.zig");
 const math = @import("../internal/math.zig");
 const Grid = @import("spatial.zig").Grid;
@@ -118,17 +118,17 @@ pub fn bind(comptime ts: []const TileSet, comptime list: Maps) Maps {
 
 /// 解码单张地图的原始字节。建议用 arena 统一释放解码分配。
 pub fn decodeMap(bytes: []const u8, gpa: std.mem.Allocator) !Map {
-    return codec.decode(bytes, Map, gpa);
+    return bin.decode(bytes, Map, gpa);
 }
 
 /// 解码拆分输出的单个瓦片集。建议用 arena 统一释放解码分配。
 pub fn decodeTileSet(bytes: []const u8, gpa: std.mem.Allocator) !TileSet {
-    return codec.decode(bytes, TileSet, gpa);
+    return bin.decode(bytes, TileSet, gpa);
 }
 
 /// 解码合并输出的瓦片集。建议用 arena 统一释放解码分配。
 pub fn decodeTileSets(bytes: []const u8, gpa: std.mem.Allocator) ![]const TileSet {
-    return codec.decode(bytes, []const TileSet, gpa);
+    return bin.decode(bytes, []const TileSet, gpa);
 }
 
 pub const LayerEnum = enum { image, tile, object };

@@ -1,6 +1,6 @@
 const std = @import("std");
 const core = @import("core.zig");
-const image = @import("image");
+const zhu = @import("zhu");
 
 const Build = std.Build;
 const Dependency = Build.Dependency;
@@ -92,7 +92,7 @@ fn addFile(
                 .optimize = .safe,
             }),
         });
-        core.addImageImport(dep, exe.root_module);
+        exe.root_module.addImport("zhu", dep.module("zhu_tool"));
         tool.* = exe;
     }
     const run = b.addRunArtifact(tool.*.?);
@@ -156,7 +156,7 @@ pub fn main(init: std.process.Init) !void {
             bytes = try core.quantizePng(io, gpa, directory, source, q);
             if (premul) try core.premultiplyPalette(bytes);
         } else if (premul) {
-            const decoded = image.load(gpa, source) catch |err| {
+            const decoded = zhu.decode.png(gpa, source) catch |err| {
                 std.log.err("decode PNG {s}: {s}", .{ args[1], @errorName(err) });
                 return err;
             };
@@ -207,7 +207,7 @@ fn packIco(io: std.Io, gpa: Allocator, dir: []const u8, src: []const u8) ![]u8 {
             @memcpy(single[6..22], entry);
             std.mem.writeInt(u32, single[18..22], 22, .little);
             @memcpy(single[22..], bytes);
-            const decoded = try image.loadIcon(gpa, single);
+            const decoded = try zhu.decode.icon(gpa, single);
             bytes = try core.encodePng(gpa, .{
                 .width = @intCast(decoded.width),
                 .height = @intCast(decoded.height),

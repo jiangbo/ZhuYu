@@ -6,7 +6,7 @@ pub const time = sokol.time;
 
 pub const batch = batchMod;
 pub const camera = cameraMod;
-pub const codec = @import("internal/codec.zig");
+pub const bin = @import("internal/bin.zig");
 pub const storage = platform.storage;
 pub const text = @import("text.zig");
 pub const widget = @import("widget.zig");
@@ -22,6 +22,22 @@ const mathMod = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
 const touchMod = @import("touch.zig");
 const windowMod = @import("window.zig");
+
+/// 从内存同步解码，结果独立于输入字节，使用 result.deinit(gpa) 释放。
+pub const decode = struct {
+    const imageMod = @import("internal/image.zig");
+    const vorbisMod = @import("internal/vorbis.zig");
+
+    pub const Image = imageMod.Image;
+    pub const Sound = vorbisMod.Sound;
+
+    /// 解码 PNG，返回 RGBA8 像素。
+    pub const png = imageMod.load;
+    /// 解码 PNG 或 ICO，ICO 选取面积最大的图层。
+    pub const icon = imageMod.loadIcon;
+    /// 完整解码单声道或双声道 Ogg Vorbis，保留原采样率。
+    pub const vorbis = Sound.init;
+};
 
 pub const assets = struct {
     pub const Pack = assetsMod.Pack;

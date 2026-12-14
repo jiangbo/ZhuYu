@@ -49,7 +49,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
     });
     tool.root_module.addOptions("options", buildOptions);
     tool.root_module.addImport("TrueType", truetype.module("TrueType"));
-    core.addTextImport(b, dep, tool.root_module);
+    tool.root_module.addImport("zhu", dep.module("zhu_tool"));
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
     run.has_side_effects = true;
@@ -57,7 +57,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
 }
 
 const TrueType = @import("TrueType");
-const text = @import("text").static;
+const text = @import("zhu").text.static;
 const config = @import("options");
 const Dir = std.Io.Dir;
 

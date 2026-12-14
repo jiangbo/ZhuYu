@@ -1,6 +1,7 @@
 //! 图集合并。
 const std = @import("std");
 const core = @import("core.zig");
+const zhu = @import("zhu");
 const zhuOptions = @import("zhu_options");
 const packing = @import("packing.zig");
 
@@ -69,7 +70,7 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
     });
     tool.root_module.addOptions("options", config);
     tool.root_module.addImport("zhu_options", dep.module("zhu_options"));
-    core.addImageImport(dep, tool.root_module);
+    tool.root_module.addImport("zhu", dep.module("zhu_tool"));
 
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
@@ -84,7 +85,7 @@ const Trim = struct {
     min: Vec2 = .{ .x = 0, .y = 0 },
     max: Vec2 = .{ .x = 0, .y = 0 },
 };
-const View = struct { id: u32 };
+const View = struct { id: zhu.assets.Id };
 const Image = struct {
     view: View,
     layer: u32,
@@ -92,19 +93,7 @@ const Image = struct {
     size: Vec2,
     trim: Trim = .{},
 };
-const FrameItem = if (zhuOptions.trim) struct {
-    x: u32,
-    y: u32,
-    layer: u32 = 0,
-    left: u32 = 0,
-    top: u32 = 0,
-    right: u32 = 0,
-    bottom: u32 = 0,
-} else struct {
-    x: u32,
-    y: u32,
-    layer: u32 = 0,
-};
+const FrameItem = zhu.Frames.Item;
 const Frames = struct { size: Vec2, columns: u32, items: []const FrameItem };
 
 // 只读取字体图片及尺寸，字形数据仍由字体描述管理。
@@ -117,7 +106,7 @@ const Rect = core.ImageRect;
 
 const Entry = struct {
     name: []const u8,
-    id: u32,
+    id: zhu.assets.Id,
     columns: ?u32,
     cells: []Source,
 };
@@ -208,11 +197,11 @@ const Scan = struct {
     gpa: std.mem.Allocator,
     maxSize: u32,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
-    ids: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
+    ids: std.AutoHashMapUnmanaged(zhu.assets.Id, []const u8) = .empty,
 
     fn file(self: *Scan, dir: std.Io.Dir, entry: core.ImageEntry) !void {
         const path = entry.path;
-        const image = core.decodePng(self.io, self.gpa, dir, path) catch |err| {
+        const image = core.readPng(self.io, self.gpa, dir, path) catch |err| {
             std.log.err("decode PNG {s}: {s}", .{ path, @errorName(err) });
             return err;
         };
@@ -233,7 +222,7 @@ const Scan = struct {
             std.log.err("invalid atlas name: {s}", .{name});
             return error.InvalidImageName;
         }
-        const id = std.hash.Fnv1a_32.hash(name);
+        const id = zhu.assets.id(name);
         const result = try self.ids.getOrPut(self.gpa, id);
         if (result.found_existing) {
             const previous = result.value_ptr.*;
@@ -631,7 +620,11 @@ fn makeFrame(cell: Source, index: usize, pos: Vec2, layer: u32) !FrameItem {
         std.log.err(msg, .{ cell.name, index, pos.x, pos.y });
         return error.FrameOutOfRange;
     }
-    var frame = FrameItem{ .x = pos.x, .y = pos.y, .layer = layer };
+    var frame = FrameItem{
+        .x = @intCast(pos.x),
+        .y = @intCast(pos.y),
+        .layer = @intCast(layer),
+    };
     if (zhuOptions.trim) {
         const min = cell.trim.min;
         const max = cell.trim.max;
@@ -640,10 +633,10 @@ fn makeFrame(cell: Source, index: usize, pos: Vec2, layer: u32) !FrameItem {
             std.log.err(msg, .{ cell.name, index, min.x, min.y, max.x, max.y });
             return error.FrameOutOfRange;
         }
-        frame.left = min.x;
-        frame.top = min.y;
-        frame.right = max.x;
-        frame.bottom = max.y;
+        frame.left = @intCast(min.x);
+        frame.top = @intCast(min.y);
+        frame.right = @intCast(max.x);
+        frame.bottom = @intCast(max.y);
     }
     return frame;
 }

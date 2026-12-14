@@ -62,7 +62,7 @@ pub fn convert(
             .optimize = .safe,
         }),
     });
-    core.addImageImport(dep, tool.root_module);
+    tool.root_module.addImport("zhu", dep.module("zhu_tool"));
     const run = b.addRunArtifact(tool);
     run.addArg(@tagName(format));
     run.addFileArg(png);
@@ -122,7 +122,7 @@ pub fn main(init: std.process.Init) !void {
     const outputPath = args[args.len - 1];
     const directory = std.fs.path.dirname(outputPath) orelse ".";
     const dir = std.Io.Dir.cwd();
-    const image = core.decodePng(io, gpa, dir, args[2]) catch |err| {
+    const image = core.readPng(io, gpa, dir, args[2]) catch |err| {
         std.log.err("decode icon {s}: {s}", .{ args[2], @errorName(err) });
         return err;
     };

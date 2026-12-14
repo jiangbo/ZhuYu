@@ -236,17 +236,8 @@ pub fn nextIndex(str: []const u8, index: usize) usize {
     return index + (next catch unreachable);
 }
 
-// 预生成字体直接借用有序数组，不建立运行时哈希索引。
-pub const static = if (options.font == .static) struct {
-    // 普通位图字体的初始化配置。
-    pub const InitOption = struct {
-        filter: graphics.Filter = .nearest, // 位图字体的采样方式。
-        size: ?f32 = null, // 默认显示字号，为 null 时使用生成字号。
-    };
-
-    // MSDF 字体的初始化配置，采样固定为线性。
-    pub const MsdfOption = struct { size: ?f32 = null };
-
+// 位图和 MSDF 共用的字体描述，所有字体模式均可读写。
+const StaticFont = struct {
     pub const Font = struct {
         name: []const u8, // 生成源记录的字体名称。
         size: f32,
@@ -258,6 +249,22 @@ pub const static = if (options.font == .static) struct {
 
     pub const Page = struct { min: u32, max: u32, chars: []const Char };
     pub const Char = struct { id: u32, rect: Rect, offset: Vector2, advance: f32 };
+};
+
+// 预生成字体直接借用有序数组，不建立运行时哈希索引。
+pub const static = if (options.font == .static) struct {
+    // 普通位图字体的初始化配置。
+    pub const InitOption = struct {
+        filter: graphics.Filter = .nearest, // 位图字体的采样方式。
+        size: ?f32 = null, // 默认显示字号，为 null 时使用生成字号。
+    };
+
+    // MSDF 字体的初始化配置，采样固定为线性。
+    pub const MsdfOption = struct { size: ?f32 = null };
+
+    pub const Font = StaticFont.Font;
+    pub const Page = StaticFont.Page;
+    pub const Char = StaticFont.Char;
     const Entry = struct { page: usize, char: *const Char };
 
     var size: f32 = undefined;
@@ -353,7 +360,7 @@ pub const static = if (options.font == .static) struct {
         }
         return null;
     }
-} else struct {};
+} else StaticFont;
 
 // 系统字体的缩放和字形缓存仅在系统字体模式下更新。
 pub const system = if (options.font == .system) struct {

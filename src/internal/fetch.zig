@@ -69,7 +69,7 @@ const Slot = struct {
         defer self.needsFree = false;
         switch (self.result catch return) {
             .bytes => |data| gpa.free(data),
-            .image => |decoded| gpa.free(decoded.data),
+            .image => |decoded| decoded.deinit(gpa),
             .sound => |source| source.deinit(gpa),
         }
     }

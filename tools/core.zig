@@ -1,4 +1,4 @@
-//! 资源工具共用的路径筛选、图像处理、宿主模块和字符收集。
+//! 资源工具共用的路径筛选、图像处理和字符收集。
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
@@ -165,24 +165,6 @@ pub fn resourcePath(gpa: Allocator, path: []const u8) ![]const u8 {
     return result;
 }
 
-pub fn addImageImport(dep: *Dependency, module: *Build.Module) void {
-    module.addAnonymousImport("image", .{
-        .root_source_file = dep.path("src/internal/image.zig"),
-    });
-}
-
-pub fn addTextImport(b: *Build, dep: *Dependency, module: *Build.Module) void {
-    const config = b.addOptions();
-    config.addOption(enum { static, system, custom }, "font", .static);
-    const text = b.createModule(.{
-        .root_source_file = dep.path("src/text.zig"),
-        .target = b.graph.host,
-        .optimize = .safe,
-    });
-    text.addOptions("options", config);
-    module.addImport("text", text);
-}
-
 pub const PngImage = struct {
     width: u32,
     height: u32,
@@ -190,10 +172,10 @@ pub const PngImage = struct {
 };
 
 // 读取 PNG 并转换为统一的 RGBA 像素。
-pub fn decodePng(io: std.Io, gpa: Allocator, dir: Dir, path: []const u8) !PngImage {
+pub fn readPng(io: std.Io, gpa: Allocator, dir: Dir, path: []const u8) !PngImage {
     const bytes = try dir.readFileAlloc(io, path, gpa, .unlimited);
     defer gpa.free(bytes);
-    const decoded = try @import("image").load(gpa, bytes);
+    const decoded = try @import("zhu").decode.png(gpa, bytes);
     return .{
         .width = @intCast(decoded.width),
         .height = @intCast(decoded.height),

@@ -51,21 +51,33 @@ pub fn build(b: *std.Build) !void {
     const sokolModule = sokolDep.module("sokol");
     const shader = try createQuadShader(b, sokolDep, target.result, samplers);
 
+    const root = b.path("src/zhu.zig");
     const zhu = b.addModule("zhu", .{
-        .root_source_file = b.path("src/zhu.zig"),
+        .root_source_file = root,
         .target = target,
         .optimize = optimize,
     });
     zhu.addImport("sokol", sokolModule);
     zhu.addImport("shader", shader);
-    zhu.addAnonymousImport("action", .{ .root_source_file = action });
-    if (atlasFile) |file| {
-        zhu.addAnonymousImport("atlas", .{ .root_source_file = file });
-    }
+
+    // 宿主资源工具复用引擎类型和算法，只引入 Sokol 声明，不链接目标平台库。
+    const tool = b.addModule("zhu_tool", .{
+        .root_source_file = root,
+        .target = b.graph.host,
+    });
+    const sokolRoot = sokolModule.root_source_file;
+    tool.addAnonymousImport("sokol", .{ .root_source_file = sokolRoot });
+
     const zhuOptions = b.addModule("zhu_options", .{
         .root_source_file = options.getOutput(),
     });
-    zhu.addImport("options", zhuOptions);
+    for ([_]*std.Build.Module{ zhu, tool }) |module| {
+        module.addImport("options", zhuOptions);
+        module.addAnonymousImport("action", .{ .root_source_file = action });
+        if (atlasFile) |file| {
+            module.addAnonymousImport("atlas", .{ .root_source_file = file });
+        }
+    }
 
     if (target.result.os.tag == .ios or target.result.os.tag == .macos) {
         zhu.linkSystemLibrary("objc", .{ .use_pkg_config = .no });

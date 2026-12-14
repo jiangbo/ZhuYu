@@ -182,7 +182,11 @@ pub const MusicSource = union(enum) {
     /// 生成交错 PCM，返回实际填充的帧数。
     pub fn fillSamples(self: MusicSource, buffer: []f32, channels: i32) i32 {
         return switch (self) {
-            .vorbis => |player| player.fillSamples(buffer, channels),
+            .vorbis => |player| {
+                const frames = player.fillSamples(buffer, channels) catch |err|
+                    std.debug.panic("vorbis decode failed: {}", .{err});
+                return @intCast(frames);
+            },
             .custom => |src| src.vtable.fillSamples(src.ptr, buffer, channels),
         };
     }

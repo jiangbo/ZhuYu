@@ -1,4 +1,5 @@
 const std = @import("std");
+const zhu = @import("zhu");
 const core = @import("core.zig");
 const Build = std.Build;
 
@@ -44,6 +45,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) Build.LazyPa
         }),
     });
     tool.root_module.addOptions("options", config);
+    tool.root_module.addImport("zhu", dep.module("zhu_tool"));
     const pack = b.addRunArtifact(tool);
     // 打包命令每次读取当前资源，不登记资源变化依赖。
     pack.has_side_effects = true;
@@ -77,13 +79,13 @@ const Metadata = struct {
     crc: u32,
     files: []const File,
 
-    const File = struct { id: u32, offset: u32, size: u32 };
+    const File = struct { id: zhu.assets.Id, offset: u32, size: u32 };
 };
 
 // 路径仅供打包时读取和计算哈希，偏移指向资源包内的文件内容。
 const Entry = struct {
     path: []const u8,
-    hash: u32, // 收集文件时计算并检查，写索引时直接使用。
+    hash: zhu.assets.Id, // 收集文件时计算并检查，写索引时直接使用。
     offset: u32 = 0,
     size: u32 = 0,
 
@@ -113,10 +115,10 @@ pub fn main(init: std.process.Init) !void {
 
     var entries: std.ArrayList(Entry) = .empty;
     // 写入产物前检查路径哈希，发生冲突时指出两个文件。
-    var pathsByHash: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
+    var pathsByHash: std.AutoHashMapUnmanaged(zhu.assets.Id, []const u8) = .empty;
     while (try walker.next(io)) |file| {
         const path = try core.resourcePath(allocator, file.path);
-        const hash = std.hash.Fnv1a_32.hash(path);
+        const hash = zhu.assets.id(path);
         const entry = try pathsByHash.getOrPut(allocator, hash);
         if (entry.found_existing) {
             const other = entry.value_ptr.*;

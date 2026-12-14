@@ -95,7 +95,15 @@ const DataReader = struct {
     }
 };
 
-pub const Image = struct { width: i32, height: i32, data: []u8 };
+pub const Image = struct {
+    width: i32,
+    height: i32,
+    data: []u8,
+
+    pub fn deinit(self: Image, gpa: Allocator) void {
+        gpa.free(self.data);
+    }
+};
 
 pub fn loadIcon(allocator: Allocator, bytes: []const u8) !Image {
     if (std.mem.startsWith(u8, bytes, &signature)) {

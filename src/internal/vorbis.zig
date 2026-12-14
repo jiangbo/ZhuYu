@@ -19,10 +19,12 @@ pub const Sound = struct {
         defer player.deinit();
 
         const channels = player.channels;
-        const samples = try gpa.alloc(f32, player.sampleCount * channels);
-        const decoded = player.fillSamples(samples, channels);
-        // 音效必须至少解码出一帧，避免循环播放时无法推进。
-        std.debug.assert(decoded > 0);
+        if (player.sampleCount == 0) return error.InvalidVorbis;
+        const count = std.math.mul(usize, player.sampleCount, channels) catch
+            return error.OggTooLong;
+        const samples = try gpa.alloc(f32, count);
+        errdefer gpa.free(samples);
+        _ = try player.fillSamples(samples, channels);
         return .{
             .samples = samples,
             .sampleRate = player.sampleRate,
@@ -130,16 +132,14 @@ pub const Player = struct {
     }
 
     /// 填充交错 f32，返回帧数；单声道复制，双声道转单声道取平均。
-    pub fn fillSamples(self: *Player, output: []f32, channels: i32) i32 {
+    pub fn fillSamples(self: *Player, output: []f32, channels: i32) !usize {
         std.debug.assert(channels == 1 or channels == 2);
         const sides: usize = @intCast(channels);
         std.debug.assert(output.len % sides == 0);
         var frames: usize = 0;
         while (frames < output.len / sides) {
             if (self.start == self.end) {
-                const ready = self.readFrame() catch |err|
-                    std.debug.panic("vorbis decode failed: {}", .{err});
-                if (!ready) break;
+                if (!try self.readFrame()) break;
                 if (self.start == self.end) continue;
             }
             const count = @min(self.end - self.start, output.len / sides - frames);
@@ -157,7 +157,7 @@ pub const Player = struct {
             self.start += count;
             frames += count;
         }
-        return @intCast(frames);
+        return frames;
     }
 
     /// 读取一块频谱，完成声道还原、逆变换和前后窗口重叠。

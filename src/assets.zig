@@ -727,7 +727,7 @@ pub const font = switch (options.font) {
 
 const StaticFont = struct {
     const text = @import("text.zig").static;
-    const codec = @import("internal/codec.zig");
+    const bin = @import("internal/bin.zig");
     pub const BitmapOption = text.InitOption;
     pub const MsdfOption = text.MsdfOption;
 
@@ -752,7 +752,7 @@ const StaticFont = struct {
 
     fn loaded(_: u64, bytes: []const u8) void {
         const allocator = arena.?.allocator();
-        const decoded = codec.decode(bytes, text.Font, allocator) catch |err| {
+        const decoded = bin.decode(bytes, text.Font, allocator) catch |err| {
             panicFmt("font decode failed: {}", .{err});
         };
         switch (option) {

@@ -7,6 +7,7 @@ const core = @import("core.zig");
 const Build = std.Build;
 const Dependency = Build.Dependency;
 const tiled = zhu.extend.tiled;
+const AssetId = zhu.assets.Id;
 
 pub const Options = struct {
     input: []const u8, // 资源根目录，与 atlas 的 input 相同，递归读取 TSJ/TMJ。
@@ -42,10 +43,7 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) void {
         }),
     });
     tool.root_module.addOptions("options", config);
-    // 只使用引擎的数据类型，宿主工具按需分析这些声明。
-    tool.root_module.addAnonymousImport("zhu", .{
-        .root_source_file = dep.path("src/zhu.zig"),
-    });
+    tool.root_module.addImport("zhu", dep.module("zhu_tool"));
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
     // 每次执行都扫描全部文件，新增的地图与瓦片集也会一起生成。
@@ -144,7 +142,7 @@ pub fn main(init: std.process.Init) !void {
     });
 }
 
-const Regions = std.AutoHashMapUnmanaged(u32, struct {
+const Regions = std.AutoHashMapUnmanaged(AssetId, struct {
     name: []const u8,
     rect: ?core.ImageRect,
 });
@@ -163,7 +161,7 @@ fn addRegion(gpa: std.mem.Allocator, regions: *Regions, entry: core.ImageEntry) 
         return;
     }
 
-    const slot = try regions.getOrPut(gpa, std.hash.Fnv1a_32.hash(path));
+    const slot = try regions.getOrPut(gpa, zhu.assets.id(path));
     if (slot.found_existing) {
         std.log.err("conflicting image IDs: {s}, {s}", .{ slot.value_ptr.name, path });
         return error.AssetHashConflict;
@@ -241,7 +239,7 @@ fn checkTile(regions: *const Regions, set: *const tiled.TileSet, id: u32) !void 
     }
 }
 
-fn checkRect(regions: *const Regions, image: u32, rect: zhu.Rect) !void {
+fn checkRect(regions: *const Regions, image: AssetId, rect: zhu.Rect) !void {
     const region = regions.get(image) orelse return;
     const r = region.rect orelse {
         std.log.err("Tiled requires a continuous image: {s}", .{region.name});
@@ -287,12 +285,12 @@ fn writeOutput(
         .zon => try std.zon.stringify.serializeArbitraryDepth(value, .{
             .emit_default_optional_fields = false,
         }, out),
-        .bin => try zhu.codec.encode(out, value),
+        .bin => try zhu.bin.encode(out, value),
         .zlib => {
             const flate = std.compress.flate;
             var window: [flate.max_window_len]u8 = undefined;
             var compressor: flate.Compress = try .init(out, &window, .zlib, .best);
-            try zhu.codec.encode(&compressor.writer, value);
+            try zhu.bin.encode(&compressor.writer, value);
             try compressor.finish();
         },
     }
@@ -309,7 +307,7 @@ const Convert = struct {
     includeHiddenLayers: bool = false,
 
     // 图片和瓦片集统一使用根目录相对路径，图片 ID 与 atlas 保持一致。
-    fn fileId(self: Convert, file: []const u8) !u32 {
+    fn fileId(self: Convert, file: []const u8) !AssetId {
         const path = try std.fs.path.resolveAlloc(self.gpa, &.{
             self.directory, file,
         });
@@ -328,11 +326,11 @@ const Convert = struct {
             std.log.err("{s}: file outside root: {s}", .{ self.source, file });
             return error.FileOutsideRoot;
         }
-        return std.hash.Fnv1a_32.hash(relative);
+        return zhu.assets.id(relative);
     }
 
     // 单图瓦片集保留局部 ID，图片集合按局部 ID 索引图片资源。
-    fn parseTileSet(self: Convert, id: u32, value: JsonTileSet) !tiled.TileSet {
+    fn parseTileSet(self: Convert, id: AssetId, value: JsonTileSet) !tiled.TileSet {
         var set: tiled.TileSet = .{
             .id = id,
             .columns = value.columns,
@@ -407,7 +405,7 @@ const Convert = struct {
         return sets;
     }
 
-    fn parseAnimation(self: Convert, frames: []const JsonFrame) ![]zhu.Animation.Frame {
+    fn parseAnimation(self: Convert, frames: []const JsonFrame) !zhu.Animation.Clip {
         const result = try self.gpa.alloc(zhu.Animation.Frame, frames.len);
         for (result, frames) |*frame, old| frame.* = .{
             .index = old.tileid,

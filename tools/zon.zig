@@ -30,13 +30,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) []const Build.La
         .target = b.graph.host,
         .optimize = .safe,
     });
-    const zhu = b.createModule(.{ .root_source_file = dep.path("src/zhu.zig") });
-    const app = dep.module("zhu");
-    zhu.addImport("options", app.import_table.get("options").?);
-    if (app.import_table.get("atlas")) |atlas| zhu.addImport("atlas", atlas);
-    // 宿主工具只需要 Sokol 类型，不链接目标平台的图形库。
-    const sokol = app.import_table.get("sokol").?;
-    zhu.addAnonymousImport("sokol", .{ .root_source_file = sokol.root_source_file });
+    const zhu = dep.module("zhu_tool");
     module.addImport("zhu", zhu);
 
     const schemas = b.graph.alloc([]const u8, items.len);
@@ -183,15 +177,15 @@ fn convert(T: type, init: std.process.Init, input: []const u8, path: []const u8)
     var buffer: [4096]u8 = undefined;
     var writer = file.writer(io, &buffer);
     const out = &writer.interface;
-    const codec = @import("zhu").codec;
+    const bin = @import("zhu").bin;
     if (compressed) {
         const flate = std.compress.flate;
         var window: [flate.max_window_len]u8 = undefined;
         var compressor = try flate.Compress.init(out, &window, .zlib, .best);
-        try codec.encode(&compressor.writer, value);
+        try bin.encode(&compressor.writer, value);
         try compressor.finish();
     } else {
-        try codec.encode(out, value);
+        try bin.encode(out, value);
     }
     try out.flush();
 }

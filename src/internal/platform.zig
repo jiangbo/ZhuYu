@@ -4,7 +4,7 @@ const builtin = @import("builtin");
 const sk = @import("sokol");
 
 const core = @import("core.zig");
-const codec = @import("codec.zig");
+const bin = @import("bin.zig");
 const web = @import("web.zig");
 const android = @import("android.zig");
 
@@ -212,7 +212,7 @@ pub const storage = struct {
         const content = try checkedContent(data);
 
         var buffer = std.heap.FixedBufferAllocator.init(&.{});
-        return codec.decode(content, T, buffer.allocator());
+        return bin.decode(content, T, buffer.allocator());
     }
 
     fn checkValue(comptime T: type) void {
@@ -253,7 +253,7 @@ pub const storage = struct {
         arena.* = ArenaAllocator.init(gpa);
         errdefer arena.deinit();
 
-        const value = try codec.decode(content, T, arena.allocator());
+        const value = try bin.decode(content, T, arena.allocator());
         return .{ .value = value, .arena = arena };
     }
 
@@ -266,7 +266,7 @@ pub const storage = struct {
         if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
         var output = Writer.Allocating.init(gpa);
         defer output.deinit();
-        try codec.encode(&output.writer, value);
+        try bin.encode(&output.writer, value);
         try writeChecked(path, &output);
     }
 
@@ -279,7 +279,7 @@ pub const storage = struct {
         /// 每次从数据区开头读取，返回值中的切片在 deinit 后失效。
         /// 读取的 ArrayList 由 arena 管理，扩容时应使用 arena 的分配器。
         pub fn read(self: *Save, comptime T: type) !T {
-            return codec.decode(self.content, T, self.arena.allocator());
+            return bin.decode(self.content, T, self.arena.allocator());
         }
 
         pub fn deinit(self: Save) void {
@@ -300,7 +300,7 @@ pub const storage = struct {
         const data = try readAll(arena.allocator(), path);
         const content = try checkedContent(data);
         var reader = Reader.fixed(content);
-        const version = try codec.readVersion(&reader);
+        const version = try bin.readVersion(&reader);
         return .{
             .version = version,
             .content = content[reader.seek..],
@@ -314,7 +314,7 @@ pub const storage = struct {
         if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
         var output = Writer.Allocating.init(gpa);
         defer output.deinit();
-        try codec.encodeVersion(&output.writer, version, value);
+        try bin.encodeVersion(&output.writer, version, value);
         try writeChecked(path, &output);
     }
 };
