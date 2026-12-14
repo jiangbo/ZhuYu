@@ -158,7 +158,7 @@ mergeInto(LibraryManager.library, {
         HEAPU32[index + 6] = buttons;
     },
 
-    // 每个槽位只保留一个请求，网络或 5xx 失败时重试一次，完成后将结果通知 Wasm。
+    // 每轮最多请求三次，仅网络错误和 5xx 在等待 1 秒、2 秒后重试。
     zhu_fetch_start__deps: ["$UTF8ToString"],
     zhu_fetch_start: function(lane, path) {
         const jobs = Module.zhu_fetch_jobs || (Module.zhu_fetch_jobs = []);
@@ -171,35 +171,34 @@ mergeInto(LibraryManager.library, {
         const url = "assets/" + file + (hash ? "?hash=" + hash : "");
         jobs[lane] = job;
         (async () => {
-            for (let i = 0; i < 2; i++) {
+            let status;
+            let data;
+            for (const delay of [0, 1000, 2000]) {
+                if (delay) {
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    if (jobs[lane] !== job) return;
+                }
                 try {
                     const resp = await fetch(url, { signal: job.signal });
                     if (resp.ok) {
-                        const buf = await resp.arrayBuffer();
-                        const data = new Uint8Array(buf);
-                        if (jobs[lane] !== job) return;
-                        jobs[lane] = null;
-                        const out = _zhu_fetch_alloc(lane, data.length);
-                        HEAPU8.set(data, out);
-                        _zhu_fetch_done(lane, 0);
-                        return;
+                        data = new Uint8Array(await resp.arrayBuffer());
+                        status = 0;
+                        break;
                     }
-                    if (resp.status < 500 || i === 1) {
-                        if (jobs[lane] === job) {
-                            jobs[lane] = null;
-                            _zhu_fetch_done(lane, 1);
-                        }
-                        return;
-                    }
+                    status = 1;
+                    if (resp.status < 500 || resp.status >= 600) break;
                 } catch {
-                    if (jobs[lane] !== job) return;
-                    if (i === 1) {
-                        jobs[lane] = null;
-                        _zhu_fetch_done(lane, 3);
-                        return;
-                    }
+                    status = 3;
                 }
+                if (jobs[lane] !== job) return;
             }
+            if (jobs[lane] !== job) return;
+            jobs[lane] = null;
+            if (status === 0) {
+                const out = _zhu_fetch_alloc(lane, data.length);
+                HEAPU8.set(data, out);
+            }
+            _zhu_fetch_done(lane, status);
         })();
     },
 

@@ -1,3 +1,4 @@
+//! assets 是引擎的资源所有者，统一管理所有资源的加载、缓存和释放。
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("options");
@@ -8,6 +9,7 @@ const decoder = @import("internal/image.zig");
 const fetch = @import("internal/fetch.zig");
 const core = @import("internal/core.zig");
 
+const Allocator = std.mem.Allocator;
 const oom = core.oom;
 const panicFmt = std.debug.panic;
 const Image = graphics.Image;
@@ -18,25 +20,25 @@ const Path = []const u8;
 const HashMap = std.AutoHashMapUnmanaged;
 pub const Pack = fetch.Pack;
 
-var gpa: std.mem.Allocator = undefined;
+var gpa: Allocator = undefined;
 pub var io: std.Io = undefined;
 pub var frameTextCount: usize = 0;
 pub var fontStats: FontStats = .{}; // 当前字体和字库统计。
 var imageCache: HashMap(Id, graphics.Image) = .empty;
 
 // 配置 IO 和统计分配器，不创建图形资源。
-pub fn setup(io_: std.Io, gpa_: std.mem.Allocator) std.mem.Allocator {
+pub fn setup(io_: std.Io, gpa_: Allocator, option: fetch.SetupOption) Allocator {
     std.debug.assert(counter == null);
     io = io_;
     counter = core.Counter.init(gpa_);
     gpa = counter.?.allocator();
     if (options.font != .static) font.buffer = .{ .allocator = gpa };
-    fetch.setup(io, gpa);
+    fetch.setup(io, gpa, option);
     return gpa;
 }
 
 // 初始化资源加载和默认采样器，返回应用初始化所用的分配器。
-pub fn init(pack: ?Pack) std.mem.Allocator {
+pub fn init(pack: ?Pack) Allocator {
     std.debug.assert(counter != null);
     std.debug.assert(sampler.nearest.id == 0);
     fetch.init(pack);
@@ -933,7 +935,7 @@ fn cSlice(ptr: *anyopaque) []align(@alignOf(std.c.max_align_t)) u8 {
     return @alignCast(base[0 .. cHeaderSize + header.*]);
 }
 
-fn alloc(gpa_: std.mem.Allocator, len: usize) ?*anyopaque {
+fn alloc(gpa_: Allocator, len: usize) ?*anyopaque {
     if (len == 0) return null;
     const base = gpa_.rawAlloc(cHeaderSize + len, //
         cAlign, @returnAddress()) orelse return null;
@@ -941,7 +943,7 @@ fn alloc(gpa_: std.mem.Allocator, len: usize) ?*anyopaque {
     return @ptrCast(base + cHeaderSize);
 }
 
-fn free(gpa_: std.mem.Allocator, ptr: ?*anyopaque) void {
+fn free(gpa_: Allocator, ptr: ?*anyopaque) void {
     const p = ptr orelse return;
     gpa_.rawFree(cSlice(p), cAlign, @returnAddress());
 }

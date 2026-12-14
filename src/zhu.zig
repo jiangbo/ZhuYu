@@ -17,6 +17,7 @@ const audioMod = @import("audio.zig");
 const batchMod = @import("batch.zig");
 const cameraMod = @import("camera.zig");
 const core = @import("internal/core.zig");
+const fetchMod = @import("internal/fetch.zig");
 const graphicsMod = @import("graphics.zig");
 const mathMod = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
@@ -40,10 +41,10 @@ pub const decode = struct {
 };
 
 pub const assets = struct {
-    pub const Pack = assetsMod.Pack;
+    pub const Pack = fetchMod.Pack;
     pub const PackFormat = assetsMod.PackFormat;
-    pub const Id = assetsMod.Id;
-    pub const id = assetsMod.id;
+    pub const Id = fetchMod.Id;
+    pub const id = fetchMod.id;
     pub const addPack = assetsMod.addPack;
 
     pub const load = assetsMod.load;
@@ -54,6 +55,15 @@ pub const assets = struct {
 
     pub const Icon = assetsMod.Icon;
     pub const loadIcon = assetsMod.loadIcon;
+
+    pub const LoadStats = fetchMod.Stats;
+    /// 主线程查询，统计外置包和普通加载请求，不包含 tryLoad。
+    pub const queryLoadStats = fetchMod.queryStats;
+    /// 主线程按失败顺序取路径，索引小于 queryLoadStats().failed。
+    /// 返回值借用到下一次 retry() 或引擎销毁为止。
+    pub const failedPath = fetchMod.failedPath;
+    /// 主线程重试全部失败请求，无需等待 loading 归零。
+    pub const retry = fetchMod.retry;
 
     pub const FrameStats = assetsMod.FrameStats;
     pub const frameStats = assetsMod.frameStats;
@@ -220,12 +230,13 @@ pub fn now() DateTime {
 }
 
 pub const SetupOption = struct {
+    fetch: fetchMod.SetupOption = .{},
     storage: ?[]const u8 = null, // 应用数据名称；为空时不初始化存档。
 };
 
 /// 配置引擎依赖；指定 storage 时同时初始化用户数据存储。
 pub fn setup(info: std.process.Init, option: SetupOption) void {
-    const gpa = assetsMod.setup(info.io, info.gpa);
+    const gpa = assetsMod.setup(info.io, info.gpa, option.fetch);
     platform.setup(info, gpa, option.storage);
     window.key.mayNotHave = platform.mayNotHaveKeyboard();
     if (window.key.mayNotHave) window.lastDevice = .touch;

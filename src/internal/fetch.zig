@@ -12,6 +12,7 @@ const platform = @import("platform.zig");
 const web = @import("web.zig");
 const image = @import("image.zig");
 const vorbis = @import("vorbis.zig");
+const Allocator = std.mem.Allocator;
 const oom = @import("core.zig").oom;
 
 const packFooterSize = 12;
@@ -44,8 +45,9 @@ pub const Option = struct {
     // 包内 bytes 仍是借用数据，由资源包管理。
     free: bool = true,
 };
-const Handler = *const fn (u64, [:0]const u8, anyerror!Content) void;
-const LoadHandler = fn (u64, [:0]const u8, Content) void;
+const LoadHandler = *const fn (u64, [:0]const u8, Content) void;
+const TryHandler = *const fn (u64, [:0]const u8, anyerror!Content) void;
+const Handler = union(enum) { load: LoadHandler, tryLoad: TryHandler };
 const Record = union(enum) { bytes: []const u8, used };
 
 const Request = struct {
@@ -59,7 +61,7 @@ const Request = struct {
 };
 
 const Slot = struct {
-    state: std.atomic.Value(enum(u8) { idle, load, done }) = .init(.idle),
+    state: std.atomic.Value(enum(u8) { idle, load, failed, done }) = .init(.idle),
     request: Request = undefined,
     result: anyerror!Content = undefined,
     needsFree: bool = false, // 当前数据是否由槽位负责释放。
@@ -75,22 +77,36 @@ const Slot = struct {
     }
 };
 
-var gpa: std.mem.Allocator = undefined;
+var gpa: Allocator = undefined;
 var io: std.Io = undefined;
 // 仅主线程访问。
 var records: std.AutoHashMapUnmanaged(Id, Record) = .empty;
 var ownedPacks: std.ArrayList([]const u8) = .empty;
 
-// 仅主线程访问的等待队列。
+// 只统计 load 请求。等待重试的请求仍占用原路径，重试不重复计数。
+var panicOnFailure: bool = undefined;
+var submitted: usize = 0;
+var loaded: usize = 0;
+var failed: std.ArrayList(Request) = .empty;
 var queue: std.ArrayList(Request) = .empty;
-// 原生端 2 个槽位控内存；Web 端 4 路下载，交付时再解码。
-var slots: [if (platform.isWeb) 4 else 2]Slot = @splat(.{});
+var slotBuffer: [16]Slot = @splat(.{});
+var slots: []Slot = undefined;
 var pack: ?Pack = null;
 var packBytes: ?[]const u8 = null; // 等待文件包就绪的请求借用此切片。
 var zlibBuffer: []u8 = &.{};
 var started: bool = false; // 仅主线程读写加载器生命周期。
 
-pub fn setup(fileIo: std.Io, gpa_: std.mem.Allocator) void {
+pub const SetupOption = struct {
+    /// 资源加载槽位数（1～16）。原生端共用一个读取线程，Web 端并发下载。
+    slots: u8 = if (platform.isWeb) 4 else 2,
+    /// 关闭后，读取或下载失败的请求等待 assets.retry()。解码和校验失败仍 panic。
+    panicOnFailure: bool = true,
+};
+
+pub fn setup(fileIo: std.Io, gpa_: Allocator, option: SetupOption) void {
+    std.debug.assert(option.slots > 0 and option.slots <= slotBuffer.len);
+    slots = slotBuffer[0..option.slots];
+    panicOnFailure = option.panicOnFailure;
     io = fileIo;
     gpa = gpa_;
 }
@@ -100,15 +116,14 @@ pub fn init(pack_: ?Pack) void {
     std.debug.assert(!started);
     const cfg = pack_ orelse return;
     if (records.contains(id(cfg.path))) @panic("duplicate pack path");
-    tryLoad(cfg.path, 0, packLoaded, .{
+    load(cfg.path, 0, packLoaded, .{
         .kind = if (cfg.zpkSize != null) .zpk else .bytes,
         .free = false,
     });
     pack = cfg;
 }
 
-fn packLoaded(_: u64, path: [:0]const u8, result: anyerror!Content) void {
-    const content = result catch |err| loadFailed(path, err);
+fn packLoaded(_: u64, path: [:0]const u8, content: Content) void {
     const bytes = content.bytes;
     addOwnedPack(bytes, pack.?) catch |err| loadFailed(path, err);
     packBytes = bytes;
@@ -179,12 +194,42 @@ pub fn count() usize {
     return records.count();
 }
 
+pub const Stats = struct {
+    loading: usize, // 含等待外置资源包的请求。
+    loaded: usize, // 累计成功交付的请求。
+    failed: usize, // 等待手动重试的请求。
+};
+
+/// 主线程查询，包含外置包本身，不统计 tryLoad。
+pub fn queryStats() Stats {
+    return .{
+        .loading = submitted - loaded - failed.items.len,
+        .loaded = loaded,
+        .failed = failed.items.len,
+    };
+}
+
+/// 按失败顺序借用路径，索引从零开始。重试或销毁后失效。
+pub fn failedPath(index: usize) [:0]const u8 {
+    return failed.items[index].path;
+}
+
+/// 主线程将所有失败请求移回等待队列，保留原路径和回调。
+pub fn retry() void {
+    if (failed.items.len == 0) return;
+    const now = time.now();
+    for (failed.items) |*request| request.queuedAt = now;
+    queue.appendSlice(gpa, failed.items) catch oom();
+    failed.clearRetainingCapacity();
+}
+
 pub fn load(path: []const u8, index: u64, handler: LoadHandler, option: Option) void {
-    tryLoad(path, index, struct {
-        fn done(handle: u64, file: [:0]const u8, result: anyerror!Content) void {
-            handler(handle, file, result catch |err| loadFailed(file, err));
-        }
-    }.done, option);
+    submitted += 1;
+    submit(path, index, .{ .load = handler }, option);
+}
+
+pub fn tryLoad(path: []const u8, index: u64, handler: TryHandler, option: Option) void {
+    submit(path, index, .{ .tryLoad = handler }, option);
 }
 
 fn loadFailed(path: []const u8, err: anyerror) noreturn {
@@ -193,7 +238,7 @@ fn loadFailed(path: []const u8, err: anyerror) noreturn {
 
 // 同一路径只成功加载一次；所有结果由 update 交付。
 // 单项资源卸载涉及异步请求和资源引用的生命周期，等有实际需求时再实现。
-pub fn tryLoad(path: []const u8, index: u64, handler: Handler, option: Option) void {
+fn submit(path: []const u8, index: u64, handler: Handler, option: Option) void {
     const fileId = id(path);
     const entry = records.getOrPut(gpa, fileId) catch oom();
     var data: ?[]const u8 = null;
@@ -238,30 +283,18 @@ pub fn update() void {
     if (!started) return;
     var needWake = false;
     var decoded = false; // web 限制每帧解码一个资源，避免解码多个帧率不稳。
-    for (&slots, 0..) |*slot, lane| blk: switch (slot.state.load(.acquire)) {
-        .done => {
+    for (slots, 0..) |*slot, lane| blk: switch (slot.state.load(.acquire)) {
+        .done, .failed => |state| {
             const request = slot.request;
-            const path = request.path;
-            if (platform.isWeb and request.option.kind != .bytes) {
-                // 下载失败直接交付，只有调用 decode 才占用本帧配额。
-                if (slot.result) |raw| {
-                    if (decoded) continue;
-                    decoded = true;
-                    slot.result = decode(slot, raw.bytes);
-                } else |_| {}
+            // Web 下载失败直接交付，不占本帧解码配额。
+            if (platform.isWeb and state == .done and request.option.kind != .bytes) {
+                if (decoded) continue;
+                decoded = true;
+                const raw = slot.result catch unreachable;
+                slot.result = decode(slot, raw.bytes);
             }
-            if (slot.result) |_| {
-                const ms = time.ms(time.since(request.queuedAt));
-                std.log.info("loaded: {s} ({d:.2} ms)", .{ path, ms });
-            } else |_| {
-                const fileId = id(path);
-                if (request.data) |data| {
-                    records.getPtr(fileId).?.* = .{ .bytes = data };
-                } else _ = records.remove(fileId);
-            }
-            request.handler(request.index, path, slot.result);
+            deliver(request, slot.result, state == .failed);
             if (request.option.free) slot.freeResult();
-            gpa.free(path);
             slot.state.store(.idle, .release);
             needWake = true;
             continue :blk .idle;
@@ -283,6 +316,36 @@ pub fn update() void {
     if (!platform.isWeb and needWake) Native.wake.set(io);
 }
 
+fn deliver(request: Request, result: anyerror!Content, retryable: bool) void {
+    const path = request.path;
+    if (result) |content| {
+        const ms = time.ms(time.since(request.queuedAt));
+        std.log.info("loaded: {s} ({d:.2} ms)", .{ path, ms });
+        switch (request.handler) {
+            .load => |done| {
+                loaded += 1;
+                done(request.index, path, content);
+            },
+            .tryLoad => |done| done(request.index, path, content),
+        }
+    } else |err| {
+        if (request.handler == .load) {
+            // 解码和校验失败不能通过重新请求恢复。
+            if (!retryable or panicOnFailure) loadFailed(path, err);
+            std.log.err("assets load failed, path: {s}, error: {}", .{ path, err });
+            failed.append(gpa, request) catch oom();
+            return;
+        }
+        // tryLoad 可在回调中立即重新请求同一路径。
+        const fileId = id(path);
+        if (request.data) |data| {
+            records.getPtr(fileId).?.* = .{ .bytes = data };
+        } else _ = records.remove(fileId);
+        request.handler.tryLoad(request.index, path, err);
+    }
+    gpa.free(path);
+}
+
 fn popReadyRequest() ?Request {
     for (queue.items, 0..) |item, i| {
         if (item.packFile != null and packBytes == null) continue;
@@ -302,7 +365,9 @@ pub fn deinit() void {
     }
     for (queue.items) |request| gpa.free(request.path);
     queue.deinit(gpa);
-    for (&slots) |*slot| {
+    for (failed.items) |request| gpa.free(request.path);
+    failed.deinit(gpa);
+    for (slots) |*slot| {
         const state = slot.state.load(.acquire);
         if (state != .idle) {
             gpa.free(slot.request.path);
@@ -321,12 +386,12 @@ fn runBackground() void {
         Native.wake.waitUncancelable(io);
         Native.wake.reset();
         if (Native.stopping.load(.acquire)) return;
-        for (&slots) |*slot| {
+        for (slots) |*slot| {
             if (Native.stopping.load(.acquire)) return;
             if (slot.state.load(.acquire) != .load) continue;
             const data = readRequest(slot.request) catch |err| {
                 slot.result = err;
-                slot.state.store(.done, .release);
+                slot.state.store(.failed, .release);
                 continue;
             };
             slot.needsFree = slot.request.data == null;
@@ -453,11 +518,13 @@ fn webAlloc(lane: c_int, size: usize) callconv(.c) [*]u8 {
 // 浏览器下载完成后标记就绪，由 update 在交付前解码并立即释放。
 fn webDone(lane: c_int, status: c_int) callconv(.c) void {
     const slot = &slots[@intCast(lane)];
-    defer slot.state.store(.done, .release);
-    if (status == 0) return;
-
+    if (status == 0) {
+        slot.state.store(.done, .release);
+        return;
+    }
     slot.freeResult();
-    slot.result = error.HttpFailed; // 不区分错误类型
+    slot.result = error.HttpFailed;
+    slot.state.store(.failed, .release);
 }
 
 comptime {
