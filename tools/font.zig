@@ -92,10 +92,10 @@ pub fn main(init: std.process.Init) !void {
         std.log.err("{s}: invalid TrueType unitsPerEm (0)", .{config.font});
         return error.InvalidFont;
     }
-    const size: f32 = @floatFromInt(config.size);
-    const scale = size / @as(f32, @floatFromInt(units));
+    const size: f32 = config.size;
+    const scale = size / units;
     const metrics = face.verticalMetrics();
-    const ascent: f32 = @floatFromInt(metrics.ascent);
+    const ascent: f32 = metrics.ascent;
     const height = @as(i32, metrics.ascent) - metrics.descent + metrics.line_gap;
     const baseline = @ceil(ascent * scale);
     const lineHeight = @max(1, @round(@as(f32, @floatFromInt(height)) * scale));
@@ -123,7 +123,7 @@ pub fn main(init: std.process.Init) !void {
         try glyphs.append(gpa, .{
             .char = .{
                 .id = code,
-                .advance = @as(f32, @floatFromInt(advance)) * scale,
+                .advance = advance * scale,
                 .rect = .{ .min = .zero, .size = .xy(
                     @floatFromInt(width),
                     @floatFromInt(heightPx),
@@ -230,7 +230,7 @@ fn writeFont(
     var writer = file.file.writer(io, &buf);
     const font = text.Font{
         .name = std.fs.path.stem(config.font),
-        .size = @floatFromInt(config.size),
+        .size = config.size,
         .lineHeight = lineHeight,
         .imageSize = .xy(@floatFromInt(layout.width), @floatFromInt(layout.height)),
         .images = images,

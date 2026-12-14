@@ -223,5 +223,22 @@ python3 "$patch_dir/verify.py"
 - 迁移前，在未安装这两个命令的宿主环境验证 MP3 和 WAV 转 Ogg Vorbis、
   符合条件的 OGG 直接复制，以及 OGG 的重采样和声道转换。
 
+## 14. 结构体指定字段置零工具 `zeroFields`
+
+- 状态：暂缓，仅记录方案，暂不实现。
+- 场景：拷贝结构体并将其中若干字段清零（如 `assets.zig` 中构造
+  `sourceAtlas` 时清空 `names`、`frameNames`），避免重复写
+  `blk: { var x = ...; break :blk x; }`。
+- 接口方向：`zeroFields(value: anytype, comptime fields: []const std.meta.FieldEnum(@TypeOf(value))) @TypeOf(value)`，
+  调用形式为 `core.zeroFields(config, &.{ .names, .frameNames })`。
+- 设计要点：
+  - 使用 `FieldEnum` 代替字符串，保留字段名补全与调用点编译期校验；
+    只传字段名不传字段值，不会触发匿名结构体丢失目标类型推导（RLS）的问题。
+  - 字段清零时，结构体类型走 `std.mem.zeroInit(Field, .{})`，其余类型
+    （切片、可选、数值等）走 `std.mem.zeroes(Field)`。
+  - 实现前需明确语义边界：是“置零”还是“恢复外层结构体字段声明的默认值”。
+- 放置位置：作为语言层通用小工具放在 `src/internal/core.zig`（与 `enums` 同级），
+  是否导出到 `src/zhu.zig` 视后续需要决定。
+
 [ffmpeg-zig-version]: https://github.com/allyourcodebase/ffmpeg/blob/main/build.zig.zon
 [zig-cache-clean-report]: https://codeberg.org/ziglang/zig/issues/30193#issuecomment-10077444

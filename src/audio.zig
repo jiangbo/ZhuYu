@@ -348,7 +348,7 @@ fn finishMusic() void {
 
 fn fadeFrames(seconds: f32) u64 {
     std.debug.assert(seconds >= 0 and std.math.isFinite(seconds));
-    const rate: f64 = @floatFromInt(sk.audio.sampleRate());
+    const rate: f64 = sk.audio.sampleRate();
     return @intFromFloat(@round(rate * seconds));
 }
 

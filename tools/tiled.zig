@@ -10,7 +10,7 @@ const tiled = zhu.extend.tiled;
 
 pub const Options = struct {
     input: []const u8, // 资源根目录，与 atlas 的 input 相同，递归读取 TSJ/TMJ。
-    manifest: ?[]const u8 = null, // 用 Atlas 清单检查地图引用的同名裁剪区域。
+    manifest: ?[]const u8 = null, // 按原图路径检查连续图片和裁剪范围。
     output: ?[]const u8 = null, // ZON 默认 src/zon，其余格式默认 assets。
     name: []const u8 = "tiled",
     format: enum { zon, bin, zlib } = .zon,
@@ -63,21 +63,7 @@ pub fn main(init: std.process.Init) !void {
     if (options.manifest) |file| {
         const manifest = try core.readManifest(io, gpa, file);
         var it = manifest.valueIterator();
-        while (it.next()) |entry| {
-            // Tiled 通过原图路径取图，其他名称的独立图片不参与坐标校验。
-            for (entry.regions orelse continue) |region| {
-                if (!std.mem.eql(u8, entry.path, region.name)) continue;
-                const id = std.hash.Fnv1a_32.hash(entry.path);
-                const slot = try regions.getOrPut(gpa, id);
-                if (slot.found_existing) {
-                    std.log.err("conflicting image IDs: {s}, {s}", .{
-                        slot.value_ptr.name, entry.path,
-                    });
-                    return error.AssetHashConflict;
-                }
-                slot.value_ptr.* = region;
-            }
-        }
+        while (it.next()) |entry| try addRegion(gpa, &regions, entry.*);
     }
     const root = try std.fs.path.resolveAlloc(gpa, &.{options.input});
     const cwd = std.Io.Dir.cwd();
@@ -158,7 +144,32 @@ pub fn main(init: std.process.Init) !void {
     });
 }
 
-const Regions = std.AutoHashMapUnmanaged(u32, core.ImageRegion);
+const Regions = std.AutoHashMapUnmanaged(u32, struct {
+    name: []const u8,
+    rect: ?core.ImageRect,
+});
+
+// Tiled 按源路径取图。原名整图无需检查，null 表示该路径没有连续图片。
+fn addRegion(gpa: std.mem.Allocator, regions: *Regions, entry: core.ImageEntry) !void {
+    const path = entry.path;
+    var rect: ?core.ImageRect = null;
+    if (entry.regions) |list| {
+        for (list) |region| {
+            if (!std.mem.eql(u8, region.name, path)) continue;
+            if (region.grid == null) rect = region.rect;
+            break;
+        }
+    } else if (entry.grid == null and std.mem.eql(u8, entry.name orelse path, path)) {
+        return;
+    }
+
+    const slot = try regions.getOrPut(gpa, std.hash.Fnv1a_32.hash(path));
+    if (slot.found_existing) {
+        std.log.err("conflicting image IDs: {s}, {s}", .{ slot.value_ptr.name, path });
+        return error.AssetHashConflict;
+    }
+    slot.value_ptr.* = .{ .name = path, .rect = rect };
+}
 
 fn checkWangSets(
     path: []const u8,
@@ -232,7 +243,10 @@ fn checkTile(regions: *const Regions, set: *const tiled.TileSet, id: u32) !void 
 
 fn checkRect(regions: *const Regions, image: u32, rect: zhu.Rect) !void {
     const region = regions.get(image) orelse return;
-    const r = region.rect;
+    const r = region.rect orelse {
+        std.log.err("Tiled requires a continuous image: {s}", .{region.name});
+        return error.InvalidTileImage;
+    };
     // 地图仍按原图左上角计算坐标，裁掉左边或上边会使所有瓦片错位。
     if (r.x != 0 or r.y != 0) {
         std.log.err("{s}: expected crop origin (0, 0), got ({}, {})", .{

@@ -548,17 +548,16 @@ const Voice = struct {
     /// 按 Win9x SB16 模型更新音高、载波音量和连续声像。
     fn update(self: *Voice, channel: Channel, master: u32) void {
         const bytes = self.instrument.bytes;
-        var note: f64 = @floatFromInt(self.note);
+        var note: f64 = self.note;
         if (self.channel == 9) {
-            note = @floatFromInt(bytes[38]);
+            note = bytes[38];
         }
-        const range = @as(f64, @floatFromInt(channel.bendRange)) +
-            @as(f64, @floatFromInt(channel.bendCents)) / 100;
-        note += @as(f64, @floatFromInt(channel.bend)) * range / 8192;
+        const range = @as(f64, channel.bendRange) + @as(f64, channel.bendCents) / 100;
+        note += channel.bend * range / 8192;
         self.pitch(@max(note, 0));
         self.modulation = channel.modulation;
         // 等功率声像使居中时两侧各约 0.707，与网页的软声像保持一致。
-        const angle = @as(f64, @floatFromInt(channel.pan)) * std.math.pi / 254;
+        const angle = @as(f64, channel.pan) * std.math.pi / 254;
         self.left = @intFromFloat(@cos(angle) * 256);
         self.right = @intFromFloat(@sin(angle) * 256);
         const table = [_]u32{
@@ -618,8 +617,7 @@ const Voice = struct {
             // 调制轮控制额外颤音，周期约 6 Hz；音色自身的颤音另行处理。
             const phase = @as(f64, @floatFromInt(clock.tick % 8286)) /
                 8286 * 2 * std.math.pi;
-            const offset = @sin(phase) * @as(f64, @floatFromInt(freq)) *
-                @as(f64, @floatFromInt(self.modulation)) / 127 * 0.0145;
+            const offset = @sin(phase) * freq * self.modulation / 127 * 0.0145;
             freq = @intCast(@as(i64, freq) + @as(i64, @intFromFloat(offset)));
         }
         const tone: Tone = .{ .freq = freq, .block = self.block, .key = self.key };

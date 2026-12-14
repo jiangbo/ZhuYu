@@ -359,21 +359,25 @@ pub const atlas = struct {
     const config: graphics.Atlas = @import("atlas");
     const sourceAtlas = blk: {
         var source = config;
-        source.names = &.{};
+        source.imageNames = &.{};
+        source.frameNames = &.{};
         break :blk source;
     };
 
-    pub const StaticImage = if (options.hasAtlas) blk: {
-        const names = config.names;
-        if (names.len != config.images.len) {
-            @compileError("Missing atlas image names. Run zig build atlas");
+    pub const StaticImage = atlasEnum(.image);
+    pub const StaticFrames = atlasEnum(.frames);
+
+    fn atlasEnum(comptime kind: enum { image, frames }) type {
+        if (!options.hasAtlas) return enum {};
+        const names, const count = switch (kind) {
+            .image => .{ config.imageNames, config.images.len },
+            .frames => .{ config.frameNames, config.frames.len },
+        };
+        if (names.len != count) {
+            @compileError("Missing atlas names. Run zig build atlas");
         }
-        if (names.len == 0) break :blk enum {};
-        const Tag = std.math.IntFittingRange(0, names.len - 1);
-        @setEvalBranchQuota(names.len + 1000);
-        const values: [names.len]Tag = std.simd.iota(Tag, names.len);
-        break :blk @Enum(Tag, .exhaustive, names, &values);
-    } else enum {};
+        return core.enums.fromNames(names);
+    }
 
     // Sokol 首个 View 的代数和槽位均为 1，静态图集必须最先创建。
     const staticView: graphics.View = .{ .id = 0x00010001 };
@@ -404,6 +408,10 @@ pub const atlas = struct {
         image.view = staticView;
         image.filter = sourceAtlas.filter;
         return image;
+    }
+
+    pub fn getFrames(name: StaticFrames) graphics.Frames {
+        return sourceAtlas.frames[@backingInt(name)].withAtlas(getStatic());
     }
 
     // 记录每个图集剩余待加载的图片页数。

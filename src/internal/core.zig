@@ -411,20 +411,25 @@ pub const enums = struct {
         return std.enums.EnumFieldStruct(E, V, null);
     }
 
+    /// 按名称顺序生成从零开始的连续枚举，空列表生成空枚举。
+    pub fn fromNames(comptime names: []const []const u8) type {
+        if (names.len == 0) return enum {};
+        const Tag = std.math.IntFittingRange(0, names.len - 1);
+        @setEvalBranchQuota(names.len + 1000);
+        const values: [names.len]Tag = std.simd.iota(Tag, names.len);
+        return @Enum(Tag, .exhaustive, names, &values);
+    }
+
     // 根据配置字段生成连续枚举。
     pub fn fromField(items: anytype, comptime field: []const u8) type {
-        const Tag = std.math.IntFittingRange(0, items.len - 1);
+        @setEvalBranchQuota(items.len + 1000);
         var names: [items.len][]const u8 = undefined;
-        var values: [items.len]Tag = undefined;
-
         for (items, 0..) |item, index| {
             const value = @field(item, field);
             const isLiteral = @typeInfo(@TypeOf(value)) == .enum_literal;
             names[index] = if (isLiteral) @tagName(value) else value;
-            values[index] = index;
         }
-
-        return @Enum(Tag, .exhaustive, &names, &values);
+        return fromNames(&names);
     }
 
     pub fn len(comptime E: type) usize {

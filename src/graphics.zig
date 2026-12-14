@@ -367,9 +367,61 @@ pub const Atlas = struct {
     imagePaths: []const [:0]const u8,
     size: Vector2,
     images: []const Image,
-    names: []const []const u8 = &.{}, // 与 images 一一对应，编译期生成路径枚举。
+    imageNames: []const []const u8 = &.{},
+    frames: []const Frames = &.{},
+    frameNames: []const []const u8 = &.{},
     filter: Filter = .nearest,
     pages: u8 = 0, // 在图片页之后预留的可写层数。
+};
+
+/// 独立装箱的网格帧，按原图行优先排列。借用 items，空帧也保留编号。
+pub const Frames = struct {
+    view: View = .{},
+    filter: Filter = .nearest,
+    size: Vector2,
+    columns: u32,
+    items: []const Item,
+
+    /// 每帧不裁边时 4 字节，裁边时 8 字节。坐标上限 4095，单边裁边上限 255。
+    /// 工具在导出时校验，实际素材超出范围时再考虑扩展。
+    pub const Item = if (options.trim) packed struct(u64) {
+        x: u12,
+        y: u12,
+        layer: u8 = 0,
+        left: u8 = 0,
+        top: u8 = 0,
+        right: u8 = 0,
+        bottom: u8 = 0,
+    } else packed struct(u32) { x: u12, y: u12, layer: u8 = 0 };
+
+    /// 帧记录使用图集绝对坐标和层号，只绑定纹理视图和采样方式。
+    pub fn withAtlas(self: Frames, atlas: Image) Frames {
+        var result = self;
+        result.view = atlas.view;
+        result.filter = atlas.filter;
+        return result;
+    }
+
+    pub fn get(self: Frames, index: u32) Image {
+        const f = self.items[index];
+        var image = Image{
+            .view = self.view,
+            .layer = f.layer,
+            .filter = self.filter,
+            .offset = .xy(f.x, f.y),
+            .size = self.size,
+        };
+        if (options.trim) {
+            image.trim.min = .xy(f.left, f.top);
+            image.trim.max = .xy(f.right, f.bottom);
+        }
+        return image;
+    }
+
+    pub fn at(self: Frames, x: u32, y: u32) Image {
+        std.debug.assert(x < self.columns);
+        return self.get(y * self.columns + x);
+    }
 };
 
 pub const RenderTarget = struct {
@@ -473,18 +525,18 @@ pub const Color = extern struct {
     // 按比例调整现有透明度，RGB 保持不变。
     pub fn scaleAlpha(self: Color, scale: f32) Color {
         var color = self;
-        const alpha: f32 = @floatFromInt(self.a);
-        color.a = @intFromFloat(@round(alpha * std.math.clamp(scale, 0, 1)));
+        const factor = std.math.clamp(scale, 0, 1);
+        color.a = @intFromFloat(@round(self.a * factor));
         return color;
     }
 
     // 将 RGBA 通道归一化为 0～1，复用 Sokol 的浮点颜色类型。
     pub fn toFloat(self: Color) sk.gfx.Color {
         return .{
-            .r = @as(f32, @floatFromInt(self.r)) / 255,
-            .g = @as(f32, @floatFromInt(self.g)) / 255,
-            .b = @as(f32, @floatFromInt(self.b)) / 255,
-            .a = @as(f32, @floatFromInt(self.a)) / 255,
+            .r = @as(f32, self.r) / 255,
+            .g = @as(f32, self.g) / 255,
+            .b = @as(f32, self.b) / 255,
+            .a = @as(f32, self.a) / 255,
         };
     }
 
@@ -512,8 +564,8 @@ pub const Color = extern struct {
     pub fn mix(self: Color, other: Color, t: f32) Color {
         var result: Color = undefined;
         inline for (.{ "r", "g", "b", "a" }) |field| {
-            const start: f32 = @floatFromInt(@field(self, field));
-            const end: f32 = @floatFromInt(@field(other, field));
+            const start: f32 = @field(self, field);
+            const end: f32 = @field(other, field);
             @field(result, field) = @intFromFloat(
                 @round(std.math.clamp(std.math.lerp(start, end, t), 0, 255)),
             );
@@ -523,7 +575,7 @@ pub const Color = extern struct {
 
     // 归一化后转换，再舍入到最近的字节值。
     fn linearToSrgb(value: u8) u8 {
-        const v = @as(f32, @floatFromInt(value)) / 255;
+        const v = @as(f32, value) / 255;
         const result = if (v <= 0.0031308) v * 12.92 else //
             1.055 * std.math.pow(f32, v, 1.0 / 2.4) - 0.055;
         return @intFromFloat(@round(std.math.clamp(result * 255, 0, 255)));
@@ -532,12 +584,12 @@ pub const Color = extern struct {
 
 /// 精灵动画借用帧切片，帧编号由精灵表解析。
 pub const Animation = struct {
-    pub const Frames = []const Frame;
+    pub const Clip = []const Frame;
 
     pub const Frame = struct {
         index: u32, // 帧编号，允许在播放序列中重复出现。
         duration: f32 = 0.1, // 持续时间，单位秒。
-        extend: u32 = 0,
+        event: u32 = 0, // 进入该帧时携带的事件值。
     };
 
     image: Image.Ref,
@@ -545,13 +597,13 @@ pub const Animation = struct {
     columns: u32 = 0, // 0 表示按图片宽度推导。
     margin: u16 = 0,
     spacing: u16 = 0,
-    frames: Frames,
+    frames: Clip,
     loop: bool = true,
 
     // 仅在编译期生成不可变帧切片。有运行时修改帧的需求时再考虑可变接口。
 
     /// 从第 0 帧开始生成等时长的连续帧。
-    pub fn sequence(comptime count: u8, comptime duration: f32) Frames {
+    pub fn sequence(comptime count: u8, comptime duration: f32) Clip {
         return comptime blk: {
             std.debug.assert(count > 0 and duration > 0);
             var result: [count]Frame = undefined;
@@ -564,7 +616,7 @@ pub const Animation = struct {
     }
 
     /// 倒序排列完整帧，保留每帧的时长和事件数据。
-    pub fn reverse(comptime frames: Frames) Frames {
+    pub fn reverse(comptime frames: Clip) Clip {
         return comptime blk: {
             std.debug.assert(frames.len > 0);
             @setEvalBranchQuota(1000 + frames.len);
@@ -577,7 +629,7 @@ pub const Animation = struct {
     }
 
     /// 生成不重复首尾帧的往返序列。
-    pub fn pingPong(comptime frames: Frames) Frames {
+    pub fn pingPong(comptime frames: Clip) Clip {
         comptime std.debug.assert(frames.len > 0);
         if (frames.len <= 2) return frames;
         const middle = frames[1 .. frames.len - 1];
@@ -593,8 +645,8 @@ pub const Animator = struct {
         _: u6 = 0,
     };
 
-    /// 进入帧时携带该帧的 extend，播放结束时不再进入新帧。
-    pub const Step = union(enum) {
+    /// 进入帧时携带该帧的 event，播放结束时不再进入新帧。
+    pub const Event = union(enum) {
         start: u32,
         next: u32,
         loop: u32,
@@ -602,13 +654,13 @@ pub const Animator = struct {
     };
 
     sheet: Sheet,
-    frames: Animation.Frames,
+    frames: Animation.Clip,
     loop: bool = true,
     remaining: f32 = 0, // 当前帧剩余秒数，负值表示需要补进后续帧的时间。
     index: u16 = 0, // 播放序号，等于帧数时已结束。
     state: State = .{},
 
-    pub fn init(sheet: Sheet, frames: Animation.Frames) Animator {
+    pub fn init(sheet: Sheet, frames: Animation.Clip) Animator {
         std.debug.assert(frames.len > 0 and frames.len <= std.math.maxInt(u16));
         for (frames) |f| std.debug.assert(f.duration > 0);
         return .{ .sheet = sheet, .frames = frames };
@@ -617,8 +669,8 @@ pub const Animator = struct {
     /// 图片引用必须有效，按路径或 ID 引用的图片须已注册。
     pub fn from(animation: Animation) Animator {
         const img = Image.fromRef(animation.image).?;
-        const margin: f32 = @floatFromInt(animation.margin);
-        const spacing: f32 = @floatFromInt(animation.spacing);
+        const margin: f32 = animation.margin;
+        const spacing: f32 = animation.spacing;
         const limit = countColumns(img.size, animation.size, margin, spacing);
         const columns = if (animation.columns == 0) limit else animation.columns;
         std.debug.assert(columns <= limit);
@@ -696,11 +748,11 @@ pub const Animator = struct {
     /// 推进到当前时间对应的帧，丢弃途中事件；有事件推进时返回 true。
     pub fn update(self: *Animator, delta: f32) bool {
         if (!self.advance(delta)) return false;
-        while (self.nextStep() != null) {}
+        while (self.nextEvent() != null) {}
         return true;
     }
 
-    /// 扣除经过的时间，返回是否有事件待 nextStep 取出。
+    /// 扣除经过的时间，返回是否有事件待 nextEvent 取出。
     pub fn advance(self: *Animator, delta: f32) bool {
         std.debug.assert(delta >= 0);
         if (!self.isRunning()) return false;
@@ -708,27 +760,27 @@ pub const Animator = struct {
         return self.remaining <= 0;
     }
 
-    /// 每次进入一帧都累加该帧时长，保留跨帧的时间差。
-    pub fn nextStep(self: *Animator) ?Step {
+    /// 推进播放状态并返回下一事件，进入帧时累加时长，保留跨帧的时间差。
+    pub fn nextEvent(self: *Animator) ?Event {
         if (self.remaining > 0 or !self.isRunning()) return null;
         const frames = self.frames;
         if (!self.state.started) {
             self.state.started = true;
             self.remaining += frames[0].duration;
-            return .{ .start = frames[0].extend };
+            return .{ .start = frames[0].event };
         }
 
         self.index += 1;
         if (self.index < frames.len) {
             const current = frames[self.index];
             self.remaining += current.duration;
-            return .{ .next = current.extend };
+            return .{ .next = current.event };
         }
 
         if (!self.loop) return .end;
         self.index = 0;
         self.remaining += frames[0].duration;
-        return .{ .loop = frames[0].extend };
+        return .{ .loop = frames[0].event };
     }
 
     pub fn stop(self: *Animator) void {

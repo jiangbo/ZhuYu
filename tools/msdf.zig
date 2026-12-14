@@ -264,7 +264,7 @@ fn generate(
     var args: std.ArrayList([]const u8) = .empty;
     const glyphSize = try std.fmt.allocPrint(ctx.gpa, "{d}", .{ctx.options.size});
     const padding = try std.fmt.allocPrint(ctx.gpa, "{d}", .{
-        @as(f32, @floatFromInt(ctx.options.spacing)) / 2,
+        @as(f32, ctx.options.spacing) / 2,
     });
     // 距离范围、原点和中值编码与引擎着色器一致。
     // zig fmt: off

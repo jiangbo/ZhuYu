@@ -733,7 +733,7 @@ const Book = struct {
 
 /// Vorbis 使用带独立指数的打包浮点数，并非 IEEE f32 位模式。
 fn unpackFloat(value: u32) f32 {
-    var number: f64 = @floatFromInt(value & 0x1fffff);
+    var number: f64 = value & 0x1fffff;
     if (value & 0x80000000 != 0) number = -number;
     const exponent = @as(i32, @intCast((value >> 21) & 1023)) - 788;
     return @floatCast(std.math.ldexp(number, exponent));

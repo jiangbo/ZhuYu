@@ -12,6 +12,7 @@ pub const Options = struct {
     input: []const u8 = "raw-assets",
     /// 相对于项目的 ZON 清单。每项以 path 指定 input 下的文件，用 / 分隔。
     /// 整图名称默认为 path，可用 name 重命名。regions 按名称和像素矩形打包子图。
+    /// 整图或单个区域可指定 grid，以 w、h 为帧尺寸逐行切分。
     manifest: ?[]const u8 = null,
     /// 额外扫描的路径，格式同 exclude。为空时，有清单只打包清单，无清单扫描整个 input。
     include: []const []const u8 = &.{},
@@ -91,14 +92,20 @@ const Image = struct {
     size: Vec2,
     trim: Trim = .{},
 };
-const Atlas = struct {
-    imagePaths: []const []const u8,
-    size: Vec2,
-    images: []const Image,
-    names: []const []const u8,
-    filter: Filter,
-    pages: u8,
+const FrameItem = if (zhuOptions.trim) struct {
+    x: u32,
+    y: u32,
+    layer: u32 = 0,
+    left: u32 = 0,
+    top: u32 = 0,
+    right: u32 = 0,
+    bottom: u32 = 0,
+} else struct {
+    x: u32,
+    y: u32,
+    layer: u32 = 0,
 };
+const Frames = struct { size: Vec2, columns: u32, items: []const FrameItem };
 
 // 只读取字体图片及尺寸，字形数据仍由字体描述管理。
 const Font = struct {
@@ -108,9 +115,16 @@ const Font = struct {
 
 const Rect = core.ImageRect;
 
-const Source = struct {
+const Entry = struct {
     name: []const u8,
     id: u32,
+    columns: ?u32,
+    cells: []Source,
+};
+
+const Source = struct {
+    name: []const u8,
+    block: ?usize = null,
     image: core.PngImage,
     rect: Rect,
     trim: Trim = .{},
@@ -121,11 +135,37 @@ const Source = struct {
         return self.image.pixels[start..][0 .. @as(usize, self.rect.w) * 4];
     }
 
+    fn pixelRow(self: Source, y: usize) []const u8 {
+        const start = @as(usize, self.trim.min.x) * 4;
+        const width = @as(usize, self.pixelSize().x) * 4;
+        return self.row(self.trim.min.y + y)[start..][0..width];
+    }
+
     fn pixelSize(self: Source) Vec2 {
         return .{
             .x = self.rect.w - self.trim.min.x - self.trim.max.x,
             .y = self.rect.h - self.trim.min.y - self.trim.max.y,
         };
+    }
+};
+
+// 只比较实际装箱的像素，各帧的逻辑尺寸和裁边量独立保留。
+const Pixels = struct {
+    pub fn hash(_: Pixels, source: Source) u32 {
+        const size = source.pixelSize();
+        var h = std.hash.Wyhash.init(0);
+        std.hash.autoHash(&h, size);
+        for (0..size.y) |y| h.update(source.pixelRow(y));
+        return @truncate(h.final());
+    }
+
+    pub fn eql(_: Pixels, a: Source, b: Source, _: usize) bool {
+        const size = a.pixelSize();
+        if (!std.meta.eql(size, b.pixelSize())) return false;
+        for (0..size.y) |y| {
+            if (!std.mem.eql(u8, a.pixelRow(y), b.pixelRow(y))) return false;
+        }
+        return true;
     }
 };
 
@@ -167,17 +207,28 @@ const Scan = struct {
     io: std.Io,
     gpa: std.mem.Allocator,
     maxSize: u32,
-    sources: std.ArrayListUnmanaged(Source) = .empty,
+    entries: std.ArrayListUnmanaged(Entry) = .empty,
     ids: std.AutoHashMapUnmanaged(u32, []const u8) = .empty,
 
-    fn decode(self: *Scan, dir: std.Io.Dir, path: []const u8) !core.PngImage {
-        return core.decodePng(self.io, self.gpa, dir, path) catch |err| {
+    fn file(self: *Scan, dir: std.Io.Dir, entry: core.ImageEntry) !void {
+        const path = entry.path;
+        const image = core.decodePng(self.io, self.gpa, dir, path) catch |err| {
             std.log.err("decode PNG {s}: {s}", .{ path, @errorName(err) });
             return err;
         };
+        if (entry.regions) |regions| {
+            for (regions) |region| try self.add(image, region);
+        } else {
+            try self.add(image, .{
+                .name = entry.name orelse path,
+                .rect = .{ .x = 0, .y = 0, .w = image.width, .h = image.height },
+                .grid = entry.grid,
+            });
+        }
     }
 
-    fn add(self: *Scan, name: []const u8, image: core.PngImage, area: ?Rect) !void {
+    fn add(self: *Scan, image: core.PngImage, region: core.ImageRegion) !void {
+        const name = region.name;
         if (name.len == 0 or std.mem.findScalar(u8, name, 0) != null) {
             std.log.err("invalid atlas name: {s}", .{name});
             return error.InvalidImageName;
@@ -190,12 +241,7 @@ const Scan = struct {
             return error.AssetHashConflict;
         }
         result.value_ptr.* = name;
-        const rect = area orelse Rect{
-            .x = 0,
-            .y = 0,
-            .w = image.width,
-            .h = image.height,
-        };
+        const rect = region.rect;
         if (rect.w == 0 or rect.h == 0 or rect.w > image.width -| rect.x or
             rect.h > image.height -| rect.y)
         {
@@ -204,9 +250,35 @@ const Scan = struct {
             });
             return error.InvalidRegion;
         }
-        var source = Source{ .name = name, .id = id, .image = image, .rect = rect };
-        if (zhuOptions.trim) source.trim = findTrim(source, self.maxSize);
-        try self.sources.append(self.gpa, source);
+        const cell = region.grid orelse core.ImageGrid{ .w = rect.w, .h = rect.h };
+        if (cell.w == 0 or cell.h == 0 or rect.w % cell.w != 0 or
+            rect.h % cell.h != 0)
+        {
+            std.log.err("invalid grid {}x{} for {s} ({}x{})", .{
+                cell.w, cell.h, name, rect.w, rect.h,
+            });
+            return error.InvalidGrid;
+        }
+        const columns = rect.w / cell.w;
+        const rows = rect.h / cell.h;
+        const cells = try self.gpa.alloc(Source, @as(usize, columns) * rows);
+        for (cells, 0..) |*source, i| {
+            const x: u32 = @intCast(i % columns);
+            const y: u32 = @intCast(i / columns);
+            source.* = .{ .name = name, .image = image, .rect = .{
+                .x = rect.x + x * cell.w,
+                .y = rect.y + y * cell.h,
+                .w = cell.w,
+                .h = cell.h,
+            } };
+            if (zhuOptions.trim) source.trim = findTrim(source.*, self.maxSize);
+        }
+        try self.entries.append(self.gpa, .{
+            .name = name,
+            .id = id,
+            .columns = if (region.grid != null) columns else null,
+            .cells = cells,
+        });
     }
 };
 
@@ -252,19 +324,29 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
         .maxSize = options.maxSize,
     };
     try scanFiles(&scan, input, options);
-    if (scan.sources.items.len == 0) {
+    if (scan.entries.items.len == 0) {
         std.log.err("no PNG files found in {s}", .{options.input});
         return error.NoPngFiles;
     }
 
-    std.mem.sortUnstable(Source, scan.sources.items, {}, struct {
-        fn lessThan(_: void, a: Source, b: Source) bool {
+    std.mem.sortUnstable(Entry, scan.entries.items, {}, struct {
+        fn lessThan(_: void, a: Entry, b: Entry) bool {
             return a.id < b.id;
         }
     }.lessThan);
 
-    const items = try gpa.alloc(packing.PackItem, scan.sources.items.len);
-    for (items, scan.sources.items) |*item, source| {
+    var unique: std.array_hash_map.Custom(Source, void, Pixels, true) = .empty;
+    for (scan.entries.items) |entry| {
+        for (entry.cells) |*cell| {
+            if (cell.pixelSize().x == 0) continue;
+            cell.block = (try unique.getOrPut(gpa, cell.*)).index;
+        }
+    }
+    // 全透明图集也需要一页，以提供有效的纹理视图。
+    const blocks = unique.keys();
+    const items = try gpa.alloc(packing.PackItem, @max(1, blocks.len));
+    if (blocks.len == 0) items[0] = .{ .path = "", .width = 0, .height = 0 };
+    for (items[0..blocks.len], blocks) |*item, source| {
         const size = source.pixelSize();
         item.* = .{ .path = source.name, .width = size.x, .height = size.y };
     }
@@ -293,7 +375,8 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
     try writeAtlas(io, gpa, .{
         .directory = outputPath,
         .options = options,
-        .sources = scan.sources.items,
+        .entries = scan.entries.items,
+        .blocks = blocks,
         .layout = layout,
     });
 }
@@ -305,17 +388,7 @@ fn scanFiles(scan: *Scan, dir: std.Io.Dir, options: Options) !void {
     if (options.manifest) |file| {
         listed = try core.readManifest(io, gpa, file);
         var it = listed.valueIterator();
-        while (it.next()) |entry| {
-            const path = entry.path;
-            const image = try scan.decode(dir, path);
-            if (entry.regions) |regions| {
-                for (regions) |region| {
-                    try scan.add(region.name, image, region.rect);
-                }
-            } else {
-                try scan.add(entry.name orelse path, image, null);
-            }
-        }
+        while (it.next()) |entry| try scan.file(dir, entry.*);
         if (options.include.len == 0) return;
     }
     const rules = core.PathRules.init(options.include, options.exclude);
@@ -325,7 +398,7 @@ fn scanFiles(scan: *Scan, dir: std.Io.Dir, options: Options) !void {
         if (!std.ascii.endsWithIgnoreCase(entry.basename, ".png")) continue;
         const path = try core.resourcePath(gpa, entry.path);
         if (listed.contains(path)) continue;
-        try scan.add(path, try scan.decode(dir, path), null);
+        try scan.file(dir, .{ .path = path });
     }
 }
 
@@ -333,13 +406,14 @@ fn scanFiles(scan: *Scan, dir: std.Io.Dir, options: Options) !void {
 const AtlasOutput = struct {
     directory: []const u8,
     options: Options,
-    sources: []const Source,
+    entries: []const Entry,
+    blocks: []const Source,
     layout: packing.Layout,
 };
 
 // 图集图片使用内容哈希命名，全部写入后再写 ZON 描述。
 fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
-    const sources = output.sources;
+    const blocks = output.blocks;
     const layout = output.layout;
     const cwd = std.Io.Dir.cwd();
     var fontImages: []const []const u8 = &.{};
@@ -375,22 +449,14 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         @memset(page.*, 0);
     }
 
-    const images = try gpa.alloc(Image, sources.len);
-    const names = try gpa.alloc([]const u8, sources.len);
-    for (sources, layout.placements, 0..) |source, placement, i| {
-        const page = Page{
+    const offsets = try gpa.alloc(Vec2, blocks.len);
+    for (blocks, offsets, 0..) |block, *offset, i| {
+        const placement = layout.placements[i];
+        offset.* = copyExtruded(.{
             .pixels = pages[placement.page],
             .width = layout.width,
             .height = layout.height,
-        };
-        names[i] = source.name;
-        images[i] = .{
-            .view = .{ .id = source.id },
-            .layer = placement.page,
-            .offset = copyExtruded(page, source, placement),
-            .size = .{ .x = source.rect.w, .y = source.rect.h },
-            .trim = source.trim,
-        };
+        }, block, placement);
     }
 
     const paths = try gpa.alloc([]const u8, pages.len + fontImages.len);
@@ -465,7 +531,41 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         paths[layer] = path;
     }
 
-    // 页路径校验通过后再重建独占目录，移除旧页面。
+    var images: std.ArrayList(Image) = .empty;
+    var imageNames: std.ArrayList([]const u8) = .empty;
+    var frames: std.ArrayList(Frames) = .empty;
+    var frameNames: std.ArrayList([]const u8) = .empty;
+    for (output.entries) |entry| {
+        const rect = entry.cells[0].rect;
+        const size = Vec2{ .x = rect.w, .y = rect.h };
+        const items = if (entry.columns) |columns| blk: {
+            const list = try gpa.alloc(FrameItem, entry.cells.len);
+            const group = Frames{ .size = size, .columns = columns, .items = list };
+            try frames.append(gpa, group);
+            try frameNames.append(gpa, entry.name);
+            break :blk list;
+        } else null;
+
+        for (entry.cells, 0..) |cell, index| {
+            const block = cell.block;
+            const layer = if (block) |i| layerByPage[layout.placements[i].page] else 0;
+            const pos = if (block) |i| offsets[i] else Vec2{ .x = 0, .y = 0 };
+            if (items) |list| {
+                list[index] = try makeFrame(cell, index, pos, layer);
+            } else {
+                try imageNames.append(gpa, entry.name);
+                try images.append(gpa, .{
+                    .view = .{ .id = entry.id },
+                    .layer = layer,
+                    .offset = pos,
+                    .size = size,
+                    .trim = cell.trim,
+                });
+            }
+        }
+    }
+
+    // 页路径和帧范围校验通过后再重建独占目录，移除旧页面。
     try cwd.deleteTree(io, directory);
     try cwd.createDirPath(io, directory);
     for (pages[0..pageCount], paths[0..pageCount]) |bytes, resource| {
@@ -474,29 +574,78 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
         std.log.info("atlas image {s}: {} bytes", .{ resource, bytes.len });
     }
-    for (images) |*image| image.layer = layerByPage[image.layer];
-    const atlas = Atlas{
-        .imagePaths = paths[0..layerCount],
-        .size = .{ .x = layout.width, .y = layout.height },
-        .images = images,
-        .names = names,
-        .filter = output.options.filter,
-        .pages = output.options.pages,
-    };
-    const file = try std.Io.Dir.cwd().createFile(io, output.options.output, .{});
+    const file = try cwd.createFile(io, output.options.output, .{});
     defer file.close(io);
     var buffer: [4096]u8 = undefined;
     var writer = file.writer(io, &buffer);
-    const format: std.zon.stringify.SerializeOptions = .{
+    const format: std.zon.Serializer.ValueOptions = .{
         .emit_default_optional_fields = false,
     };
-    try std.zon.stringify.serialize(atlas, format, &writer.interface);
+    var zon = std.zon.Serializer{ .writer = &writer.interface };
+    var atlas = try zon.beginStruct(.{});
+    const size = Vec2{ .x = layout.width, .y = layout.height };
+    try atlas.field("imagePaths", paths[0..layerCount], format);
+    try atlas.field("size", size, format);
+    try atlas.field("images", images.items, format);
+    try atlas.field("imageNames", imageNames.items, format);
+    if (frames.items.len != 0) {
+        // 外层负责缩进和分隔符，单帧紧凑输出，每帧一行。
+        var compact = std.zon.Serializer{
+            .writer = &writer.interface,
+            .options = .{ .whitespace = false },
+        };
+        var groups = try atlas.beginTupleField("frames", .{});
+        for (frames.items) |frameset| {
+            var group = try groups.beginStructField(.{});
+            try group.field("size", frameset.size, format);
+            try group.field("columns", frameset.columns, format);
+            var items = try group.beginTupleField("items", .{});
+            for (frameset.items) |item| {
+                try items.fieldPrefix();
+                try compact.value(item, format);
+            }
+            try items.end();
+            try group.end();
+        }
+        try groups.end();
+        try atlas.field("frameNames", frameNames.items, format);
+    }
+    try atlas.field("filter", output.options.filter, format);
+    try atlas.field("pages", output.options.pages, format);
+    try atlas.end();
     try writer.interface.writeByte('\n');
     try writer.interface.flush();
     std.log.info("atlas description: {s}", .{output.options.output});
-    std.log.info("packed {} images into {} page(s), size={}x{}", .{
-        sources.len, pageCount, layout.width, layout.height,
+    std.log.info("{} images, {} grids, {} unique blocks", .{
+        images.items.len, frames.items.len, blocks.len,
     });
+    std.log.info("packed {} page(s), size={}x{}", .{
+        pageCount, layout.width, layout.height,
+    });
+}
+
+// 层数已在合并字体页时校验。仅帧记录受 graphics.Frames.Item 位宽限制。
+fn makeFrame(cell: Source, index: usize, pos: Vec2, layer: u32) !FrameItem {
+    if (@max(pos.x, pos.y) > std.math.maxInt(u12)) {
+        const msg = "{s} frame {}: offset ({}, {}) exceeds 12-bit range";
+        std.log.err(msg, .{ cell.name, index, pos.x, pos.y });
+        return error.FrameOutOfRange;
+    }
+    var frame = FrameItem{ .x = pos.x, .y = pos.y, .layer = layer };
+    if (zhuOptions.trim) {
+        const min = cell.trim.min;
+        const max = cell.trim.max;
+        if (@max(min.x, min.y, max.x, max.y) > std.math.maxInt(u8)) {
+            const msg = "{s} frame {}: trim ({}, {}, {}, {}) exceeds 8-bit range";
+            std.log.err(msg, .{ cell.name, index, min.x, min.y, max.x, max.y });
+            return error.FrameOutOfRange;
+        }
+        frame.left = min.x;
+        frame.top = min.y;
+        frame.right = max.x;
+        frame.bottom = max.y;
+    }
+    return frame;
 }
 
 // 将图片边缘复制到页内的一像素留白。
@@ -505,7 +654,6 @@ const Page = struct { pixels: []u8, width: u32, height: u32 };
 fn copyExtruded(page: Page, source: Source, placement: packing.Placement) Vec2 {
     // 把源图边缘向外复制一像素，避免线性采样混入透明颜色；贴满整页的轴免扩边。
     const size = source.pixelSize();
-    if (size.x == 0) return .{ .x = placement.x, .y = placement.y };
     const width: usize = size.x;
     const height: usize = size.y;
     const padX: u32 = @intFromBool(width != page.width);
@@ -514,9 +662,7 @@ fn copyExtruded(page: Page, source: Source, placement: packing.Placement) Vec2 {
     const dstHeight = height + padY * 2;
     for (0..dstHeight) |dy| {
         const sourceY = @min(dy -| padY, height - 1);
-        const y = source.trim.min.y + sourceY;
-        const start = @as(usize, source.trim.min.x) * 4;
-        const pixels = source.row(y)[start..][0 .. width * 4];
+        const pixels = source.pixelRow(sourceY);
         const destinationY = @as(usize, placement.y) + dy;
         const destinationX: usize = placement.x;
         const destinationStart = (destinationY * page.width + destinationX) * 4;

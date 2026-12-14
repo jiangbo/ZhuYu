@@ -49,13 +49,13 @@ pub const gamepad = struct {
     }
 
     fn stick(x: i16, y: i16) Vector2 {
-        const fx: f32 = @floatFromInt(x);
-        const fy: f32 = @floatFromInt(y);
+        const fx: f32 = x;
+        const fy: f32 = y;
         return .xy(fx / 32767, -fy / 32767);
     }
 
     fn trigger(value: u8) f32 {
-        return @as(f32, @floatFromInt(value)) / 255;
+        return @as(f32, value) / 255;
     }
 };
 
@@ -412,10 +412,10 @@ pub const font = struct {
     pub fn resize(size: f32) Metrics {
         fontSize = size;
         const fontMetrics = metrics;
-        const factor = size / @as(f32, @floatFromInt(fontMetrics.designUnitsPerEm));
-        const ascent = @as(f32, @floatFromInt(fontMetrics.ascent)) * factor;
-        const descent = @as(f32, @floatFromInt(fontMetrics.descent)) * factor;
-        const gap = @as(f32, @floatFromInt(fontMetrics.lineGap)) * factor;
+        const factor = size / fontMetrics.designUnitsPerEm;
+        const ascent = fontMetrics.ascent * factor;
+        const descent = fontMetrics.descent * factor;
+        const gap = fontMetrics.lineGap * factor;
         return .{
             .ascent = ascent,
             .descent = descent,
@@ -540,7 +540,7 @@ pub const font = struct {
             .size = size,
             .rect = undefined,
             .advance = @as(f32, @floatFromInt(glyphMetrics.advanceWidth)) * size /
-                @as(f32, @floatFromInt(metrics.designUnitsPerEm)),
+                metrics.designUnitsPerEm,
         };
         const run = glyphRun(&glyph);
         var analysis: *IDWriteGlyphRunAnalysis = undefined;

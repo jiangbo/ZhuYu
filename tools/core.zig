@@ -9,12 +9,18 @@ const Utf8View = std.unicode.Utf8View;
 const CharSet = std.AutoHashMapUnmanaged(u21, void);
 
 pub const ImageRect = struct { x: u32, y: u32, w: u32, h: u32 };
-pub const ImageRegion = struct { name: []const u8, rect: ImageRect };
+pub const ImageGrid = struct { w: u32, h: u32 };
+pub const ImageRegion = struct {
+    name: []const u8,
+    rect: ImageRect,
+    grid: ?ImageGrid = null,
+};
 
-// 指定 regions 时只打包列出的区域，不能同时为整图指定 name。
-const ImageEntry = struct {
+// 指定 regions 时只打包列出的区域，由各区域独立指定 name 和 grid。
+pub const ImageEntry = struct {
     path: []const u8,
     name: ?[]const u8 = null,
+    grid: ?ImageGrid = null,
     regions: ?[]const ImageRegion = null,
 };
 
@@ -30,10 +36,9 @@ pub fn readManifest(io: std.Io, gpa: Allocator, file: []const u8) !Manifest {
             return error.InvalidImagePath;
         }
         if (entry.regions) |regions| {
-            if (entry.name != null or regions.len == 0) {
-                std.log.err("{s}: {s} requires nonempty regions without name", .{
-                    file, path,
-                });
+            if (entry.name != null or entry.grid != null or regions.len == 0) {
+                const msg = "{s}: {s} requires nonempty regions without name or grid";
+                std.log.err(msg, .{ file, path });
                 return error.InvalidManifestEntry;
             }
         }
@@ -213,8 +218,8 @@ pub fn premultiply(pixels: []u8) void {
 
 // 写出 RGBA PNG；二值白色字体使用两色 1-bit 索引。
 pub fn encodePng(gpa: std.mem.Allocator, source: PngImage, bitmap: bool) ![]u8 {
-    const width: usize = @intCast(source.width);
-    const height: usize = @intCast(source.height);
+    const width: usize = source.width;
+    const height: usize = source.height;
     if (width == 0 or height == 0 or source.pixels.len != width * height * 4)
         return error.InvalidPixels;
     const rowSize = if (bitmap) (width + 7) / 8 else width * 4;
