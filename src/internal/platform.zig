@@ -46,10 +46,61 @@ pub const font = struct {
         allocator: Allocator,
         data: []u8 = &.{},
 
-        pub fn resize(self: *Buffer, len: usize) []u8 {
+        width: usize = 0,
+        height: usize = 0,
+
+        // 平台后端可直接申请包含额外暂存空间的字节区。
+        pub fn reserve(self: *Buffer, len: usize) []u8 {
             if (self.data.len >= len) return self.data[0..len];
             self.data = self.allocator.realloc(self.data, len) catch core.oom();
             return self.data;
+        }
+
+        /// 指定字形像素尺寸。data 包含四周一像素透明边框，行宽为 (width + 2) * 4。
+        pub fn resize(self: *Buffer, width: usize, height: usize) void {
+            self.width = width;
+            self.height = height;
+            const pixels = self.reserve((width + 2) * (height + 2) * 4);
+            @memset(pixels, 0);
+        }
+
+        fn row(self: *Buffer, y: usize) []u8 {
+            const start = ((y + 1) * (self.width + 2) + 1) * 4;
+            return self.data[start..][0 .. self.width * 4];
+        }
+
+        /// 写入紧密排列的单通道覆盖率，生成预乘白色。
+        pub fn alpha(self: *Buffer, pixels: []const u8) void {
+            assert(pixels.len == self.width * self.height);
+            for (0..self.height) |y| {
+                const dst = self.row(y);
+                const src = pixels[y * self.width ..][0..self.width];
+                for (src, 0..) |a, x| @memset(dst[x * 4 ..][0..4], a);
+            }
+        }
+
+        /// 写入紧密排列的 RGBA8，按 Alpha 预乘颜色。
+        pub fn rgba(self: *Buffer, pixels: []const u8) void {
+            assert(pixels.len == self.width * self.height * 4);
+            for (0..self.height) |y| {
+                const dst = self.row(y);
+                const src = pixels[y * dst.len ..][0..dst.len];
+                for (0..self.width) |x| {
+                    const i = x * 4;
+                    const a: u16 = src[i + 3];
+                    for (i..i + 3) |j| dst[j] = @intCast((src[j] * a + 127) / 255);
+                    dst[i + 3] = @intCast(a);
+                }
+            }
+        }
+
+        /// 写入紧密排列的预乘 RGBA8，保留原始颜色。
+        pub fn premultiplied(self: *Buffer, pixels: []const u8) void {
+            assert(pixels.len == self.width * self.height * 4);
+            for (0..self.height) |y| {
+                const dst = self.row(y);
+                @memcpy(dst, pixels[y * dst.len ..][0..dst.len]);
+            }
         }
     };
 };

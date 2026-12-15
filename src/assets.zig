@@ -1,4 +1,4 @@
-//! 管理图形和字体资源，提供文件加载接口和资产统计。
+//! 管理图形资源，提供文件加载接口和资产统计。
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("options");
@@ -11,7 +11,6 @@ const core = @import("internal/core.zig");
 
 const Allocator = std.mem.Allocator;
 const oom = core.oom;
-const panicFmt = std.debug.panic;
 const Image = graphics.Image;
 const Color = graphics.Color;
 const Vector2 = @import("internal/math.zig").Vector2;
@@ -22,7 +21,6 @@ pub const Pack = fetch.Pack;
 var gpa: Allocator = undefined;
 pub var io: std.Io = undefined;
 pub var frameTextCount: usize = 0;
-pub var fontStats: FontStats = .{}; // 当前字体和字库统计。
 var imageCache: HashMap(Id, graphics.Image) = .empty;
 
 // 配置 IO 和统计分配器，不创建图形资源。
@@ -31,7 +29,6 @@ pub fn setup(io_: std.Io, gpa_: Allocator, option: fetch.SetupOption) Allocator 
     io = io_;
     counter = core.Counter.init(gpa_);
     gpa = counter.?.allocator();
-    if (options.font != .static) font.buffer = .{ .allocator = gpa };
     fetch.setup(io, gpa, option);
     return gpa;
 }
@@ -75,8 +72,8 @@ pub fn deinit() void {
     imageCache.deinit(gpa);
     atlas.cache.deinit(gpa);
     fetch.deinit();
-    font.deinit();
     vertex.list.deinit(gpa);
+    upload.copies.deinit(gpa);
     gpu.deinit();
     sk.gfx.destroySampler(sampler.nearest);
     sk.gfx.destroySampler(sampler.linear);
@@ -232,6 +229,61 @@ pub const vertex = struct {
     }
 };
 
+pub const upload = struct {
+    var buffer: sk.gfx.Buffer = .{};
+    var offset: usize = 0;
+    // 待提交的图像复制记录，源缓冲和目标图像必须保持有效直到提交。
+    var copies: std.ArrayList(sk.gfx.CopyBufferToImageDesc) = .empty;
+
+    // 将紧密排列的 RGBA8 像素写入暂存区，渲染前统一复制到纹理。
+    pub fn image(
+        dst: sk.gfx.ImageLocation,
+        extent: sk.gfx.ImageExtent,
+        pixels: []const u8,
+    ) void {
+        std.debug.assert(extent.num_slices == 1);
+        const len: usize = @intCast(extent.width * extent.height * 4);
+        std.debug.assert(pixels.len == len);
+        const cap = sk.gfx.queryBufferSize(buffer);
+        if (offset + len > cap) {
+            // 先消费旧缓冲的复制记录，不搬迁已上传的像素。
+            flush();
+            gpu.destroyBuffer(buffer);
+            buffer = gpu.makeBuffer(.{
+                .size = @max(@max(cap * 2, len), 64 * 1024),
+                .usage = .{
+                    .staging_buffer = true,
+                    .write_transient = true,
+                    .copy_src = true,
+                },
+                .label = "image upload",
+            });
+        }
+        sk.gfx.writeBufferTransient(.{
+            .src = .{ .data = sk.gfx.asRange(pixels) },
+            .dst = .{ .buffer = buffer, .offset = offset },
+        });
+        copies.append(gpa, .{
+            .src = .{
+                .buffer = buffer,
+                .offset = offset,
+                .bytes_per_row = extent.width * 4,
+                .bytes_per_slice = @intCast(len),
+            },
+            .dst = dst,
+            .size = extent,
+        }) catch oom();
+        offset += len;
+    }
+
+    // 执行排队的纹理复制，完成后源缓冲可交给 Sokol 销毁。
+    pub fn flush() void {
+        for (copies.items) |value| sk.gfx.copyBufferToImage(value);
+        copies.clearRetainingCapacity();
+        offset = 0;
+    }
+};
+
 pub const gpu = struct {
     const ViewInfo = struct {
         pipeline: ?graphics.Pipeline = null,
@@ -244,8 +296,6 @@ pub const gpu = struct {
     var textureBytes: usize = 0; // 纹理存储估算。
     var pipelines: std.ArrayListUnmanaged(sk.gfx.Pipeline) = .empty;
     var shaders: std.ArrayListUnmanaged(sk.gfx.Shader) = .empty;
-    // 待提交的图像复制记录，源缓冲和目标图像必须保持有效直到提交。
-    var updates: std.ArrayList(sk.gfx.CopyBufferToImageDesc) = .empty;
 
     pub fn makeImage(desc: sk.gfx.ImageDesc) sk.gfx.Image {
         std.debug.assert(desc.num_mipmaps <= 1);
@@ -282,13 +332,6 @@ pub const gpu = struct {
         const removed = buffers.remove(buffer);
         std.debug.assert(removed);
         sk.gfx.destroyBuffer(buffer);
-    }
-
-    // 执行排队的纹理复制，完成后源缓冲可交给 Sokol 销毁。
-    pub fn uploadImageUpdates() void {
-        for (updates.items) |value| sk.gfx.copyBufferToImage(value);
-        updates.clearRetainingCapacity();
-        if (options.font != .static) font.offset = 0;
     }
 
     // 登记由引擎统一销毁的流水线。
@@ -331,13 +374,7 @@ pub const gpu = struct {
         sk.gfx.destroyView(source);
     }
 
-    // 登记图像复制操作，上传缓冲的写入策略由调用方决定。
-    pub fn addUpdate(value: sk.gfx.CopyBufferToImageDesc) void {
-        updates.append(gpa, value) catch oom();
-    }
-
     fn deinit() void {
-        updates.deinit(gpa);
         var bufferIt = buffers.keyIterator();
         while (bufferIt.next()) |buffer| sk.gfx.destroyBuffer(buffer.*);
         buffers.deinit(gpa);
@@ -606,14 +643,6 @@ pub fn frameStats() FrameStats {
     return .{ .text = frameTextCount, .vertex = vertex.count() };
 }
 
-// 字体初始化或缓存变化时更新，读取统计不触发字形查询。
-pub const FontStats = struct {
-    name: []const u8 = "",
-    size: f32 = 0,
-    count: usize = 0,
-    capacity: usize = 0,
-};
-
 // 当前资源总量与内存统计；内存峰值从初始化开始累计。
 pub const TotalStats = struct {
     image: usize,
@@ -637,198 +666,5 @@ pub fn queryTotalStats() TotalStats {
         .memoryPeak = memory.max.load(.monotonic),
     };
 }
-
-// 字体资源管理：静态模式持有解码描述，动态模式管理字形缓存与图集上传。
-pub const font = switch (options.font) {
-    .static => StaticFont,
-    .system, .custom => DynamicFont,
-};
-
-const StaticFont = struct {
-    const text = @import("text.zig").static;
-    const bin = @import("internal/bin.zig");
-    pub const BitmapOption = text.InitOption;
-    pub const MsdfOption = text.MsdfOption;
-
-    var arena: ?std.heap.ArenaAllocator = null;
-    var option: union(enum) { bitmap: BitmapOption, msdf: MsdfOption } = undefined;
-
-    pub fn loadBitmap(path: []const u8, opt: BitmapOption) void {
-        doLoad(path, .{ .bitmap = opt });
-    }
-
-    pub fn loadMsdf(path: []const u8, opt: MsdfOption) void {
-        doLoad(path, .{ .msdf = opt });
-    }
-
-    fn doLoad(path: []const u8, opt: @TypeOf(option)) void {
-        std.debug.assert(arena == null);
-        std.debug.assert(!text.isReady());
-        arena = .init(gpa);
-        option = opt;
-        load(path, 0, loaded);
-    }
-
-    fn loaded(_: u64, bytes: []const u8) void {
-        const allocator = arena.?.allocator();
-        const decoded = bin.decode(bytes, text.Font, allocator) catch |err| {
-            panicFmt("font decode failed: {}", .{err});
-        };
-        switch (option) {
-            .bitmap => |opt| text.initBitmap(decoded, opt),
-            .msdf => |opt| text.initMsdf(decoded, opt),
-        }
-    }
-
-    fn deinit() void {
-        if (arena) |*owned| owned.deinit();
-    }
-};
-
-const DynamicFont = struct {
-    const platform = @import("internal/platform.zig");
-    const Buffer = platform.font.Buffer;
-
-    pub var version: u64 = 0;
-    pub var size: f32 = 18; // 字形度量对应的逻辑基准字号。
-    pub var lineHeight: f32 = 18; // 默认逻辑行高为一个基准字号。
-    pub const CreateGlyph = *const fn (u32, *Buffer) graphics.Glyph;
-    // 来源填写 image.size 的像素尺寸及逻辑度量，图集区域由缓存补全。
-    pub var createGlyph: CreateGlyph = undefined;
-
-    var atlasImage: Image = .empty;
-    var cache: HashMap(u32, graphics.Glyph) = .empty;
-    var upload: sk.gfx.Buffer = .{};
-    var buffer: Buffer = undefined;
-    var offset: usize = 0;
-    var layer: i32 = 0;
-    var x: i32 = 1;
-    var y: i32 = 1;
-    var rowHeight: i32 = 0;
-
-    // 绑定图集并初始化字形缓存。
-    pub fn init(atlas_: Image, fontSize: f32, source: CreateGlyph) void {
-        std.debug.assert(!atlasImage.isValid());
-        atlasImage = atlas_;
-        createGlyph = source;
-        size, lineHeight = .{ fontSize, fontSize };
-        fontStats = .{ .size = fontSize };
-        const cell: usize = @intFromFloat(@ceil(fontSize) + 2);
-        resize(cell);
-    }
-
-    // 字号变化时重置装箱和缓存，保留图集及已使用的上传区域。
-    pub fn resize(cell: usize) void {
-        if (cell > 0) _ = buffer.resize(cell * cell * 4);
-        layer = atlasImage.layer;
-        x, y, rowHeight = .{ 1, 1, 0 };
-        cache.clearRetainingCapacity();
-        fontStats.count = 0;
-        fontStats.capacity = estimateGlyphCount(cell);
-        version += 1;
-    }
-
-    fn deinit() void {
-        gpu.destroyBuffer(upload);
-        gpa.free(buffer.data);
-        cache.deinit(gpa);
-    }
-
-    // 按字号加两像素边框估算方格容量，只在缓存重建时计算。
-    fn estimateGlyphCount(cell: usize) usize {
-        if (!atlasImage.isValid() or cell == 0) return 0;
-        const texture = sk.gfx.queryViewImage(atlasImage.view);
-        const width: usize = @intCast(sk.gfx.queryImageWidth(texture));
-        const height: usize = @intCast(sk.gfx.queryImageHeight(texture));
-        const layers = sk.gfx.queryImageNumSlices(texture);
-        const slices: usize = @intCast(layers - atlasImage.layer);
-        return (width / cell) * (height / cell) * slices;
-    }
-
-    pub fn findGlyph(code: u32) graphics.Glyph {
-        if (cache.get(code)) |item| return item;
-        // 图集尚未就绪时返回空字形，不生成像素，也不写入缓存。
-        if (!atlasImage.isReady()) {
-            return .{ .image = .{}, .rect = .zero, .advance = 0 };
-        }
-        var item = createGlyph(code, &buffer);
-        item.image = packImage(buffer.data, item.image.size);
-        cache.put(gpa, code, item) catch oom();
-        fontStats.count = cache.count();
-        return item;
-    }
-
-    // 每个字形包含一像素透明边框，当前层装满后使用下一层。
-    fn packImage(pixels: []const u8, imageSize: Vector2) Image {
-        // 空字形只参与排版，不占用图集和上传缓冲。
-        if (imageSize.x == 0 or imageSize.y == 0) return .empty;
-        std.debug.assert(atlasImage.isValid());
-
-        const width: i32 = @intFromFloat(imageSize.x);
-        const height: i32 = @intFromFloat(imageSize.y);
-        const texture = sk.gfx.queryViewImage(atlasImage.view);
-        const atlasWidth = sk.gfx.queryImageWidth(texture);
-        const atlasHeight = sk.gfx.queryImageHeight(texture);
-        if (x + width + 1 > atlasWidth) {
-            x = 1;
-            y += rowHeight + 2;
-            rowHeight = 0;
-        }
-        if (y + height + 1 > atlasHeight) {
-            if (layer + 1 == sk.gfx.queryImageNumSlices(texture))
-                @panic("font atlas layer limit exceeded");
-            layer += 1;
-            x, y = .{ 1, 1 };
-            rowHeight = 0;
-        }
-
-        const image = Image{
-            .view = atlasImage.view,
-            .layer = @intCast(layer),
-            .filter = atlasImage.filter,
-            .offset = .xy(@floatFromInt(x), @floatFromInt(y)),
-            .size = imageSize,
-        };
-
-        // 每个字形使用独立的上传区域，复制记录由 GPU 模块统一提交。
-        const left, const top = .{ x - 1, y - 1 };
-        const copyWidth, const copyHeight = .{ width + 2, height + 2 };
-        const len: usize = @intCast(copyWidth * copyHeight * 4);
-        std.debug.assert(pixels.len >= len);
-        const cap = sk.gfx.queryBufferSize(upload);
-        if (offset + len > cap) {
-            // 先消费旧缓冲的复制记录，不搬迁已上传的字形数据。
-            gpu.uploadImageUpdates();
-            gpu.destroyBuffer(upload);
-            upload = gpu.makeBuffer(.{
-                .size = @max(@max(cap * 2, len), 64 * 1024),
-                .usage = .{
-                    .staging_buffer = true,
-                    .write_transient = true,
-                    .copy_src = true,
-                },
-                .label = "glyph upload",
-            });
-        }
-        sk.gfx.writeBufferTransient(.{
-            .src = .{ .data = sk.gfx.asRange(pixels[0..len]) },
-            .dst = .{ .buffer = upload, .offset = offset },
-        });
-        gpu.addUpdate(.{
-            .src = .{
-                .buffer = upload,
-                .offset = offset,
-                .bytes_per_row = copyWidth * 4,
-                .bytes_per_slice = @intCast(len),
-            },
-            .dst = .{ .image = texture, .x = left, .y = top, .slice = layer },
-            .size = .{ .width = copyWidth, .height = copyHeight, .num_slices = 1 },
-        });
-        offset += len;
-        x += copyWidth;
-        rowHeight = @max(rowHeight, height);
-        return image;
-    }
-};
 
 var counter: ?core.Counter = null;

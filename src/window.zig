@@ -173,6 +173,7 @@ fn endFrame(start: u64) void {
 }
 
 fn windowDeinit() void {
+    @import("text.zig").deinit();
     assets.deinit();
     sk.gfx.shutdown();
     if (builtin.abi.isAndroid()) platform.backend.threaded.deinit();

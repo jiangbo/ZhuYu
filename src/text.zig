@@ -2,6 +2,7 @@ const std = @import("std");
 const options = @import("options");
 const sk = @import("sokol");
 
+const platform = @import("internal/platform.zig");
 const assets = @import("assets.zig");
 const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
@@ -19,13 +20,41 @@ pub const String = []const u8;
 // 编译时选择内部字形查询实现。
 const font = switch (options.font) {
     .static => static,
-    .system, .custom => assets.font,
+    .system, .custom => DynamicFont,
 };
 
-var fontScale: f32 = 1;
+pub const FontStats = struct {
+    name: []const u8 = "",
+    size: f32 = 0, // 静态字体的默认显示字号，动态字体的实际生成像素字号。
+    count: usize = 0,
+    capacity: usize = 0, // 静态字库的字形总数，动态字库按图集面积估算。
+};
 
-// 文字绘制是否默认对齐字形顶点到目标像素。
-pub var snap: bool = false;
+pub var fontStats: FontStats = .{};
+var gpa: std.mem.Allocator = undefined;
+var fontScale: f32 = 1;
+var defaultSnap = false;
+
+pub fn setup(allocator: std.mem.Allocator) void {
+    gpa = allocator;
+}
+
+// 释放字体描述和动态字形缓存，图集纹理由 assets 管理。
+pub fn deinit() void {
+    if (options.font == .static) {
+        if (static.arena) |*arena| arena.deinit();
+    } else {
+        if (options.font == .system and DynamicFont.atlasImage.isValid())
+            platform.backend.font.close();
+        gpa.free(DynamicFont.buffer.data);
+        DynamicFont.cache.deinit(gpa);
+    }
+}
+
+/// 设置文字绘制时是否默认将字形顶点对齐到目标像素。
+pub fn setDefaultSnap(enabled: bool) void {
+    defaultSnap = enabled;
+}
 
 pub const Option = struct {
     offset: Vector2 = .zero, // 文字位置偏移
@@ -93,6 +122,7 @@ fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
     return layout(text, position, null, option, true).size;
 }
 
+// 异步加载静态字体描述期间，测量返回零，绘制跳过排版。
 fn missingMetrics() bool {
     return options.font == .static and static.pages.len == 0;
 }
@@ -114,7 +144,7 @@ fn layout(
 
     // offset 只移动最终位置，不参与宽高、分页和 anchor 计算。
     const start = position.add(option.offset);
-    const snapGlyphs = option.snap orelse snap;
+    const snapGlyphs = option.snap orelse defaultSnap;
 
     var next: ?usize = null;
     var pageCount: usize = 0;
@@ -274,16 +304,47 @@ pub const static = if (options.font == .static) struct {
     var invalidGlyph: Entry = undefined;
     var ascii: [128]graphics.Glyph = undefined;
 
-    pub const loadBitmap = assets.font.loadBitmap;
-    pub const loadMsdf = assets.font.loadMsdf;
+    // 仅异步加载时持有解码后的名称、图片路径和字形数组。
+    var arena: ?std.heap.ArenaAllocator = null;
+    var loadOption: union(enum) { bitmap: InitOption, msdf: MsdfOption } = undefined;
 
-    /// 静态字体描述是否已完成加载与初始化。
+    /// 异步加载位图字体描述并初始化，描述数据由引擎持有。
+    pub fn loadBitmap(path: []const u8, opt: InitOption) void {
+        doLoad(path, .{ .bitmap = opt });
+    }
+
+    /// 异步加载 MSDF 字体描述并初始化，描述数据由引擎持有。
+    pub fn loadMsdf(path: []const u8, opt: MsdfOption) void {
+        doLoad(path, .{ .msdf = opt });
+    }
+
+    fn doLoad(path: []const u8, opt: @TypeOf(loadOption)) void {
+        std.debug.assert(arena == null);
+        std.debug.assert(!isReady());
+        arena = .init(gpa);
+        loadOption = opt;
+        assets.load(path, 0, loaded);
+    }
+
+    fn loaded(_: u64, bytes: []const u8) void {
+        const bin = @import("internal/bin.zig");
+        const allocator = arena.?.allocator();
+        const decoded = bin.decode(bytes, Font, allocator) catch |err| {
+            std.debug.panic("font decode failed: {}", .{err});
+        };
+        switch (loadOption) {
+            .bitmap => |opt| initBitmap(decoded, opt),
+            .msdf => |opt| initMsdf(decoded, opt),
+        }
+    }
+
+    /// 字体描述就绪后即可测量文字，图集图片可能仍在加载。
     pub fn isReady() bool {
         return pages.len > 0;
     }
 
-    // 加载图集，并在初始化时缓存默认显示字号的缩放比例。
-    // 预加载时，同一字体的所有页必须共用一个纹理视图。
+    /// 借用位图字体描述，名称和字形数据在字体使用期间须保持有效。
+    /// 预加载时，同一字体的所有页必须共用一个纹理视图。
     pub fn initBitmap(zon: static.Font, option: InitOption) void {
         std.debug.assert(pages.len == 0);
         std.debug.assert(zon.images.len > 0);
@@ -311,7 +372,7 @@ pub const static = if (options.font == .static) struct {
         fontScale = (option.size orelse zon.size) / zon.size;
         var glyphCount: usize = 0; // 静态字库的字形数量和容量相同。
         for (zon.pages) |page| glyphCount += page.chars.len;
-        assets.fontStats = .{
+        fontStats = .{
             .name = zon.name,
             .size = zon.size * fontScale,
             .count = glyphCount,
@@ -319,7 +380,7 @@ pub const static = if (options.font == .static) struct {
         };
     }
 
-    // 加载 MSDF 字体，指定默认显示字号并使用线性采样。
+    /// 借用 MSDF 字体描述，生命周期与 initBitmap 相同，固定使用线性采样。
     pub fn initMsdf(zon: static.Font, option: MsdfOption) void {
         const shader = @import("shader");
 
@@ -362,104 +423,234 @@ pub const static = if (options.font == .static) struct {
     }
 } else StaticFont;
 
-// 系统字体的缩放和字形缓存仅在系统字体模式下更新。
 pub const system = if (options.font == .system) struct {
-    const platform = @import("internal/platform.zig");
-
-    const backend = platform.backend.font;
-    const Buffer = platform.font.Buffer;
-    const Metrics = platform.font.Metrics;
-
     pub const Option = struct {
         family: [:0]const u8 = "sans-serif",
         weight: platform.font.Weight = .normal,
-        size: f32 = 18, // 逻辑字号。
-        pixelScale: ?f32 = null, // 字形生成比例，为 null 时跟随默认游戏画面。
-        resizeDelay: f32 = 0.4, // 目标像素字号稳定后等待多少秒再刷新字形。
+        size: f32 = 18, // 排版使用的逻辑字号。
+        pixelScale: ?f32 = null, // 字形生成倍率，默认跟随游戏画面的缩放。
+        resizeDelay: f32 = 0.4, // 目标像素字号稳定后等待多少秒再重建缓存。
     };
 
-    var nameBuffer: [1024]u8 = undefined; // 持有平台查询到的 UTF-8 名称。
-    var opened: bool = false; // 系统字体是否已经初始化。
-    var option: system.Option = undefined; // 保存初始化配置。
-    var pending: ?struct { size: f32, wait: f32 } = null;
-    var pixelSize: f32 = 0; // 当前字形生成字号。
-    var metrics: Metrics = undefined; // 基线和行高度量。
+    // 持有平台返回的 UTF-8 字体名称，未取得名称时使用请求的字体族。
+    var nameBuffer: [1024]u8 = undefined;
 
-    // 初始化所选平台的系统字体和度量，不提前生成字形像素。
-    // 公共像素缓冲和字形缓存由 assets.font 管理，平台内部内存由平台管理。
-    // atlas.layer 为首个字形层，后续层均可写。共享图集时传入 image.writable()。
+    /// 打开系统字体并读取度量，首次查询各字形时再生成像素。
+    /// atlas.layer 为首个可写层。共享图集时传入 image.writable()。
     pub fn init(atlas: Image, config: system.Option) void {
-        std.debug.assert(pixelSize == 0);
-        std.debug.assert(config.resizeDelay >= 0);
-        if (config.pixelScale) |scale| std.debug.assert(scale > 0);
-        // 名称由平台填入；没有取得名称时显示请求的字体族。
-        const len = backend.open(.{
+        std.debug.assert(!DynamicFont.atlasImage.isValid());
+        const len = platform.backend.font.open(.{
             .family = config.family,
             .weight = config.weight,
             .size = config.size,
         }, &nameBuffer);
-        opened = true;
+        fontStats.name = if (len > 0) nameBuffer[0..len] else config.family;
+        DynamicFont.init(atlas, config);
+    }
+
+    /// 在本帧首次测量或绘制前更新字号，delta 为本帧经过的秒数。
+    /// 跳过更新后再次调用时，按当前缩放重新计算目标字号。
+    pub const update = DynamicFont.update;
+} else struct {};
+
+pub const custom = if (options.font == .custom) struct {
+    pub const Buffer = platform.font.Buffer;
+    pub const Metrics = platform.font.Metrics;
+    /// 偏移和前进距离均以当前生成字号下的像素为单位。
+    pub const Char = struct {
+        offset: Vector2 = .zero, // 左上角相对基线的位置，向下为正。
+        advance: f32,
+    };
+
+    pub const Source = struct {
+        ptr: *anyopaque,
+        vtable: *const VTable,
+
+        pub const VTable = struct {
+            /// 输入字号和返回的度量均使用像素单位。
+            resize: *const fn (*anyopaque, f32) Metrics,
+            /// 用 buffer.resize 指定尺寸，再写入像素。空字形只需返回前进距离。
+            /// 可用 buffer.alpha 或 buffer.rgba 写入像素。
+            /// 直接写入 data 时须使用预乘 RGBA8，四周保留一像素透明边框。
+            rasterize: *const fn (*anyopaque, u32, *Buffer) Char,
+        };
+    };
+
+    pub const Option = struct {
+        name: []const u8 = "",
+        size: f32 = 18, // 排版使用的逻辑字号。
+        pixelScale: ?f32 = null, // 字形生成倍率，默认跟随游戏画面的缩放。
+        resizeDelay: f32 = 0.4, // 目标像素字号稳定后等待多少秒再重建缓存。
+    };
+
+    var source: Source = undefined;
+
+    /// 借用字体实例和名称，游戏在最后一次使用文字后自行释放。
+    /// 回调只在主线程执行。共享图集时传入 image.writable() 指定首个可写层。
+    pub fn init(atlas: Image, src: Source, config: custom.Option) void {
+        std.debug.assert(!DynamicFont.atlasImage.isValid());
+        source = src;
+        fontStats.name = config.name;
+        DynamicFont.init(atlas, config);
+    }
+
+    /// 在本帧首次测量或绘制前更新字号，delta 为本帧经过的秒数。
+    /// 跳过更新后再次调用时，按当前缩放重新计算目标字号。
+    pub const update = DynamicFont.update;
+
+    fn resize(pixelSize: f32) Metrics {
+        return source.vtable.resize(source.ptr, pixelSize);
+    }
+
+    fn pixels(code: u32, out: *Buffer) platform.font.Char {
+        out.width = 0;
+        out.height = 0;
+        const char = source.vtable.rasterize(source.ptr, code, out);
+        const size = Vector2.xy(@floatFromInt(out.width), @floatFromInt(out.height));
+        return .{ .rect = .init(char.offset, size), .advance = char.advance };
+    }
+} else struct {};
+
+// 系统字体和自定义字体共用缩放、字形缓存和图集装箱逻辑。
+const DynamicFont = struct {
+    const isSystem = options.font == .system;
+    const backend = if (isSystem) platform.backend.font else custom;
+    const Config = if (isSystem) system.Option else custom.Option;
+
+    var option: Config = undefined;
+    var pending: ?struct { size: f32, wait: f32 } = null;
+    var metrics: platform.font.Metrics = undefined;
+    var size: f32 = 18;
+    var lineHeight: f32 = 18;
+    var atlasImage: Image = .empty;
+    var cache: std.AutoHashMapUnmanaged(u32, graphics.Glyph) = .empty;
+    var buffer: platform.font.Buffer = .{ .allocator = undefined };
+    var layer: i32 = 0;
+    var x: i32 = 1;
+    var y: i32 = 1;
+    var rowHeight: i32 = 0;
+
+    fn init(atlas: Image, config: Config) void {
+        std.debug.assert(atlas.isValid() and config.size > 0);
+        std.debug.assert(config.resizeDelay >= 0);
+        if (config.pixelScale) |scale| std.debug.assert(scale > 0);
+        buffer.allocator = gpa;
+        atlasImage = atlas;
         option = config;
-        assets.font.init(atlas, config.size, createGlyph);
-        assets.fontStats.name = if (len > 0) nameBuffer[0..len] else config.family;
+        size = config.size;
         resize(targetSize());
     }
 
-    /// 每帧在首次测量或绘制文字前调用，delta 为本帧经过的秒数。
-    /// 可跳过更新，恢复时读取配置比例或默认游戏画面的当前缩放。
-    pub fn update(delta: f32) void {
-        std.debug.assert(opened and delta >= 0);
-        const size = targetSize();
-        if (size != pixelSize) {
-            if (pending == null or pending.?.size != size) {
-                pending = .{ .size = size, .wait = option.resizeDelay };
+    fn update(delta: f32) void {
+        std.debug.assert(atlasImage.isValid() and delta >= 0);
+        const target = targetSize();
+        if (target != fontStats.size) {
+            if (pending == null or pending.?.size != target) {
+                pending = .{ .size = target, .wait = option.resizeDelay };
             } else pending.?.wait -= delta;
-
-            if (pending.?.wait <= 0) resize(size) else return;
+            if (pending.?.wait > 0) return;
+            resize(target);
         }
         pending = null;
     }
 
+    // 生成字号不低于逻辑字号，倍率不超过 1 时复用同一套字形。
     fn targetSize() f32 {
-        // 生成字号不低于逻辑字号，缩放倍率不超过 1 时复用字形缓存。
         const scale = option.pixelScale orelse camera.pixel.maxScale();
-        return @max(option.size, option.size * scale);
+        return @max(size, size * scale);
     }
 
-    // 像素字号变化后清除旧字形并更新字体度量。
-    fn resize(size: f32) void {
-        std.debug.assert(size >= 1 and size <= 256);
-
-        // 按字号预留常用容量，实际字形超出时再按需扩容。
-        const side = @ceil(size) + 2; // 只有像素缓冲区尺寸需要整数。
-        pixelSize = size;
-        std.log.info("font size: {d} px", .{pixelSize});
+    // 重建字形缓存和装箱位置，保留已分配的内存。
+    fn resize(pixelSize: f32) void {
+        std.debug.assert(pixelSize >= 1 and pixelSize <= 256);
         metrics = backend.resize(pixelSize);
-        const height = metrics.height * option.size / pixelSize;
-        assets.font.lineHeight = height;
-        assets.font.resize(@intFromFloat(side));
-        assets.fontStats.size = pixelSize;
+        DynamicFont.lineHeight = metrics.height * size / pixelSize;
+        // 按字号和两侧边框预留像素缓冲，遇到更大的字形时再扩容。
+        const cell: usize = @intFromFloat(@ceil(pixelSize) + 2);
+        _ = buffer.reserve(cell * cell * 4);
+        layer = atlasImage.layer;
+        x, y, rowHeight = .{ 1, 1, 0 };
+        cache.clearRetainingCapacity();
+        fontStats.size = pixelSize;
+        fontStats.count = 0;
+        fontStats.capacity = estimateGlyphCount(cell);
     }
 
-    // 释放系统字体，图集和字形缓存由 assets 统一释放。
-    pub fn deinit() void {
-        std.debug.assert(opened);
-        backend.close();
-        opened = false;
-    }
-
-    // 图集保留实际像素，绘制区域和前进距离归一到逻辑基准字号。
-    fn createGlyph(code: u32, buffer: *Buffer) graphics.Glyph {
-        std.debug.assert(opened);
-        const char = backend.pixels(code, buffer);
-        const factor = option.size / pixelSize;
-        return .{
-            .image = .{ .size = char.rect.size },
+    fn findGlyph(code: u32) graphics.Glyph {
+        if (cache.get(code)) |item| return item;
+        // 图集就绪前返回空字形，不写入缓存，以便就绪后重新查询。
+        if (!atlasImage.isReady()) {
+            return .{ .image = .{}, .rect = .zero, .advance = 0 };
+        }
+        const char = backend.pixels(code, &buffer);
+        // 图集保留实际像素，排版用的偏移、尺寸和前进距离换算为逻辑单位。
+        const factor = size / fontStats.size;
+        const item = graphics.Glyph{
+            .image = packImage(buffer.data, char.rect.size),
             .rect = .{
                 .min = char.rect.min.addY(metrics.ascent).scale(factor),
                 .size = char.rect.size.scale(factor),
             },
             .advance = char.advance * factor,
         };
+        cache.put(gpa, code, item) catch core.oom();
+        fontStats.count = cache.count();
+        return item;
     }
-} else struct {};
+
+    // 按字号加两像素边框估算方格容量，只在缓存重建时计算。
+    fn estimateGlyphCount(cell: usize) usize {
+        const texture = sk.gfx.queryViewImage(atlasImage.view);
+        const width: usize = @intCast(sk.gfx.queryImageWidth(texture));
+        const height: usize = @intCast(sk.gfx.queryImageHeight(texture));
+        const layers = sk.gfx.queryImageNumSlices(texture);
+        const slices: usize = @intCast(layers - atlasImage.layer);
+        return (width / cell) * (height / cell) * slices;
+    }
+
+    // 每个字形包含一像素透明边框，当前层装满后使用下一层。
+    fn packImage(pixels: []const u8, imageSize: Vector2) Image {
+        // 空字形只参与排版，不占用图集和上传缓冲。
+        if (imageSize.x == 0 or imageSize.y == 0) return .empty;
+        std.debug.assert(atlasImage.isValid());
+
+        const width: i32 = @intFromFloat(imageSize.x);
+        const height: i32 = @intFromFloat(imageSize.y);
+        const texture = sk.gfx.queryViewImage(atlasImage.view);
+        const atlasWidth = sk.gfx.queryImageWidth(texture);
+        const atlasHeight = sk.gfx.queryImageHeight(texture);
+        const w = width + 2;
+        const h = height + 2;
+        if (w > atlasWidth or h > atlasHeight) @panic("glyph exceeds atlas size");
+        if (x + width + 1 > atlasWidth) {
+            x = 1;
+            y += rowHeight + 2;
+            rowHeight = 0;
+        }
+        if (y + height + 1 > atlasHeight) {
+            if (layer + 1 == sk.gfx.queryImageNumSlices(texture))
+                @panic("font atlas layer limit exceeded");
+            layer += 1;
+            x, y = .{ 1, 1 };
+            rowHeight = 0;
+        }
+
+        const image = Image{
+            .view = atlasImage.view,
+            .layer = @intCast(layer),
+            .filter = atlasImage.filter,
+            .offset = .xy(@floatFromInt(x), @floatFromInt(y)),
+            .size = imageSize,
+        };
+
+        const len: usize = @intCast(w * h * 4);
+        assets.upload.image(
+            .{ .image = texture, .x = x - 1, .y = y - 1, .slice = layer },
+            .{ .width = w, .height = h, .num_slices = 1 },
+            pixels[0..len],
+        );
+        x += w;
+        rowHeight = @max(rowHeight, height);
+        return image;
+    }
+};

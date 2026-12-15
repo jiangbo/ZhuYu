@@ -64,8 +64,7 @@ pub const ViewState = struct {
 
 var whiteImage: Image = .empty;
 var circleImage: Image = .empty;
-// 图片绘制是否默认对齐顶点到目标像素。
-pub var snap: bool = false;
+var defaultSnap = false;
 
 // 命令借用调用方提供的固定缓冲区。
 var commands: std.ArrayList(Command) = .empty;
@@ -96,6 +95,11 @@ pub fn commandStats() Stats {
         .capacity = commands.capacity,
         .peak = commandPeak,
     };
+}
+
+/// 设置图片绘制时是否默认将顶点对齐到目标像素。
+pub fn setDefaultSnap(enabled: bool) void {
+    defaultSnap = enabled;
 }
 
 /// 返回默认白色图片的副本，不转移资源所有权。
@@ -557,7 +561,7 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
         .color = option.color,
         .addColor = option.addColor,
         .skew = option.skew,
-        .snap = option.snap orelse snap,
+        .snap = option.snap orelse defaultSnap,
     };
     if (options.trim and image.isValid()) {
         vertex.applyTrim(image);
@@ -579,7 +583,7 @@ pub fn flush() void {
     endDrawCommand();
 
     // 在渲染通道开始前提交图片和顶点。
-    assets.gpu.uploadImageUpdates();
+    assets.upload.flush();
     const buffer = assets.vertex.upload();
 
     var pipeline: sk.gfx.Pipeline = .{}; // 当前渲染通道已绑定的流水线。

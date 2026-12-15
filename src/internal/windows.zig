@@ -439,7 +439,7 @@ pub const font = struct {
         if (width == 0 or height == 0) return char;
         const stride = (@as(usize, width) + 2) * 4;
         const len = stride * (height + 2);
-        const data = buffer.resize(len);
+        const data = buffer.reserve(len);
 
         drawGlyph(glyph, data);
         return char;

@@ -217,7 +217,7 @@ pub fn dataPath(info: Init, name: []const u8, buf: []u8) []const u8 {
     return core.format(buf, "{s}/.local/share/{s}", .{ home, name });
 }
 
-// Linux 系统字体的单例状态，公共图集由 assets.font 管理。
+// Linux 系统字体的单例状态，字形缓存由 text 管理。
 pub const font = struct {
     const Char = platform.font.Char;
     const Buffer = platform.font.Buffer;
@@ -329,13 +329,16 @@ pub const font = struct {
         const width: usize = bitmap.width;
         const height: usize = bitmap.rows;
         const stride = (width + 2) * 4;
-        const len = stride * (height + 2);
-        const data = buffer.resize(len);
+        buffer.resize(width, height);
+        const data = buffer.data;
         // 2 是灰度位图，1 是单色位图。
         if (bitmap.pixel_mode != 2 and bitmap.pixel_mode != 1)
             @panic("unsupported font pixel mode");
 
-        @memset(data[0..len], 0);
+        if (bitmap.pixel_mode == 2 and bitmap.pitch == width) {
+            buffer.alpha(bitmap.buffer[0 .. width * height]);
+            return char;
+        }
         const pitch: usize = @abs(bitmap.pitch);
         for (0..height) |y| {
             const row = if (bitmap.pitch < 0) height - 1 - y else y;

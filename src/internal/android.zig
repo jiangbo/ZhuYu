@@ -703,7 +703,7 @@ pub const font = struct {
         const len = stride * @as(usize, @intCast(height + 2));
         grow(e, width + 2, height + 2);
         const alphaLen = rowBytes * @as(usize, @intCast(bitmapHeight));
-        const pixelsBuffer = buffer.resize(len + alphaLen);
+        const pixelsBuffer = buffer.reserve(len + alphaLen);
         const data = pixelsBuffer[0..len];
         const alpha = pixelsBuffer[len..];
         call(e, bitmap.?, eraseColor, &.{.{ .int = 0 }});

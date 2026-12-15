@@ -8,7 +8,6 @@ pub const batch = batchMod;
 pub const camera = cameraMod;
 pub const bin = @import("internal/bin.zig");
 pub const storage = platform.storage;
-pub const text = @import("text.zig");
 pub const widget = @import("widget.zig");
 pub const window = windowMod;
 
@@ -21,6 +20,7 @@ const fetchMod = @import("internal/fetch.zig");
 const graphicsMod = @import("graphics.zig");
 const mathMod = @import("internal/math.zig");
 const platform = @import("internal/platform.zig");
+const textMod = @import("text.zig");
 const touchMod = @import("touch.zig");
 const windowMod = @import("window.zig");
 
@@ -88,6 +88,31 @@ pub const touch = struct {
 
     pub const gesture = touchMod.gesture;
     pub const Gamepad = touchMod.Gamepad;
+};
+
+pub const text = struct {
+    pub const setDefaultSnap = textMod.setDefaultSnap;
+    pub const String = textMod.String;
+    pub const Option = textMod.Option;
+    pub const Line = textMod.Line;
+    pub const Lines = textMod.Lines;
+    pub const Layout = textMod.Layout;
+    pub const drawNumber = textMod.drawNumber;
+    pub const drawFmt = textMod.drawFmt;
+    pub const draw = textMod.draw;
+    pub const drawVertices = textMod.drawVertices;
+    pub const drawIn = textMod.drawIn;
+    pub const drawLines = textMod.drawLines;
+    pub const measure = textMod.measure;
+    pub const measureLines = textMod.measureLines;
+    pub const lineHeight = textMod.lineHeight;
+    pub const sizeToScale = textMod.sizeToScale;
+    pub const count = textMod.count;
+    pub const encodeUtf8 = textMod.encodeUtf8;
+    pub const nextIndex = textMod.nextIndex;
+    pub const static = textMod.static;
+    pub const system = textMod.system;
+    pub const custom = textMod.custom;
 };
 
 pub const audio = struct {
@@ -239,6 +264,7 @@ pub const SetupOption = struct {
 pub fn setup(info: std.process.Init, option: SetupOption) void {
     const gpa = assetsMod.setup(info.io, info.gpa, option.fetch);
     audioMod.setup(info.io, gpa);
+    textMod.setup(gpa);
     platform.setup(info, gpa, option.storage);
     window.key.mayNotHave = platform.mayNotHaveKeyboard();
     if (window.key.mayNotHave) window.lastDevice = .touch;

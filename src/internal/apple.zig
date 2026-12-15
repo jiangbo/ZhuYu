@@ -220,11 +220,9 @@ pub const font = struct {
         };
         if (width == 0 or height == 0) return char;
         const stride = width + 2;
-        const len = stride * (height + 2);
-        const data = buffer.resize(len * 4);
-        @memset(data[0 .. len * 4], 0);
+        buffer.resize(width, height);
         // 1 是 kCGImageAlphaPremultipliedLast，直接生成预乘 RGBA 数据。
-        const context = CGBitmapContextCreate(data.ptr, //
+        const context = CGBitmapContextCreate(buffer.data.ptr, //
             stride, height + 2, 8, stride * 4, colorSpace, 1) orelse
             @panic("font bitmap unavailable");
         defer CGContextRelease(context);

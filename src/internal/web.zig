@@ -71,7 +71,7 @@ pub const font = struct {
         if (zhu_font_pixels(code, &char, data.ptr, @intCast(data.len)) != 0) {
             const size = char.rect.size;
             const len: usize = @intFromFloat((size.x + 2) * (size.y + 2) * 4);
-            const next = buffer.resize(len);
+            const next = buffer.reserve(len);
             _ = zhu_font_pixels(code, &char, next.ptr, @intCast(next.len));
         }
         return char;

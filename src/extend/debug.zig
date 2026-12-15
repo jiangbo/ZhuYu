@@ -166,6 +166,7 @@ var frameTime: f64 = 0;
 
 const textOption = text.Option{ .color = .rgba(219, 227, 230, 245) };
 var cache: struct {
+    fontSize: f32 = 0,
     width: f32 = undefined,
     lineHeight: f32 = undefined,
     leftX: f32 = undefined,
@@ -191,14 +192,14 @@ pub fn draw(option: Option) void {
     defer cache.panelCost = sk.time.since(time);
     const frame = window.frameCount;
 
-    var refresh = frame != last + 1;
-    if (refresh) {
+    var statsChanged = frame != last + 1;
+    if (statsChanged) {
         start, fpsFrame = .{ time, frame };
         cache.textCount = null;
         cache.panelDraws = 0;
         cache.panelCost = 0;
     } else if (sk.time.diff(time, start) >= std.time.ns_per_s) {
-        refresh = true;
+        statsChanged = true;
         fps = frame - fpsFrame;
         start, fpsFrame = .{ time, frame };
         frameTime = sk.app.frameDuration() * 1000;
@@ -212,8 +213,11 @@ pub fn draw(option: Option) void {
 
     const padding = Vector2.xy(10, 9);
     const origin = option.position.add(padding);
-    refresh = refresh or cache.count == 0;
+    const fontChanged = cache.fontSize != text.fontStats.size;
+    const cacheInvalid = cache.count == 0 or fontChanged;
+    const refresh = statsChanged or cacheInvalid;
     if (refresh) {
+        cache.fontSize = text.fontStats.size;
         const labelWidth = text.measure("窗口", textOption).x;
         const gap = 12;
         cache.width = batch.queryViewState().size.x - option.position.x * 2;
@@ -347,7 +351,7 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
         "文件", "{}", .{assetStats.file},
         "图片", "{}", .{assetStats.image});
     // 字号按字体类型显示，字库容量包含已经缓存的字形。
-    const fontStats = assets.fontStats;
+    const fontStats = text.fontStats;
     // 字体名最多显示 18 字节，截断时避开 UTF-8 后续字节。
     var nameLen = @min(fontStats.name.len, 18);
     if (nameLen < fontStats.name.len) {
