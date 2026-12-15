@@ -17,7 +17,7 @@ const Color = graphics.Color;
 /// 控件共用的视觉填充，支持纯色、图片、图集子区域和九宫格。
 pub const Paint = struct {
     color: ?Color = null,
-    image: graphics.Image.Ref = .none,
+    image: ?graphics.Image.Ref = null,
     source: ?Rect = null,
     patch: ?graphics.NineImage.Patch = null,
 
