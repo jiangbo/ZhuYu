@@ -360,9 +360,10 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
     drawStat(.glyphs, "字库",
         "数量", "{}", .{fontStats.count},
         "容量", "≈{}", .{fontStats.capacity});
+    // 音频缓存条目包含加载中和失败的请求。
     drawStat(.audio, "音频",
-        "音乐", "{}", .{assetStats.music},
-        "音效", "{}", .{assetStats.sound});
+        "音乐", "{}", .{audio.musicCount()},
+        "音效", "{}", .{audio.soundCount()});
     drawStat(.volume, "音量",
         "音乐", "{d:.0}%", .{audio.getMusicVolume() * 100},
         "音效", "{d:.0}%", .{audio.getSoundVolume() * 100});

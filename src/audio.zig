@@ -1,11 +1,23 @@
 const std = @import("std");
 const sk = @import("sokol");
 
-const assets = @import("assets.zig");
+const core = @import("internal/core.zig");
+const fetch = @import("internal/fetch.zig");
+const platform = @import("internal/platform.zig");
 const vorbis = @import("internal/vorbis.zig");
 
 const Allocator = std.mem.Allocator;
+const HashMap = std.AutoHashMapUnmanaged;
+const Id = fetch.Id;
 
+// 缓存仅由主线程访问。null 表示首次加载中，失败后保留 LoadFailed 直到重试成功。
+const SoundEntry = error{LoadFailed}!?SoundSource;
+const MusicEntry = error{LoadFailed}!?MusicSource;
+var soundCache: HashMap(Id, SoundEntry) = .empty;
+var musicCache: HashMap(Id, MusicEntry) = .empty;
+
+var io: std.Io = undefined;
+var gpa: Allocator = undefined;
 var paused: std.atomic.Value(bool) = .init(false);
 var suspended: std.atomic.Value(bool) = .init(false);
 
@@ -18,6 +30,11 @@ pub const InitOption = struct {
     // 音频运行期间保持列表和后缀有效且不可修改。
     decoders: []const MusicDecoder = &.{},
 };
+
+// 引擎提供共享分配器和 IO，游戏调用 init 时才启动音频设备。
+pub fn setup(io_: std.Io, gpa_: Allocator) void {
+    io, gpa = .{ io_, gpa_ };
+}
 
 pub fn init(soundBuffer: []Sound, comptime option: InitOption) void {
     std.debug.assert(!sk.audio.isvalid());
@@ -32,9 +49,9 @@ pub fn init(soundBuffer: []Sound, comptime option: InitOption) void {
         .buffer_frames = option.bufferFrames,
         .stream_cb = option.streamCallback orelse audioCallback,
         .logger = .{ .func = sk.log.func },
-        .allocator = assets.sokolAllocator(sk.audio.Allocator),
+        .allocator = platform.sokolAllocator(sk.audio.Allocator),
     });
-    if (!sk.audio.isvalid()) return;
+    if (!sk.audio.isvalid()) return sk.audio.shutdown();
     musicDecoders = option.decoders;
 
     const requested = if (option.sampleRate == 0) 44100 else option.sampleRate;
@@ -48,6 +65,34 @@ pub fn init(soundBuffer: []Sound, comptime option: InitOption) void {
 
 pub fn deinit() void {
     sk.audio.shutdown();
+
+    var soundSources = soundCache.valueIterator();
+    while (soundSources.next()) |entry| {
+        if (entry.* catch continue) |source| source.deinit(gpa);
+    }
+    soundCache.deinit(gpa);
+
+    var musicSources = musicCache.valueIterator();
+    while (musicSources.next()) |entry| {
+        if (entry.* catch continue) |source| source.deinit();
+    }
+    musicCache.deinit(gpa);
+}
+
+pub fn soundCount() usize {
+    return if (sk.audio.isvalid()) soundCache.count() else 0;
+}
+
+pub fn musicCount() usize {
+    return if (sk.audio.isvalid()) musicCache.count() else 0;
+}
+
+fn warnSampleRate(path: []const u8, rate: u32, outputRate: u32) void {
+    if (rate != outputRate) {
+        std.log.warn("audio sample rate differs: {s} is {} Hz, output is {} Hz", .{
+            path, rate, outputRate,
+        });
+    }
 }
 
 /// 暂停或恢复内置混音，保留音乐和音效的播放位置。
@@ -101,7 +146,8 @@ var music: struct {
     current: ?Music = null, // 当前曲目，停止后仍保留。
     fading: ?Music = null, // 交叉淡化期间仍在播放的旧曲。
     stopping: ?Fade = null, // 停止时，对新旧曲混合后的输出一起淡出。
-    paused: bool = false, // 冻结两首曲目的播放位置和淡化进度。
+    // current 只冻结旧曲，all 同时暂停待播的新曲。
+    pause: enum { none, current, all } = .none,
 } = .{};
 
 /// idle 表示没有当前曲目和待播请求，stopped 保留已停止的曲目。
@@ -135,12 +181,7 @@ pub const MusicSource = union(enum) {
     };
 
     /// Vorbis 资源采样率需与实际输出一致。
-    pub fn init(
-        gpa: Allocator,
-        path: []const u8,
-        data: []const u8,
-        rate: u32,
-    ) !MusicSource {
+    fn init(path: []const u8, data: []const u8, rate: u32) !MusicSource {
         const ext = std.fs.path.extension(path);
         if (std.ascii.eqlIgnoreCase(ext, ".ogg")) {
             const player = try gpa.create(vorbis.Player);
@@ -160,8 +201,8 @@ pub const MusicSource = union(enum) {
         return error.UnsupportedMusicFormat;
     }
 
-    /// 释放播放器及其持有的数据；使用创建时的同一个分配器。
-    pub fn deinit(self: MusicSource, gpa: Allocator) void {
+    /// 释放播放器及其持有的数据。
+    fn deinit(self: MusicSource) void {
         switch (self) {
             .vorbis => |player| {
                 player.deinit();
@@ -194,7 +235,7 @@ pub const MusicSource = union(enum) {
 
 const Music = struct {
     source: MusicSource,
-    assetId: assets.Id,
+    assetId: Id,
     playing: bool = true,
     loop: bool = true,
     fade: ?Fade = null,
@@ -203,7 +244,7 @@ const Music = struct {
 // 请求只保存时长（帧数），开始淡化时才创建可递减的进度。
 const MusicRequest = struct {
     source: ?MusicSource,
-    assetId: assets.Id,
+    assetId: Id,
     loop: bool,
     fadeIn: u64,
     fadeOut: u64,
@@ -219,25 +260,35 @@ pub const MusicOption = struct {
     immediate: bool = false, // 新曲就绪即接管，跳过旧曲淡出。
 };
 
+fn loadMusic(path: []const u8, assetId: Id) MusicEntry {
+    const entry = musicCache.getOrPut(gpa, assetId) catch core.oom();
+    if (entry.found_existing) return entry.value_ptr.*;
+    entry.value_ptr.* = null;
+    fetch.load(path, assetId, musicLoaded, .{});
+    return null;
+}
+
 /// 音频启用后，提前加载音乐并初始化解码器，不开始播放。
 pub fn fetchMusic(path: []const u8) void {
     if (!sk.audio.isvalid()) return;
-    _ = assets.music.load(path, musicLoaded);
+    _ = loadMusic(path, fetch.id(path)) catch return;
 }
 
+/// 新请求取代旧的待播请求，加载失败时保留原曲的播放或暂停状态。
 /// 新曲就绪后切换，重播正在播放的同曲时直接从头播放。
 pub fn playMusic(path: []const u8, option: MusicOption) void {
     if (!sk.audio.isvalid()) return;
     const fadeIn = fadeFrames(option.fadeIn);
     const fadeOut = if (option.immediate) 0 else fadeFrames(option.fadeOut);
 
-    const assetId = assets.id(path);
-    const source = assets.music.load(path, musicLoaded);
+    const assetId = fetch.id(path);
+    const result = loadMusic(path, assetId);
 
-    musicMutex.lockUncancelable(assets.io);
-    defer musicMutex.unlock(assets.io);
+    musicMutex.lockUncancelable(io);
+    defer musicMutex.unlock(io);
 
-    if (music.paused and !option.immediate) finishMusic();
+    const source = result catch return cancelPendingMusic();
+    if (music.pause == .all) music.pause = .current;
     music.pending = .{
         .source = source,
         .assetId = assetId,
@@ -246,29 +297,52 @@ pub fn playMusic(path: []const u8, option: MusicOption) void {
         .fadeOut = fadeOut,
         .immediate = option.immediate,
     };
-    if (option.immediate) startPendingMusic();
+    updatePendingMusic();
+}
+
+fn musicLoaded(index: u64, path: [:0]const u8, result: fetch.Result) void {
+    const assetId: Id = @intCast(index);
+    const source: ?MusicSource = if (result) |content| blk: {
+        const rate: u32 = @intCast(sk.audio.sampleRate());
+        const value = MusicSource.init(path, content.bytes, rate) catch |err|
+            std.debug.panic("music init failed: {s}: {}", .{ path, err });
+        if (value == .vorbis) warnSampleRate(path, value.vorbis.sampleRate, rate);
+        break :blk value;
+    } else |_| null;
+    musicCache.getPtr(assetId).?.* = source orelse error.LoadFailed;
+
+    musicMutex.lockUncancelable(io);
+    defer musicMutex.unlock(io);
+    const request = if (music.pending) |*pending| pending else return;
+    if (request.assetId != assetId or request.source != null) return;
+    request.source = source orelse return cancelPendingMusic();
+    updatePendingMusic();
+}
+
+// 主线程处理立即切换和暂停中的换曲，其余请求由混音线程在合适时机启动。
+fn updatePendingMusic() void {
+    if (music.pending) |request| {
+        const replace = request.immediate or music.pause == .current;
+        if (replace and music.pause != .all and request.source != null) {
+            finishMusic();
+            startPendingMusic();
+        }
+    }
     musicStateSnapshot.store(musicState(), .monotonic);
 }
 
-fn musicLoaded(assetId: assets.Id, source: MusicSource) void {
-    musicMutex.lockUncancelable(assets.io);
-    defer musicMutex.unlock(assets.io);
-    if (music.pending) |*request| {
-        if (request.assetId != assetId) return;
-        request.source = source;
-        if (request.immediate) {
-            startPendingMusic();
-            musicStateSnapshot.store(musicState(), .monotonic);
-        }
-    }
+// 持有 musicMutex 时调用，只取消待播请求。
+fn cancelPendingMusic() void {
+    music.pending = null;
+    if (music.pause == .current) music.pause = .all;
+    if (!musicActive()) music.pause = .none;
+    musicStateSnapshot.store(musicState(), .monotonic);
 }
 
 fn startPendingMusic() void {
     const request = music.pending orelse return;
     const source = request.source orelse return;
-    if (request.immediate) {
-        finishMusic();
-    } else if (music.stopping != null) return;
+    if (music.stopping != null) return;
 
     const current = music.current;
     const id = request.assetId;
@@ -305,18 +379,21 @@ pub fn unpauseMusic() void {
 }
 
 fn setMusicPaused(value: bool) void {
-    musicMutex.lockUncancelable(assets.io);
-    defer musicMutex.unlock(assets.io);
+    if (!sk.audio.isvalid()) return;
+    musicMutex.lockUncancelable(io);
+    defer musicMutex.unlock(io);
     const state = musicState();
-    music.paused = value and state != .idle and state != .stopped;
-    musicStateSnapshot.store(musicState(), .monotonic);
+    const canPause = state != .idle and state != .stopped;
+    music.pause = if (value and canPause) .all else .none;
+    updatePendingMusic();
 }
 
 /// 取消待播请求，淡化时长以秒为单位。
 pub fn stopMusic(fade: f32) void {
+    if (!sk.audio.isvalid()) return;
     const frames = if (fade == 0) 0 else fadeFrames(fade);
-    musicMutex.lockUncancelable(assets.io);
-    defer musicMutex.unlock(assets.io);
+    musicMutex.lockUncancelable(io);
+    defer musicMutex.unlock(io);
     music.pending = null;
     if (frames != 0 and musicState() == .playing) {
         if (music.stopping == null) music.stopping = newFade(frames);
@@ -324,18 +401,20 @@ pub fn stopMusic(fade: f32) void {
     musicStateSnapshot.store(musicState(), .monotonic);
 }
 
-/// 返回整个音乐播放流程的状态快照。
+/// 返回音乐播放状态快照。设备未启用或已关闭时返回 idle。
 pub fn getMusicState() MusicState {
+    if (!sk.audio.isvalid()) return .idle;
     return musicStateSnapshot.load(.monotonic);
 }
 
+fn musicActive() bool {
+    const track = music.current orelse return false;
+    return track.playing or music.fading != null or music.stopping != null;
+}
+
 fn musicState() MusicState {
-    if (music.paused) return .paused;
-    if (music.current) |track| {
-        if (track.playing or music.fading != null or music.stopping != null) {
-            return .playing;
-        }
-    }
+    if (music.pause != .none) return .paused;
+    if (musicActive()) return .playing;
     if (music.pending != null) return .pending;
     return if (music.current != null) .stopped else .idle;
 }
@@ -347,7 +426,7 @@ fn finishMusic() void {
     }
     music.fading = null;
     music.stopping = null;
-    music.paused = false;
+    music.pause = .none;
 }
 
 fn fadeFrames(seconds: f32) u64 {
@@ -369,13 +448,13 @@ pub const Sound = struct {
     };
     source: ?SoundSource = null,
     option: Option = .{},
-    assetId: ?assets.Id = null,
+    assetId: ?Id = null,
 
     frame: f64 = 0,
     version: u32 = 0,
 };
 
-pub const SoundSource = vorbis.Sound;
+const SoundSource = vorbis.Sound;
 pub const SoundHandle = struct { index: u32, version: u32 };
 
 var soundMutex: std.Io.Mutex = .init;
@@ -383,17 +462,26 @@ var soundVolume: std.atomic.Value(f32) = .init(1);
 var sounds: []Sound = &.{};
 var soundVersion: u32 = 0;
 
+fn loadSound(path: []const u8, assetId: Id) SoundEntry {
+    const entry = soundCache.getOrPut(gpa, assetId) catch core.oom();
+    if (entry.found_existing) return entry.value_ptr.*;
+    entry.value_ptr.* = null;
+    // fetch 在后台解码，交付后由音效缓存释放 PCM。
+    fetch.load(path, assetId, soundLoaded, .{ .kind = .sound, .free = false });
+    return null;
+}
+
 /// 音频启用后，提前加载并解码音效，不开始播放。
 pub fn fetchSound(path: []const u8) void {
     if (!sk.audio.isvalid()) return;
-    _ = assets.sound.load(path, soundLoaded);
+    _ = loadSound(path, fetch.id(path)) catch return;
 }
 
 pub fn playSound(path: []const u8) void {
     _ = playSoundOption(path, .{});
 }
 
-/// 音频未启用或没有空闲音效槽位时返回 null。
+/// 音频未启用、资源等待重试或没有空闲音效槽位时返回 null。
 pub fn playSoundOption(path: []const u8, option: Sound.Option) ?SoundHandle {
     if (!sk.audio.isvalid()) return null;
     std.debug.assert(std.math.isFinite(option.pitch) and option.pitch > 0);
@@ -401,11 +489,11 @@ pub fn playSoundOption(path: []const u8, option: Sound.Option) ?SoundHandle {
     var opt = option;
     opt.left = std.math.clamp(opt.left, 0.0, 1.0);
     opt.right = std.math.clamp(opt.right, 0.0, 1.0);
-    const id = assets.id(path);
-    const source = assets.sound.load(path, soundLoaded);
+    const id = fetch.id(path);
+    const source = loadSound(path, id) catch return null;
 
-    soundMutex.lockUncancelable(assets.io);
-    defer soundMutex.unlock(assets.io);
+    soundMutex.lockUncancelable(io);
+    defer soundMutex.unlock(io);
 
     const index = allocSoundIndex() orelse return null;
     soundVersion +%= 1;
@@ -418,22 +506,28 @@ pub fn playSoundOption(path: []const u8, option: Sound.Option) ?SoundHandle {
     return .{ .index = index, .version = soundVersion };
 }
 
-/// 资产层在主线程通知就绪，启动等待同一资源的全部音效。
-fn soundLoaded(assetId: assets.Id, source: SoundSource) void {
-    soundMutex.lockUncancelable(assets.io);
-    defer soundMutex.unlock(assets.io);
+/// 在主线程启动或取消等待同一资源的全部音效。
+fn soundLoaded(index: u64, path: [:0]const u8, result: fetch.Result) void {
+    const assetId: Id = @intCast(index);
+    const source = if (result) |content| content.sound else |_| null;
+    if (source) |ready| {
+        warnSampleRate(path, ready.sampleRate, @intCast(sk.audio.sampleRate()));
+    }
+    soundCache.getPtr(assetId).?.* = source orelse error.LoadFailed;
+
+    soundMutex.lockUncancelable(io);
+    defer soundMutex.unlock(io);
     for (sounds) |*sound| {
-        if (sound.source == null and sound.assetId == assetId) {
-            sound.source = source;
-        }
+        if (sound.source != null or sound.assetId != assetId) continue;
+        if (source) |ready| sound.source = ready else sound.* = .{};
     }
 }
 
 /// 停止播放或取消等待中的音效实例。过期句柄不影响当前音效。
 pub fn stopSound(handle: SoundHandle) void {
     if (!sk.audio.isvalid()) return;
-    soundMutex.lockUncancelable(assets.io);
-    defer soundMutex.unlock(assets.io);
+    soundMutex.lockUncancelable(io);
+    defer soundMutex.unlock(io);
 
     if (handle.index >= sounds.len) return;
     const sound = &sounds[handle.index];
@@ -441,8 +535,9 @@ pub fn stopSound(handle: SoundHandle) void {
 }
 
 pub fn stopSounds() void {
-    soundMutex.lockUncancelable(assets.io);
-    defer soundMutex.unlock(assets.io);
+    if (!sk.audio.isvalid()) return;
+    soundMutex.lockUncancelable(io);
+    defer soundMutex.unlock(io);
     for (sounds) |*sound| sound.* = .{};
 }
 
@@ -461,18 +556,18 @@ export fn audioCallback(b: [*c]f32, frames: i32, channels: i32) void {
 
     const outputChannels: usize = @intCast(channels);
     {
-        musicMutex.lockUncancelable(assets.io);
-        defer musicMutex.unlock(assets.io);
+        musicMutex.lockUncancelable(io);
+        defer musicMutex.unlock(io);
         fillMusic(buffer, outputChannels);
         musicStateSnapshot.store(musicState(), .monotonic);
     }
-    soundMutex.lockUncancelable(assets.io);
-    defer soundMutex.unlock(assets.io);
+    soundMutex.lockUncancelable(io);
+    defer soundMutex.unlock(io);
     fillSound(buffer, outputChannels);
 }
 
 fn fillMusic(buffer: []f32, channels: usize) void {
-    if (music.paused) return;
+    if (music.pause != .none) return;
     if (music.stopping) |*fade| {
         const frames: usize = @intCast(@min(fade.remaining, buffer.len / channels));
         const len = frames * channels;

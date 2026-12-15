@@ -72,16 +72,6 @@ fn relativeAssetPath(b: *std.Build, assets: []const u8, path: []const u8) []cons
     return core.resourcePath(gpa, relative) catch @panic("OOM");
 }
 
-const Metadata = struct {
-    path: []const u8,
-    size: u32,
-    zpkSize: ?u32,
-    crc: u32,
-    files: []const File,
-
-    const File = struct { id: zhu.assets.Id, offset: u32, size: u32 };
-};
-
 // 路径仅供打包时读取和计算哈希，偏移指向资源包内的文件内容。
 const Entry = struct {
     path: []const u8,
@@ -183,20 +173,14 @@ pub fn main(init: std.process.Init) !void {
     std.log.info("packed {} files into {s}", .{ entries.items.len, args[2] });
 
     if (metadata) {
-        const files = try allocator.alloc(Metadata.File, entries.items.len);
-        for (entries.items, files) |entry, *file| {
-            file.* = .{
-                .id = entry.hash,
-                .offset = entry.offset,
-                .size = entry.size,
-            };
-        }
+        const files = try allocator.alloc(zhu.assets.Id, entries.items.len);
+        for (entries.items, files) |entry, *fileId| fileId.* = entry.hash;
         if (std.fs.path.dirname(args[3])) |dir| try cwd.createDirPath(io, dir);
         const file = try cwd.createFile(io, args[3], .{});
         defer file.close(io);
         var buf: [4096]u8 = undefined;
         var out = file.writer(io, &buf);
-        const config: Metadata = .{
+        const config: zhu.assets.Pack = .{
             .path = args[4],
             .size = archiveSize,
             .zpkSize = if (compressed) @intCast(try output.length(io)) else null,

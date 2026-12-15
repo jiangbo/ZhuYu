@@ -1,4 +1,4 @@
-//! 文件加载、资源解码与 zlib 解压：路径去重、资源包和借用切片。
+//! 文件加载、资源解码与 zlib 解压：独立请求、资源包和借用切片。
 //! 原生后台读取和解码，主线程交付结果；Web 在主线程解码。
 //! 基准随 Sokol 依赖更新；升级时检查上游差异并同步适用修复。
 //! 上游基准（floooh/sokol）：
@@ -28,9 +28,7 @@ pub const Pack = struct {
     size: u32,
     zpkSize: ?u32 = null, // 压缩文件大小，包含 ZPK0 包头。
     crc: u32,
-    files: []const File,
-
-    pub const File = struct { id: Id, offset: u32, size: u32 };
+    files: []const Id, // 文件 ID 升序排列，供外置包就绪前二分查找。
 };
 
 pub const Content = union(enum) {
@@ -38,6 +36,7 @@ pub const Content = union(enum) {
     image: image.Image,
     sound: vorbis.Sound,
 };
+pub const Result = anyerror!Content;
 pub const Kind = enum { bytes, zlib, zpk, image, sound };
 pub const Option = struct {
     kind: Kind = .bytes,
@@ -45,17 +44,16 @@ pub const Option = struct {
     // 包内 bytes 仍是借用数据，由资源包管理。
     free: bool = true,
 };
-const LoadHandler = *const fn (u64, [:0]const u8, Content) void;
-const TryHandler = *const fn (u64, [:0]const u8, anyerror!Content) void;
-const Handler = union(enum) { load: LoadHandler, tryLoad: TryHandler };
-const Record = union(enum) { bytes: []const u8, used };
+const Callback = *const fn (u64, [:0]const u8, Result) void;
+const Mode = enum { load, tryLoad };
 
 const Request = struct {
     path: [:0]const u8,
     data: ?[]const u8 = null,
-    packFile: ?Pack.File = null,
+    fileId: Id,
     index: u64,
-    handler: Handler,
+    callback: Callback,
+    mode: Mode,
     option: Option,
     queuedAt: u64,
 };
@@ -63,7 +61,7 @@ const Request = struct {
 const Slot = struct {
     state: std.atomic.Value(enum(u8) { idle, load, failed, done }) = .init(.idle),
     request: Request = undefined,
-    result: anyerror!Content = undefined,
+    result: Result = undefined,
     needsFree: bool = false, // 当前数据是否由槽位负责释放。
 
     fn freeResult(self: *Slot) void {
@@ -80,19 +78,19 @@ const Slot = struct {
 var gpa: Allocator = undefined;
 var io: std.Io = undefined;
 // 仅主线程访问。
-var records: std.AutoHashMapUnmanaged(Id, Record) = .empty;
+var packFiles: std.AutoHashMapUnmanaged(Id, []const u8) = .empty;
 var ownedPacks: std.ArrayList([]const u8) = .empty;
 
-// 只统计 load 请求。等待重试的请求仍占用原路径，重试不重复计数。
+// submitted 只在首次接受 load 时增加，重试沿用同一次提交。
 var panicOnFailure: bool = undefined;
 var submitted: usize = 0;
 var loaded: usize = 0;
+var totalLoaded: usize = 0;
 var failed: std.ArrayList(Request) = .empty;
 var queue: std.ArrayList(Request) = .empty;
 var slotBuffer: [16]Slot = @splat(.{});
 var slots: []Slot = undefined;
 var pack: ?Pack = null;
-var packBytes: ?[]const u8 = null; // 等待文件包就绪的请求借用此切片。
 var zlibBuffer: []u8 = &.{};
 var started: bool = false; // 仅主线程读写加载器生命周期。
 
@@ -115,7 +113,7 @@ pub fn setup(fileIo: std.Io, gpa_: Allocator, option: SetupOption) void {
 pub fn init(pack_: ?Pack) void {
     std.debug.assert(!started);
     const cfg = pack_ orelse return;
-    if (records.contains(id(cfg.path))) @panic("duplicate pack path");
+    if (packFiles.contains(id(cfg.path))) @panic("duplicate pack path");
     load(cfg.path, 0, packLoaded, .{
         .kind = if (cfg.zpkSize != null) .zpk else .bytes,
         .free = false,
@@ -123,10 +121,15 @@ pub fn init(pack_: ?Pack) void {
     pack = cfg;
 }
 
-fn packLoaded(_: u64, path: [:0]const u8, content: Content) void {
+fn packLoaded(_: u64, path: [:0]const u8, result: Result) void {
+    const content = result catch return;
     const bytes = content.bytes;
-    addOwnedPack(bytes, pack.?) catch |err| loadFailed(path, err);
-    packBytes = bytes;
+    const cfg = pack.?;
+    addOwnedPack(bytes, cfg) catch |err| loadFailed(path, err);
+    for (cfg.files) |file| {
+        if (!packFiles.contains(file)) loadFailed(path, error.InvalidAssetPack);
+    }
+    pack = null;
 }
 
 pub fn addZpk(bytes: []const u8) !void {
@@ -180,32 +183,36 @@ pub fn addPack(bytes: []const u8) error{InvalidAssetPack}!void {
     var added: usize = 0;
     for (entries) |*entry| {
         const hash = std.mem.readInt(u32, entry[0..4], .little);
-        const record = records.getOrPut(gpa, hash) catch oom();
-        if (record.found_existing) continue;
+        const file = packFiles.getOrPut(gpa, hash) catch oom();
+        if (file.found_existing) continue;
         const offset = std.mem.readInt(u32, entry[4..8], .little);
         const length = std.mem.readInt(u32, entry[8..12], .little);
-        record.value_ptr.* = .{ .bytes = data[offset..][0..length] };
+        file.value_ptr.* = data[offset..][0..length];
         added += 1;
     }
     std.log.info("asset pack added {} of {} entries", .{ added, fileCount });
 }
 
-pub fn count() usize {
-    return records.count();
-}
-
+/// 游戏用前三项判断全局加载进度和重试时机，包含外置包，不受 tryLoad 影响。
+/// loading 和 failed 都为零时，所有已提交的 load 均已完成。
 pub const Stats = struct {
-    loading: usize, // 含等待外置资源包的请求。
-    loaded: usize, // 累计成功交付的请求。
-    failed: usize, // 等待手动重试的请求。
+    /// 正在排队或执行的 load，含等待外置包的请求。
+    loading: usize,
+    /// 累计成功的 load 次数，重试成功只计一次。
+    loaded: usize,
+    /// 等待手动重试的 load 请求数，同一路径可以有多条。
+    failed: usize,
+    /// 调试面板使用的累计成功次数，包含 load 和 tryLoad，按请求计数。
+    totalLoaded: usize,
 };
 
-/// 主线程查询，包含外置包本身，不统计 tryLoad。
+/// 主线程查询。
 pub fn queryStats() Stats {
     return .{
         .loading = submitted - loaded - failed.items.len,
         .loaded = loaded,
         .failed = failed.items.len,
+        .totalLoaded = totalLoaded,
     };
 }
 
@@ -223,33 +230,24 @@ pub fn retry() void {
     failed.clearRetainingCapacity();
 }
 
-pub fn load(path: []const u8, index: u64, handler: LoadHandler, option: Option) void {
+/// 每次调用独立提交。同路径的新请求不影响已有的失败记录。
+/// 每次可重试的失败都会通知 callback，重试成功后再交付资源。
+pub fn load(path: []const u8, index: u64, cb: Callback, option: Option) void {
     submitted += 1;
-    submit(path, index, .{ .load = handler }, option);
+    submit(path, index, cb, option, .load);
 }
 
-pub fn tryLoad(path: []const u8, index: u64, handler: TryHandler, option: Option) void {
-    submit(path, index, .{ .tryLoad = handler }, option);
+/// 独立交付一次结果，不检查或修改失败队列。
+pub fn tryLoad(path: []const u8, index: u64, cb: Callback, option: Option) void {
+    submit(path, index, cb, option, .tryLoad);
 }
 
 fn loadFailed(path: []const u8, err: anyerror) noreturn {
     std.debug.panic("assets load failed, path: {s}, error: {}", .{ path, err });
 }
 
-// 同一路径只成功加载一次；所有结果由 update 交付。
-// 单项资源卸载涉及异步请求和资源引用的生命周期，等有实际需求时再实现。
-fn submit(path: []const u8, index: u64, handler: Handler, option: Option) void {
-    const fileId = id(path);
-    const entry = records.getOrPut(gpa, fileId) catch oom();
-    var data: ?[]const u8 = null;
-    var packFile: ?Pack.File = null;
-    if (entry.found_existing) {
-        data = switch (entry.value_ptr.*) {
-            .bytes => |bytes| bytes,
-            .used => std.debug.panic("already requested: {s}", .{path}),
-        };
-    } else packFile = findPackFile(fileId);
-    entry.value_ptr.* = .used;
+// 每次提交独立排队，所有结果由 update 在主线程交付。
+fn submit(path: []const u8, index: u64, cb: Callback, opt: Option, mode: Mode) void {
     std.log.info("loading {s}", .{path});
     // 首次请求时启动加载器；Web 通过 JS 发起请求，不创建线程。
     if (!started) {
@@ -257,25 +255,24 @@ fn submit(path: []const u8, index: u64, handler: Handler, option: Option) void {
         started = true;
     }
     queue.append(gpa, .{
+        .fileId = id(path),
         .path = gpa.dupeSentinel(u8, path, 0) catch oom(),
-        .data = data,
-        .packFile = packFile,
         .index = index,
-        .handler = handler,
-        .option = option,
+        .callback = cb,
+        .mode = mode,
+        .option = opt,
         .queuedAt = time.now(),
     }) catch oom();
 }
 
-fn findPackFile(fileId: Id) ?Pack.File {
-    const config = pack orelse return null;
-    const files = config.files;
-    const index = std.sort.binarySearch(Pack.File, files, fileId, struct {
-        fn compare(fid: Id, file: Pack.File) std.math.Order {
-            return std.math.order(fid, file.id);
+fn inPendingPack(fileId: Id) bool {
+    const config = pack orelse return false;
+    const index = std.sort.binarySearch(Id, config.files, fileId, struct {
+        fn compare(a: Id, b: Id) std.math.Order {
+            return std.math.order(a, b);
         }
     }.compare);
-    return files[index orelse return null];
+    return index != null;
 }
 
 // 主线程接收结果并补充请求，回调可以继续提交资源加载。
@@ -293,7 +290,7 @@ pub fn update() void {
                 const raw = slot.result catch unreachable;
                 slot.result = decode(slot, raw.bytes);
             }
-            deliver(request, slot.result, state == .failed);
+            deliver(slot, state == .failed);
             if (request.option.free) slot.freeResult();
             slot.state.store(.idle, .release);
             needWake = true;
@@ -316,43 +313,40 @@ pub fn update() void {
     if (!platform.isWeb and needWake) Native.wake.set(io);
 }
 
-fn deliver(request: Request, result: anyerror!Content, retryable: bool) void {
+fn deliver(slot: *const Slot, retryable: bool) void {
+    const request = slot.request;
     const path = request.path;
-    if (result) |content| {
+    if (slot.result) |_| {
         const ms = time.ms(time.since(request.queuedAt));
         std.log.info("loaded: {s} ({d:.2} ms)", .{ path, ms });
-        switch (request.handler) {
-            .load => |done| {
-                loaded += 1;
-                done(request.index, path, content);
-            },
-            .tryLoad => |done| done(request.index, path, content),
-        }
+        totalLoaded += 1;
+        if (request.mode == .load) loaded += 1;
     } else |err| {
-        if (request.handler == .load) {
+        if (request.mode == .load) {
             // 解码和校验失败不能通过重新请求恢复。
             if (!retryable or panicOnFailure) loadFailed(path, err);
             std.log.err("assets load failed, path: {s}, error: {}", .{ path, err });
             failed.append(gpa, request) catch oom();
+            request.callback(request.index, path, err);
             return;
         }
-        // tryLoad 可在回调中立即重新请求同一路径。
-        const fileId = id(path);
-        if (request.data) |data| {
-            records.getPtr(fileId).?.* = .{ .bytes = data };
-        } else _ = records.remove(fileId);
-        request.handler.tryLoad(request.index, path, err);
     }
+    request.callback(request.index, path, slot.result);
     gpa.free(path);
 }
 
+// 出队时确定数据来源。排队期间注册的包也可用，进入槽位后不再切换。
 fn popReadyRequest() ?Request {
     for (queue.items, 0..) |item, i| {
-        if (item.packFile != null and packBytes == null) continue;
-        var request = queue.orderedRemove(i);
-        if (request.packFile) |file| {
-            request.data = packBytes.?[file.offset..][0..file.size];
+        if (pack) |cfg| {
+            // 外置包自身始终从文件系统或网络读取。
+            if (std.mem.eql(u8, item.path, cfg.path))
+                return queue.orderedRemove(i);
         }
+        const data = packFiles.get(item.fileId);
+        if (data == null and inPendingPack(item.fileId)) continue;
+        var request = queue.orderedRemove(i);
+        request.data = data;
         return request;
     }
     return null;
@@ -374,7 +368,7 @@ pub fn deinit() void {
             slot.freeResult();
         }
     }
-    records.deinit(gpa);
+    packFiles.deinit(gpa);
     for (ownedPacks.items) |bytes| gpa.free(bytes);
     ownedPacks.deinit(gpa);
     gpa.free(zlibBuffer);

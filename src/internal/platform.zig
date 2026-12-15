@@ -10,10 +10,12 @@ const android = @import("android.zig");
 
 const Init = std.process.Init;
 const Io = std.Io;
+const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const print = core.format;
 
 var io: Io = undefined;
+var gpa: Allocator = undefined;
 
 pub const isMobile = builtin.os.tag == .ios or builtin.abi.isAndroid();
 pub const isWeb = builtin.os.tag == .emscripten;
@@ -41,7 +43,7 @@ pub const font = struct {
     pub const Char = extern struct { rect: Rect, advance: f32 };
 
     pub const Buffer = struct {
-        allocator: std.mem.Allocator,
+        allocator: Allocator,
         data: []u8 = &.{},
 
         pub fn resize(self: *Buffer, len: usize) []u8 {
@@ -113,14 +115,14 @@ pub const gamepad = struct {
 
 /// 读取原生资源文件；Android 使用 APK 资源，其他平台使用传入目录。
 /// 返回的缓冲区由调用者释放，Web 不支持同步文件读取。
-pub fn readFile(gpa: std.mem.Allocator, dir: ?Io.Dir, path: [:0]const u8) ![]u8 {
+pub fn readFile(allocator: Allocator, dir: ?Io.Dir, path: [:0]const u8) ![]u8 {
     if (isWeb) @panic("web has no file system");
-    if (builtin.abi.isAndroid()) return android.readAsset(path, gpa);
+    if (builtin.abi.isAndroid()) return android.readAsset(path, allocator);
     const file = try dir.?.openFile(io, path, .{});
     defer file.close(io);
     const size: usize = @intCast(try file.length(io));
-    const data = try gpa.alloc(u8, size);
-    errdefer gpa.free(data);
+    const data = try allocator.alloc(u8, size);
+    errdefer allocator.free(data);
     if (try file.readPositionalAll(io, data, 0) != size) {
         return error.UnexpectedEof;
     }
@@ -131,10 +133,8 @@ pub fn readFile(gpa: std.mem.Allocator, dir: ?Io.Dir, path: [:0]const u8) ![]u8 
 pub const storage = struct {
     const Reader = std.Io.Reader;
     const Writer = std.Io.Writer;
-    const Allocator = std.mem.Allocator;
     const ArenaAllocator = std.heap.ArenaAllocator;
 
-    var gpa: Allocator = undefined;
     // 初始化时复制路径，避免保存启动环境变量中的借用切片。
     var pathBuffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var dataPath: []const u8 = "";
@@ -383,11 +383,10 @@ pub const DateTime = extern struct {
 };
 
 // POSIX 平台在启动时读取时区设置。
-/// 保存共用 IO，并按应用名称初始化用户数据存储。
-pub fn setup(info: Init, gpa: std.mem.Allocator, dir: ?[]const u8) void {
-    io = info.io;
+/// 保存平台共用的 IO 和分配器，按需初始化用户数据存储。
+pub fn setup(info: Init, gpa_: Allocator, dir: ?[]const u8) void {
+    io, gpa = .{ info.io, gpa_ };
     if (dir) |name| {
-        storage.gpa = gpa;
         storage.dataPath = backend.dataPath(info, name, &storage.pathBuffer);
     }
     switch (builtin.os.tag) {
@@ -408,6 +407,28 @@ pub fn localTime(value: std.Io.Timestamp) DateTime {
         .emscripten => @import("web.zig").localTime(seconds),
         else => @compileError("local time is not supported on this platform"),
     };
+}
+
+// Sokol 的 free 不传长度，在指针前保存分配长度并保持 C 对齐。
+const cAlign = std.mem.Alignment.of(std.c.max_align_t);
+const headerSize = std.mem.alignForward(usize, @sizeOf(usize), cAlign.toByteUnits());
+
+fn sokolAlloc(len: usize, _: ?*anyopaque) callconv(.c) ?*anyopaque {
+    if (len == 0) return null;
+    const size = std.math.add(usize, headerSize, len) catch return null;
+    const base = gpa.rawAlloc(size, cAlign, @returnAddress()) orelse return null;
+    @as(*usize, @ptrCast(@alignCast(base))).* = size;
+    return @ptrCast(base + headerSize);
+}
+
+fn sokolFree(ptr: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    const base = @as([*]u8, @ptrCast(ptr orelse return)) - headerSize;
+    const size: *const usize = @ptrCast(@alignCast(base));
+    gpa.rawFree(base[0..size.*], cAlign, @returnAddress());
+}
+
+pub fn sokolAllocator(comptime T: type) T {
+    return .{ .alloc_fn = sokolAlloc, .free_fn = sokolFree };
 }
 
 pub fn run(desc: sk.app.Desc, disableIME: bool) void {

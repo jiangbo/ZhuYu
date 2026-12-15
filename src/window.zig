@@ -36,6 +36,8 @@ pub const Callbacks = struct {
     init: ?fn (std.mem.Allocator) void = null,
     event: fn (*const Event) void = handleEvent,
     frame: fn (f32) void,
+    /// 进入清理回调时音频已关闭，仍可调用音乐和音效的停止接口。
+    /// 资产和图形设备仍然有效，可释放游戏持有的资源。
     deinit: ?fn () void = null,
 };
 
@@ -78,7 +80,7 @@ pub fn run(title: [:0]const u8, size_: Vector2, comptime option: Option) void {
             .{ .native_event_cb = platform.backend.gamepad.handleEvent }
         else
             .{},
-        .allocator = assets.sokolAllocator(sk.app.Allocator),
+        .allocator = platform.sokolAllocator(sk.app.Allocator),
         .high_dpi = true,
         .enable_clipboard = option.enableClipboard and !platform.isMobile,
         .logger = .{ .func = sk.log.func },
@@ -124,6 +126,8 @@ fn Handler(comptime option: Option) type {
         }
 
         fn deinit() callconv(.c) void {
+            // 先停止混音，游戏才能安全释放音效缓冲区和自定义回调依赖的数据。
+            if (sk.audio.isvalid()) audio.deinit();
             if (callbacks.deinit) |func| func();
             if (option.gamepad) gamepad.deinit();
             windowDeinit();
@@ -137,7 +141,7 @@ fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
     sk.gfx.setup(.{
         .environment = sk.glue.environment(),
         .logger = .{ .func = sk.log.func },
-        .allocator = assets.sokolAllocator(sk.gfx.Allocator),
+        .allocator = platform.sokolAllocator(sk.gfx.Allocator),
     });
     return assets.init(pack);
 }
@@ -169,7 +173,6 @@ fn endFrame(start: u64) void {
 }
 
 fn windowDeinit() void {
-    if (sk.audio.isvalid()) audio.deinit();
     assets.deinit();
     sk.gfx.shutdown();
     if (builtin.abi.isAndroid()) platform.backend.threaded.deinit();

@@ -57,7 +57,8 @@ pub const assets = struct {
     pub const loadIcon = assetsMod.loadIcon;
 
     pub const LoadStats = fetchMod.Stats;
-    /// 主线程查询，统计外置包和普通加载请求，不包含 tryLoad。
+    /// 主线程查询。游戏用 loading 和 failed 判断是否就绪，二者均为零即可。
+    /// 外置包计入普通加载进度。tryLoad 只计入调试用的 totalLoaded。
     pub const queryLoadStats = fetchMod.queryStats;
     /// 主线程按失败顺序取路径，索引小于 queryLoadStats().failed。
     /// 返回值借用到下一次 retry() 或引擎销毁为止。
@@ -92,8 +93,8 @@ pub const touch = struct {
 pub const audio = struct {
     pub const InitOption = audioMod.InitOption;
     pub const Sound = audioMod.Sound;
+    /// 启用音频设备。引擎在窗口清理回调前关闭音频，届时可释放音效缓冲区。
     pub const init = audioMod.init;
-    pub const deinit = audioMod.deinit;
     pub const setPaused = audioMod.setPaused;
     pub const setVolume = audioMod.setVolume;
     pub const changeVolume = audioMod.changeVolume;
@@ -237,6 +238,7 @@ pub const SetupOption = struct {
 /// 配置引擎依赖；指定 storage 时同时初始化用户数据存储。
 pub fn setup(info: std.process.Init, option: SetupOption) void {
     const gpa = assetsMod.setup(info.io, info.gpa, option.fetch);
+    audioMod.setup(info.io, gpa);
     platform.setup(info, gpa, option.storage);
     window.key.mayNotHave = platform.mayNotHaveKeyboard();
     if (window.key.mayNotHave) window.lastDevice = .touch;

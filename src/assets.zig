@@ -1,4 +1,4 @@
-//! assets 是引擎的资源所有者，统一管理所有资源的加载、缓存和释放。
+//! 管理图形和字体资源，提供文件加载接口和资产统计。
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("options");
@@ -16,7 +16,6 @@ const Image = graphics.Image;
 const Color = graphics.Color;
 const Vector2 = @import("internal/math.zig").Vector2;
 const Filter = graphics.Filter;
-const Path = []const u8;
 const HashMap = std.AutoHashMapUnmanaged;
 pub const Pack = fetch.Pack;
 
@@ -75,8 +74,6 @@ pub fn update() void {
 pub fn deinit() void {
     imageCache.deinit(gpa);
     atlas.cache.deinit(gpa);
-    sound.deinit();
-    music.deinit();
     fetch.deinit();
     font.deinit();
     vertex.list.deinit(gpa);
@@ -87,7 +84,7 @@ pub fn deinit() void {
 
 pub const ImageOption = struct { filter: Filter = .nearest };
 
-pub fn loadImage(path: Path, size: Vector2, option: ImageOption) Image {
+pub fn loadImage(path: []const u8, size: Vector2, option: ImageOption) Image {
     const entry = imageCache.getOrPut(gpa, id(path)) catch oom();
     if (entry.found_existing) {
         std.debug.assert(entry.value_ptr.filter == option.filter);
@@ -141,7 +138,7 @@ pub fn createCircle(diameter: u16) Image {
 pub const Id = fetch.Id;
 pub const id = fetch.id;
 
-pub fn getImage(comptime path: Path) ?graphics.Image {
+pub fn getImage(comptime path: []const u8) ?graphics.Image {
     return getImageById(id(path));
 }
 
@@ -498,7 +495,8 @@ pub const atlas = struct {
         }
     }
 
-    fn handler(index: u64, _: [:0]const u8, content: Content) void {
+    fn handler(index: u64, _: [:0]const u8, result: fetch.Result) void {
+        const content = result catch return;
         const decoded = content.image;
         const pageIndex: PageIndex = @bitCast(index);
         const atlasView = imageCache.get(pageIndex.atlasId).?.view;
@@ -525,55 +523,60 @@ pub const atlas = struct {
 
 pub const Icon = decoder.Image;
 const IconHandler = fn (u64, Icon) void;
-pub fn loadIcon(path: Path, handle: u64, handler: IconHandler) void {
+pub fn loadIcon(path: []const u8, handle: u64, handler: IconHandler) void {
     fetch.load(path, handle, struct {
-        fn callback(index: u64, _: [:0]const u8, content: Content) void {
+        fn callback(index: u64, _: [:0]const u8, result: fetch.Result) void {
+            const content = result catch return;
             handler(index, content.image);
         }
     }.callback, .{ .kind = .image });
 }
 
 const BytesHandler = fn (u64, []const u8) void;
+const TryLoadHandler = fn (u64, anyerror![]const u8) void;
 
 /// 异步加载原始字节，字节仅在回调期间有效。
-pub fn loadBytes(path: Path, handle: u64, handler: BytesHandler) void {
+pub fn loadBytes(path: []const u8, handle: u64, handler: BytesHandler) void {
     loadFile(path, handle, handler, .bytes);
 }
 
 /// 异步加载并解压 zlib；字节仅在回调期间有效，需要保留时自行复制。
-pub fn loadZlib(path: Path, handle: u64, handler: BytesHandler) void {
+pub fn loadZlib(path: []const u8, handle: u64, handler: BytesHandler) void {
     loadFile(path, handle, handler, .zlib);
 }
 
 /// 加载文件，解压以 .zlib 结尾的数据，字节仅在回调期间有效。
-pub fn load(path: Path, handle: u64, handler: BytesHandler) void {
+pub fn load(path: []const u8, handle: u64, handler: BytesHandler) void {
     loadFile(path, handle, handler, fileKind(path));
 }
 
 /// 在主线程交付字节或错误，解压以 .zlib 结尾的数据。
+/// 独立于全局进度和重试队列，同路径有失败请求时也可使用。
 /// 字节仅在回调期间有效，失败后可以在回调中重试同一路径。
-pub fn tryLoad(path: Path, handle: u64, done: fn (u64, anyerror![]const u8) void) void {
+pub fn tryLoad(path: []const u8, handle: u64, done: TryLoadHandler) void {
     fetch.tryLoad(path, handle, struct {
-        fn callback(index: u64, _: [:0]const u8, result: anyerror!Content) void {
+        fn callback(index: u64, _: [:0]const u8, result: fetch.Result) void {
             const content = result catch |err| return done(index, err);
             done(index, content.bytes);
         }
     }.callback, .{ .kind = fileKind(path) });
 }
 
-fn loadFile(path: Path, handle: u64, handler: BytesHandler, kind: fetch.Kind) void {
+fn loadFile(path: []const u8, handle: u64, cb: BytesHandler, kind: fetch.Kind) void {
     fetch.load(path, handle, struct {
-        fn done(index: u64, _: [:0]const u8, content: Content) void {
-            handler(index, content.bytes);
+        fn done(index: u64, _: [:0]const u8, result: fetch.Result) void {
+            const content = result catch return;
+            cb(index, content.bytes);
         }
     }.done, .{ .kind = kind });
 }
 
-fn fileKind(path: Path) fetch.Kind {
+fn fileKind(path: []const u8) fetch.Kind {
     return if (std.mem.endsWith(u8, path, ".zlib")) .zlib else .bytes;
 }
 
-fn loadImageHandler(index: u64, path: [:0]const u8, content: Content) void {
+fn loadImageHandler(index: u64, path: [:0]const u8, result: fetch.Result) void {
+    const content = result catch return;
     const decoded = content.image;
     const imageView: sk.gfx.View = .{ .id = @intCast(index) };
 
@@ -592,89 +595,6 @@ fn loadImageHandler(index: u64, path: [:0]const u8, content: Content) void {
     std.debug.assert(image.size.x == width);
     std.debug.assert(image.size.y == height);
 }
-
-fn warnSampleRate(path: Path, rate: u32, outputRate: u32) void {
-    if (rate != outputRate) {
-        std.log.warn("audio sample rate differs: {s} is {} Hz, output is {} Hz", .{
-            path, rate, outputRate,
-        });
-    }
-}
-
-pub const sound = struct {
-    pub const Source = @import("audio.zig").SoundSource;
-    pub const Handler = fn (Id, Source) void;
-
-    var cache: HashMap(Id, ?Source) = .empty;
-
-    fn deinit() void {
-        var iterator = cache.valueIterator();
-        while (iterator.next()) |value| {
-            if (value.*) |source| source.deinit(gpa);
-        }
-        cache.deinit(gpa);
-    }
-
-    pub fn load(path: Path, handler: Handler) ?Source {
-        const assetId = id(path);
-        const entry = cache.getOrPut(gpa, assetId) catch oom();
-        if (entry.found_existing) return entry.value_ptr.*;
-
-        entry.value_ptr.* = null;
-        // 缓存命中直接返回资源，首次加载通过回调交付。
-        fetch.load(path, assetId, struct {
-            fn callback(index: u64, file: [:0]const u8, content: Content) void {
-                const source = content.sound;
-                const rate: u32 = @intCast(sk.audio.sampleRate());
-                warnSampleRate(file, source.sampleRate, rate);
-                const loadedId: Id = @intCast(index);
-                cache.getPtr(loadedId).?.* = source;
-                handler(loadedId, source);
-            }
-        }.callback, .{ .kind = .sound, .free = false });
-        return cache.get(assetId).?;
-    }
-};
-
-pub const music = struct {
-    pub const Source = @import("audio.zig").MusicSource;
-    pub const Handler = fn (Id, Source) void;
-
-    var cache: HashMap(Id, ?Source) = .empty;
-
-    pub fn load(path: Path, handler: Handler) ?Source {
-        const assetId = id(path);
-        const entry = cache.getOrPut(gpa, assetId) catch oom();
-        if (entry.found_existing) return entry.value_ptr.*;
-
-        entry.value_ptr.* = null;
-        // 缓存命中直接返回资源，首次加载通过回调交付。
-        fetch.load(path, assetId, struct {
-            fn callback(index: u64, file: [:0]const u8, content: Content) void {
-                const rate: u32 = @intCast(sk.audio.sampleRate());
-                const source = Source.init(gpa, file, content.bytes, rate) catch |err|
-                    panicFmt("music init failed: {s}: {}", .{ file, err });
-                if (source == .vorbis) {
-                    warnSampleRate(file, source.vorbis.sampleRate, rate);
-                }
-                const loadedId: Id = @intCast(index);
-                cache.getPtr(loadedId).?.* = source;
-                handler(loadedId, source);
-            }
-        }.callback, .{});
-        return cache.get(assetId).?;
-    }
-
-    pub fn deinit() void {
-        var iterator = cache.valueIterator();
-        while (iterator.next()) |value| {
-            if (value.*) |source| source.deinit(gpa);
-        }
-        cache.deinit(gpa);
-    }
-};
-
-const Content = fetch.Content;
 
 // 本帧提交的字形数和顶点数。
 pub const FrameStats = struct {
@@ -697,9 +617,8 @@ pub const FontStats = struct {
 // 当前资源总量与内存统计；内存峰值从初始化开始累计。
 pub const TotalStats = struct {
     image: usize,
+    /// 累计成功加载次数，与 LoadStats.totalLoaded 一致，包含 tryLoad。
     file: usize,
-    sound: usize,
-    music: usize,
     textureBytes: usize, // 纹理存储的估算字节数。
     vertexCapacity: usize, // 当前 CPU 顶点暂存区可容纳的顶点数量。
     memoryUsed: usize, // 当前分配的字节数。
@@ -711,9 +630,7 @@ pub fn queryTotalStats() TotalStats {
     const memory = &counter.?;
     return .{
         .image = imageCache.count(),
-        .file = fetch.count(),
-        .sound = sound.cache.count(),
-        .music = music.cache.count(),
+        .file = fetch.queryStats().totalLoaded,
         .textureBytes = gpu.textureBytes,
         .vertexCapacity = vertex.list.capacity,
         .memoryUsed = memory.used.load(.monotonic),
@@ -736,15 +653,15 @@ const StaticFont = struct {
     var arena: ?std.heap.ArenaAllocator = null;
     var option: union(enum) { bitmap: BitmapOption, msdf: MsdfOption } = undefined;
 
-    pub fn loadBitmap(path: Path, opt: BitmapOption) void {
+    pub fn loadBitmap(path: []const u8, opt: BitmapOption) void {
         doLoad(path, .{ .bitmap = opt });
     }
 
-    pub fn loadMsdf(path: Path, opt: MsdfOption) void {
+    pub fn loadMsdf(path: []const u8, opt: MsdfOption) void {
         doLoad(path, .{ .msdf = opt });
     }
 
-    fn doLoad(path: Path, opt: @TypeOf(option)) void {
+    fn doLoad(path: []const u8, opt: @TypeOf(option)) void {
         std.debug.assert(arena == null);
         std.debug.assert(!text.isReady());
         arena = .init(gpa);
@@ -915,40 +832,3 @@ const DynamicFont = struct {
 };
 
 var counter: ?core.Counter = null;
-
-fn sk_alloc(len: usize, _: ?*anyopaque) callconv(.c) ?*anyopaque {
-    return alloc(gpa, len);
-}
-
-fn sk_free(ptr: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
-    free(gpa, ptr);
-}
-
-// C 的 free 不传长度，所以在返回指针前面存一份长度。
-const cAlign = std.mem.Alignment.of(std.c.max_align_t);
-const cHeaderSize = std.mem.alignForward(usize, //
-    @sizeOf(usize), @alignOf(std.c.max_align_t));
-
-fn cSlice(ptr: *anyopaque) []align(@alignOf(std.c.max_align_t)) u8 {
-    const base = @as([*]u8, @ptrCast(ptr)) - cHeaderSize;
-    const header: *usize = @ptrCast(@alignCast(base));
-    return @alignCast(base[0 .. cHeaderSize + header.*]);
-}
-
-fn alloc(gpa_: Allocator, len: usize) ?*anyopaque {
-    if (len == 0) return null;
-    const base = gpa_.rawAlloc(cHeaderSize + len, //
-        cAlign, @returnAddress()) orelse return null;
-    @as(*usize, @ptrCast(@alignCast(base))).* = len;
-    return @ptrCast(base + cHeaderSize);
-}
-
-fn free(gpa_: Allocator, ptr: ?*anyopaque) void {
-    const p = ptr orelse return;
-    gpa_.rawFree(cSlice(p), cAlign, @returnAddress());
-}
-
-// Sokol 统一使用资源模块的分配器。
-pub fn sokolAllocator(comptime T: type) T {
-    return .{ .alloc_fn = sk_alloc, .free_fn = sk_free };
-}
