@@ -220,11 +220,12 @@ pub fn main(init: std.process.Init) !void {
         try writer.interface.writeAll(ast.getNodeSource(node.getAstNode(&tree)));
     }
 
+    var output = Output{ .io = io, .gpa = gpa };
     var listed: ?core.Manifest = null;
     if (config.atlas) |a| {
         if (a.items) |items| listed = try core.imageManifest(gpa, items, cfg);
         try index.fieldPrefix("atlas");
-        try atlas.convert(io, gpa, .{
+        output.ids = try atlas.convert(io, gpa, .{
             .input = a.input,
             .output = assetsPath,
             .include = a.include,
@@ -238,7 +239,9 @@ pub fn main(init: std.process.Init) !void {
         }, listed, &serializer);
     }
 
-    var output = Output{ .io = io, .gpa = gpa };
+    const hasFont = config.font != null or config.msdf != null;
+    if (hasFont) try output.checkFiles("assets/font");
+    if (config.icon != null) _ = try output.ids.add(gpa, "icon.ico", .shared);
     if (config.audio) |a| {
         const dir = "audio";
         const opts = audio.Options{
@@ -368,6 +371,24 @@ const Output = struct {
     io: std.Io,
     gpa: Allocator,
     files: std.ArrayList(File) = .empty,
+    ids: core.AssetIds = .{},
+
+    // 改名完成后按运行时路径检查，包含未命名文件和多个名称共用的文件。
+    fn checkFiles(self: *Output, root: String) !void {
+        const io = self.io;
+        const gpa = self.gpa;
+        var dir = try Dir.cwd().openDir(io, root, .{ .iterate = true });
+        defer dir.close(io);
+        var walker = try dir.walk(gpa);
+        defer walker.deinit();
+        const folder = std.fs.path.basename(root);
+        while (try walker.next(io)) |entry| {
+            if (entry.kind != .file) continue;
+            const path = try std.mem.join(gpa, "/", &.{ folder, entry.path });
+            std.mem.replaceScalar(u8, path, std.fs.path.sep, '/');
+            _ = try self.ids.add(gpa, path, .shared);
+        }
+    }
 
     // 未命名文件保留转换后的相对路径。只对命名文件计算内容哈希并就地改名。
     fn nameFiles(self: *Output, root: String, names: *Names) !void {
@@ -401,6 +422,7 @@ const Output = struct {
                 else => return err,
             };
         }
+        try self.checkFiles(root);
     }
 
     fn writeIndex(self: *Output, index: *Index, key: String) !void {

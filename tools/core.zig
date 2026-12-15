@@ -127,6 +127,33 @@ pub fn validPath(path: []const u8) bool {
     return true;
 }
 
+// 用运行时的资源 ID 检查路径。借用路径直到本次构建结束。
+pub const AssetIds = struct {
+    const assets = @import("zhu").assets;
+    const Id = assets.Id;
+    const Mode = enum { unique, shared };
+
+    paths: std.AutoHashMapUnmanaged(Id, []const u8) = .empty,
+
+    pub fn add(self: *AssetIds, gpa: Allocator, path: []const u8, mode: Mode) !Id {
+        const id = assets.id(path);
+        const entry = try self.paths.getOrPut(gpa, id);
+        if (!entry.found_existing) {
+            entry.value_ptr.* = path;
+            return id;
+        }
+
+        const previous = entry.value_ptr.*;
+        if (std.mem.eql(u8, previous, path)) {
+            if (mode == .shared) return id;
+            std.log.err("duplicate asset key: {s}", .{path});
+            return error.DuplicateAssetPath;
+        }
+        std.log.err("asset ID collision ({x}): {s}, {s}", .{ id, previous, path });
+        return error.AssetHashConflict;
+    }
+};
+
 pub const PathRules = struct {
     include: []const []const u8,
     exclude: []const []const u8,

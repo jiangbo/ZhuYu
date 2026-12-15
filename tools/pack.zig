@@ -105,17 +105,10 @@ pub fn main(init: std.process.Init) !void {
 
     var entries: std.ArrayList(Entry) = .empty;
     // 写入产物前检查路径哈希，发生冲突时指出两个文件。
-    var pathsByHash: std.AutoHashMapUnmanaged(zhu.assets.Id, []const u8) = .empty;
+    var ids: core.AssetIds = .{};
     while (try walker.next(io)) |file| {
         const path = try core.resourcePath(allocator, file.path);
-        const hash = zhu.assets.id(path);
-        const entry = try pathsByHash.getOrPut(allocator, hash);
-        if (entry.found_existing) {
-            const other = entry.value_ptr.*;
-            std.log.err("hash {x} collision: {s}, {s}", .{ hash, other, path });
-            return error.AssetHashConflict;
-        }
-        entry.value_ptr.* = path;
+        const hash = try ids.add(allocator, path, .unique);
         try entries.append(allocator, .{ .path = path, .hash = hash });
     }
     std.mem.sort(Entry, entries.items, {}, Entry.lessThan);

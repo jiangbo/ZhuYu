@@ -200,7 +200,7 @@ const Scan = struct {
     gpa: std.mem.Allocator,
     maxSize: u32,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
-    ids: std.AutoHashMapUnmanaged(zhu.assets.Id, []const u8) = .empty,
+    ids: core.AssetIds = .{},
 
     fn file(self: *Scan, dir: std.Io.Dir, entry: core.ImageEntry) !void {
         const path = entry.path;
@@ -225,14 +225,11 @@ const Scan = struct {
             std.log.err("invalid atlas name: {s}", .{name});
             return error.InvalidImageName;
         }
-        const id = zhu.assets.id(name);
-        const result = try self.ids.getOrPut(self.gpa, id);
-        if (result.found_existing) {
-            const previous = result.value_ptr.*;
-            std.log.err("asset hash conflict: {s}, {s} ({x})", .{ previous, name, id });
-            return error.AssetHashConflict;
-        }
-        result.value_ptr.* = name;
+        // 网格按枚举索引取帧，名称哈希只用于排序。
+        const id = if (region.grid == null)
+            try self.ids.add(self.gpa, name, .unique)
+        else
+            zhu.assets.id(name);
         const rect = region.rect;
         if (rect.w == 0 or rect.h == 0 or rect.w > image.width -| rect.x or
             rect.h > image.height -| rect.y)
@@ -289,7 +286,7 @@ pub fn main(init: std.process.Init) !void {
     var buffer: [4096]u8 = undefined;
     var writer = file.file.writer(init.io, &buffer);
     var serializer = std.zon.Serializer{ .writer = &writer.interface };
-    try convert(init.io, gpa, .{
+    _ = try convert(init.io, gpa, .{
         .input = config.input,
         .manifest = config.manifest,
         .include = config.include,
@@ -323,7 +320,7 @@ pub fn convert(
     options: Options,
     listed: ?core.Manifest,
     serializer: *std.zon.Serializer,
-) !void {
+) !core.AssetIds {
     if (options.pngquant) |q| try q.validate();
     const cwd = std.Io.Dir.cwd();
     var input = try cwd.openDir(io, options.input, .{ .iterate = true });
@@ -335,19 +332,25 @@ pub fn convert(
         .maxSize = options.maxSize,
     };
     try scanFiles(&scan, input, options, listed);
-    if (scan.entries.items.len == 0) {
+    const entries = scan.entries.items;
+    if (entries.len == 0) {
         std.log.err("no PNG files found in {s}", .{options.input});
         return error.NoPngFiles;
     }
 
-    std.mem.sortUnstable(Entry, scan.entries.items, {}, struct {
+    std.mem.sortUnstable(Entry, entries, {}, struct {
         fn lessThan(_: void, a: Entry, b: Entry) bool {
-            return a.id < b.id;
+            if (a.id != b.id) return a.id < b.id;
+            return std.mem.lessThan(u8, a.name, b.name);
         }
     }.lessThan);
 
     var unique: std.array_hash_map.Custom(Source, void, Pixels, true) = .empty;
-    for (scan.entries.items) |entry| {
+    for (entries, 0..) |entry, i| {
+        if (i > 0 and std.mem.eql(u8, entries[i - 1].name, entry.name)) {
+            std.log.err("duplicate atlas name: {s}", .{entry.name});
+            return error.DuplicateAssetPath;
+        }
         for (entry.cells) |*cell| {
             if (cell.pixelSize().x == 0) continue;
             cell.block = (try unique.getOrPut(gpa, cell.*)).index;
@@ -385,11 +388,13 @@ pub fn convert(
     defer layout.deinit(gpa);
     try writeAtlas(io, gpa, .{
         .serializer = serializer,
+        .ids = &scan.ids,
         .options = options,
-        .entries = scan.entries.items,
+        .entries = entries,
         .blocks = blocks,
         .layout = layout,
     });
+    return scan.ids;
 }
 
 fn scanFiles(
@@ -418,6 +423,7 @@ fn scanFiles(
 
 // 两种输出共用本次装箱结果。
 const AtlasOutput = struct {
+    ids: *core.AssetIds,
     serializer: *std.zon.Serializer,
     options: Options,
     entries: []const Entry,
@@ -543,6 +549,9 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         entry.value_ptr.* = @intCast(layer);
         paths[layer] = path;
     }
+
+    // 页面与子图共用 imageCache，合并重复页面后再检查。
+    for (paths[0..layerCount]) |path| _ = try output.ids.add(gpa, path, .unique);
 
     var images: std.ArrayList(Image) = .empty;
     var imageNames: std.ArrayList([]const u8) = .empty;
