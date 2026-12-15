@@ -8,7 +8,11 @@ const Dir = std.Io.Dir;
 const Allocator = std.mem.Allocator;
 
 pub const Options = struct {
-    input: []const u8 = "raw-assets/audio", // 相对于游戏项目，递归扫描。
+    input: []const u8 = "raw-assets/audio", // 相对于游戏项目。
+    /// 相对于 input；null 扫描目录，非 null 时优先处理列出的文件。
+    files: ?[]const []const u8 = null,
+    include: []const []const u8 = &.{}, // 有清单时仅额外扫描这些路径。
+    exclude: []const []const u8 = &.{}, // 只筛选扫描结果，不排除清单中的文件。
     output: []const u8 = "audio", // 相对于 assets 的专用输出目录，生成前清空。
     rate: u32 = 44100, // MP3/WAV/OGG 的目标采样率，需与游戏输出一致。
     channels: ?enum(u8) { mono = 1, stereo = 2 } = null, // 默认保留源声道数。
@@ -25,6 +29,9 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     const config = b.addOptions();
     const channels = if (options.channels) |ch| @backingInt(ch) else null;
     config.addOption([]const u8, "input", input);
+    config.addOption(?[]const []const u8, "files", options.files);
+    config.addOption([]const []const u8, "include", options.include);
+    config.addOption([]const []const u8, "exclude", options.exclude);
     config.addOption([]const u8, "output", options.output);
     config.addOption(u32, "rate", options.rate);
     config.addOption(?u8, "channels", channels);
@@ -56,6 +63,9 @@ pub fn main(init: std.process.Init) !void {
     const options = @import("options");
     try convert(io, gpa, .{
         .input = options.input,
+        .files = options.files,
+        .include = options.include,
+        .exclude = options.exclude,
         .output = options.output,
         .rate = options.rate,
         .channels = if (options.channels) |n| @fromBackingInt(n) else null,
@@ -89,18 +99,39 @@ pub fn convert(io: std.Io, gpa: Allocator, options: Options) !void {
     const cwd = Dir.cwd();
     var input = try cwd.openDir(io, options.input, .{ .iterate = true });
     defer input.close(io);
-    var walker = try input.walk(gpa);
-    defer walker.deinit();
+
+    var files: std.StringHashMapUnmanaged(void) = .empty;
+    defer files.deinit(gpa);
+    if (options.files) |listed| {
+        for (listed) |path| {
+            if (!core.validPath(path)) return error.InvalidAudioPath;
+            const entry = try files.getOrPut(gpa, path);
+            if (entry.found_existing) {
+                std.log.err("duplicate audio path: {s}", .{path});
+                return error.DuplicateAudioPath;
+            }
+        }
+    }
+    if (options.files == null or options.include.len != 0) {
+        const rules = core.PathRules.init(options.include, options.exclude);
+        var walker = try rules.walk(input, gpa);
+        defer walker.deinit(io);
+        while (try walker.next(io)) |entry| {
+            const path = try core.resourcePath(gpa, entry.path);
+            try files.put(gpa, path, {});
+        }
+    }
 
     const output = try core.resetOutput(io, gpa, options.output);
     var converted: usize = 0;
     var copied: usize = 0;
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        const extension = std.fs.path.extension(entry.path);
+    var paths = files.keyIterator();
+    while (paths.next()) |key| {
+        const path = key.*;
+        const extension = std.fs.path.extension(path);
         const ogg = std.ascii.eqlIgnoreCase(extension, ".ogg");
-        const source = try std.fs.path.join(gpa, &.{ options.input, entry.path });
-        const relative = try outputName(gpa, entry.path);
+        const source = try std.fs.path.join(gpa, &.{ options.input, path });
+        const relative = try outputName(gpa, path);
         const destination = try std.fs.path.join(gpa, &.{ output, relative });
         try cwd.createDirPath(io, std.fs.path.dirname(destination).?);
 
@@ -147,12 +178,12 @@ pub fn convert(io: std.Io, gpa: Allocator, options: Options) !void {
             try argv.appendSlice(gpa, &.{ "-fflags", "+bitexact", destination });
             _ = try run(gpa, io, argv.items);
             converted += 1;
-            std.log.info("converted {s} -> {s}", .{ entry.path, relative });
+            std.log.info("converted {s} -> {s}", .{ path, relative });
         } else {
             // MIDI 和其他格式原样保留；与转码结果同名时直接报错。
             try cwd.copyFile(source, cwd, destination, io, .{ .replace = false });
             copied += 1;
-            std.log.info("copied {s}", .{entry.path});
+            std.log.info("copied {s}", .{path});
         }
     }
     std.log.info("converted {} files, copied {} files, rate={s}", .{

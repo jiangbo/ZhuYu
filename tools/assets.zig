@@ -64,7 +64,9 @@ const Config = struct {
     } = null,
     audio: ?struct {
         input: String = "raw-assets/audio",
-        items: []const Item = &.{},
+        items: ?[]const Item = null,
+        include: []const String = &.{},
+        exclude: []const String = &.{},
         rate: u32 = 44100,
         channels: @FieldType(audio.Options, "channels") = null,
         quality: ?i8 = null,
@@ -244,8 +246,12 @@ pub fn main(init: std.process.Init) !void {
     if (config.icon != null) _ = try output.ids.add(gpa, "icon.ico", .shared);
     if (config.audio) |a| {
         const dir = "audio";
+        const files = if (a.items) |items| try gpa.alloc(String, items.len) else null;
         const opts = audio.Options{
             .input = a.input,
+            .files = files,
+            .include = a.include,
+            .exclude = a.exclude,
             .output = dir,
             .rate = a.rate,
             .channels = a.channels,
@@ -257,10 +263,11 @@ pub fn main(init: std.process.Init) !void {
         var names: Names = .{};
         var input = try cwd.openDir(io, a.input, .{});
         defer input.close(io);
-        for (a.items) |item| {
+        for (a.items orelse &.{}, 0..) |item, i| {
             if (!core.validPath(item.path)) return error.InvalidAudioPath;
             try input.access(io, item.path, .{});
             try names.add(gpa, try audio.outputName(gpa, item.path), item.name);
+            files.?[i] = item.path;
         }
         try audio.convert(io, gpa, opts);
         try output.nameFiles("assets/" ++ dir, &names);
@@ -421,6 +428,14 @@ const Output = struct {
                 },
                 else => return err,
             };
+            var parent = std.fs.path.dirname(path);
+            while (parent) |p| {
+                dir.deleteDir(io, p) catch |err| switch (err) {
+                    error.DirNotEmpty => break,
+                    else => return err,
+                };
+                parent = std.fs.path.dirname(p);
+            }
         }
         try self.checkFiles(root);
     }

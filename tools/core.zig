@@ -235,12 +235,12 @@ pub fn resourcePath(gpa: Allocator, path: []const u8) ![]const u8 {
     return result;
 }
 
-// 取最终文件 SHA-256 的前八字节，按大端解释，跨平台使用同一十进制名称。
+// 取最终文件 SHA-256 的前八字节，生成 16 位小写十六进制名称。
 pub fn contentName(gpa: Allocator, bytes: []const u8, ext: []const u8) ![]const u8 {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-    const hash = std.mem.readInt(u64, digest[0..8], .big);
-    return std.fmt.allocPrint(gpa, "{d}{s}", .{ hash, ext });
+    const hash = std.fmt.bytesToHex(digest[0..8].*, .lower);
+    return std.fmt.allocPrint(gpa, "{s}{s}", .{ hash, ext });
 }
 
 pub const PngImage = struct {

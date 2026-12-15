@@ -408,7 +408,7 @@ fn decode(slot: *Slot, data: []const u8) !Content {
             const start = time.now();
             const bytes = try decodeZlib(data, kind);
             const ms = time.ms(time.since(start));
-            std.log.info("decompressed: {s} ({d:.2} ms)", .{ slot.request.path, ms });
+            std.log.info("decoded: {s} ({d:.2} ms)", .{ slot.request.path, ms });
             break :blk .{ .bytes = bytes };
         },
         .image => .{ .image = try image.loadIcon(gpa, data) },
