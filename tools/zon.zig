@@ -16,12 +16,18 @@ pub const Options = struct {
     input: []const u8 = "src/zon", // 默认输出保留相对于此目录的路径。
     output: []const u8 = "assets/zon",
     format: Format = .bin, // 省略 Item.output 时使用。
-    name: []const u8 = "zon",
+    name: ?[]const u8 = "zon", // null 时仅返回缓存产物，不注册命令或写入项目。
+    prerequisite: ?*Build.Step = null, // 转换前先生成输入文件。
 };
 
-/// 注册 zon 命令，并按 items 顺序返回产物。
+/// 按 items 顺序返回产物。指定命令名时将产物复制到项目输出目录。
 pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) []const Build.LazyPath {
-    const step = b.step(opt.name, "Convert ZON assets to binary or zlib");
+    const update = if (opt.name) |name| blk: {
+        const step = b.step(name, "Convert ZON assets to binary or zlib");
+        const files = b.addUpdateSourceFiles();
+        step.dependOn(&files.step);
+        break :blk files;
+    } else null;
     const items = opt.items;
     if (items.len == 0) return &.{};
 
@@ -30,6 +36,8 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) []const Build.La
         .target = b.graph.host,
         .optimize = .safe,
     });
+    // 已知限制：zhu_tool 使用空清单，依赖 manifest 枚举的类型可能无法解析，
+    // 或与游戏端的二进制结构不一致。等实际遇到这类转换需求时再处理。
     const zhu = dep.module("zhu_tool");
     module.addImport("zhu", zhu);
 
@@ -70,7 +78,6 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) []const Build.La
         .imports = imports[0..importCount],
     });
     const tool = b.addExecutable(.{ .name = "zhuyu-zon", .root_module = module });
-    const update = b.addUpdateSourceFiles();
     const outputs = b.graph.alloc(Build.LazyPath, items.len);
     var destinations: std.StringHashMapUnmanaged(void) = .empty;
     checkRelative(opt.input);
@@ -84,12 +91,12 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) []const Build.La
         const entry = destinations.getOrPut(b.allocator, path) catch @panic("OOM");
         std.debug.assert(!entry.found_existing);
         const run = b.addRunArtifact(tool);
+        if (opt.prerequisite) |before| run.step.dependOn(before);
         run.addArg(b.fmt("{d}", .{i}));
         run.addFileArg(item.input);
         output.* = run.addOutputFileArg2(std.fs.path.basename(name), .{});
-        update.addCopyFileToSource(output.*, path);
+        if (update) |u| u.addCopyFileToSource(output.*, path);
     }
-    step.dependOn(&update.step);
     return outputs;
 }
 

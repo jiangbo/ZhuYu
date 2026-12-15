@@ -28,6 +28,14 @@ pub const Manifest = std.StringHashMapUnmanaged(ImageEntry);
 
 pub fn readManifest(io: std.Io, gpa: Allocator, file: []const u8) !Manifest {
     const entries = try readZon([]const ImageEntry, io, gpa, file, false);
+    return imageManifest(gpa, entries, file);
+}
+
+pub fn imageManifest(
+    gpa: Allocator,
+    entries: []const ImageEntry,
+    file: []const u8,
+) !Manifest {
     var listed: Manifest = .empty;
     for (entries) |entry| {
         const path = entry.path;
@@ -74,7 +82,42 @@ pub fn readZon(
     };
 }
 
-fn validPath(path: []const u8) bool {
+// 只重建 assets 下的专用子目录，返回相对于项目的输出路径。
+pub fn resetOutput(io: std.Io, gpa: Allocator, path: []const u8) ![]const u8 {
+    if (!validPath(path)) return error.InvalidOutputDirectory;
+    const output = try std.mem.concat(gpa, u8, &.{ "assets/", path });
+
+    // 每次只打开一级，避免中间的符号链接将清理操作引向其他目录。
+    var parent = try openOutputDir(io, Dir.cwd(), "assets");
+    defer parent.close(io);
+    var parts = std.mem.splitScalar(u8, path, '/');
+    var leaf = parts.first();
+    while (parts.next()) |next| {
+        const child = try openOutputDir(io, parent, leaf);
+        parent.close(io);
+        parent = child;
+        leaf = next;
+    }
+
+    // deleteTree 也能删除普通文件，先确认目标确实是目录。
+    if (parent.statFile(io, leaf, .{ .follow_symlinks = false })) |stat| {
+        if (stat.kind != .directory) return error.InvalidOutputDirectory;
+        try parent.deleteTree(io, leaf);
+    } else |err| if (err != error.FileNotFound) return err;
+    try parent.createDir(io, leaf, .default_dir);
+    return output;
+}
+
+fn openOutputDir(io: std.Io, parent: Dir, name: []const u8) !Dir {
+    const dir = try parent.createDirPathOpen(io, name, .{
+        .open_options = .{ .follow_symlinks = false },
+    });
+    errdefer dir.close(io);
+    if ((try dir.stat(io)).kind != .directory) return error.InvalidOutputDirectory;
+    return dir;
+}
+
+pub fn validPath(path: []const u8) bool {
     if (std.mem.findAny(u8, path, "\\:\x00") != null) return false;
     var parts = std.mem.splitScalar(u8, path, '/');
     while (parts.next()) |part| {
@@ -163,6 +206,14 @@ pub fn resourcePath(gpa: Allocator, path: []const u8) ![]const u8 {
     const result = try gpa.dupe(u8, path);
     std.mem.replaceScalar(u8, result, std.fs.path.sep, '/');
     return result;
+}
+
+// 取最终文件 SHA-256 的前八字节，按大端解释，跨平台使用同一十进制名称。
+pub fn contentName(gpa: Allocator, bytes: []const u8, ext: []const u8) ![]const u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    const hash = std.mem.readInt(u64, digest[0..8], .big);
+    return std.fmt.allocPrint(gpa, "{d}{s}", .{ hash, ext });
 }
 
 pub const PngImage = struct {
@@ -479,7 +530,7 @@ fn fontInt(comptime T: type, bytes: []const u8, offset: usize) !T {
 }
 
 // 构建配置直接读取文件或递归扫描目录，不另建收集程序或命令。
-pub fn collectChars(b: *Build, dep: *Dependency, input: ?[]const u8) ![]const u21 {
+pub fn collectChars(b: *Build, dep: *Dependency, options: anytype) ![]const u21 {
     const io = b.graph.io;
     const gpa = b.allocator;
     const cwd = Dir.cwd();
@@ -490,7 +541,7 @@ pub fn collectChars(b: *Build, dep: *Dependency, input: ?[]const u8) ![]const u2
     // 默认包含引擎统计界面的文字，不维护重复字表。
     try collectFileChars(dep.builder, &chars, "src/extend/debug.zig");
 
-    if (input) |path| {
+    if (options.input) |path| {
         const absolute = try b.root.joinString(gpa, path);
         const stat = try cwd.statFile(io, absolute, .{});
         if (stat.kind == .directory) {
@@ -504,7 +555,11 @@ pub fn collectChars(b: *Build, dep: *Dependency, input: ?[]const u8) ![]const u2
                 if (entry.kind == .directory) {
                     b.dependOnDirectoryContents(b.path(filePath));
                 } else if (entry.kind == .file) {
-                    try collectFileChars(b, &chars, filePath);
+                    // 避免上次生成的清单和字库描述成为本轮的字形来源。
+                    if (samePath(filePath, options.output)) continue;
+                    for (options.exclude) |excluded| {
+                        if (samePath(filePath, excluded)) break;
+                    } else try collectFileChars(b, &chars, filePath);
                 }
             }
         } else {

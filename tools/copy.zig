@@ -143,19 +143,30 @@ pub fn main(init: std.process.Init) !void {
         } else return error.InvalidArgs;
     }
 
-    const ico = std.ascii.endsWithIgnoreCase(args[1], ".ico");
+    try convert(io, gpa, args[1], args[2], premul, pngquant);
+}
+
+pub fn convert(
+    io: std.Io,
+    gpa: Allocator,
+    src: []const u8,
+    dst: []const u8,
+    premul: bool,
+    pngquant: ?Pngquant,
+) !void {
+    const ico = std.ascii.endsWithIgnoreCase(src, ".ico");
     if ((premul or pngquant != null) and ico) return error.InvalidArgs;
-    const source = try std.Io.Dir.cwd().readFileAlloc(io, args[1], gpa, .unlimited);
-    const directory = std.fs.path.dirname(args[2]) orelse ".";
+    const source = try std.Io.Dir.cwd().readFileAlloc(io, src, gpa, .unlimited);
+    const directory = std.fs.path.dirname(dst) orelse ".";
     try std.Io.Dir.cwd().createDirPath(io, directory);
     var bytes = source;
     if (ico) {
         bytes = packIco(io, gpa, directory, source) catch |err| {
-            std.log.err("pack ICO {s}: {s}", .{ args[1], @errorName(err) });
+            std.log.err("pack ICO {s}: {s}", .{ src, @errorName(err) });
             return err;
         };
         std.log.info("ICO {s}: {} -> {} bytes, saved {} bytes", .{
-            args[2], source.len, bytes.len, source.len -| bytes.len,
+            dst, source.len, bytes.len, source.len -| bytes.len,
         });
     } else {
         if (pngquant) |q| {
@@ -163,7 +174,7 @@ pub fn main(init: std.process.Init) !void {
             if (premul) try core.premultiplyPalette(bytes);
         } else if (premul) {
             const decoded = zhu.decode.png(gpa, source) catch |err| {
-                std.log.err("decode PNG {s}: {s}", .{ args[1], @errorName(err) });
+                std.log.err("decode PNG {s}: {s}", .{ src, @errorName(err) });
                 return err;
             };
             core.premultiply(decoded.data);
@@ -175,14 +186,14 @@ pub fn main(init: std.process.Init) !void {
         }
         if (try core.optimizePng(io, gpa, directory, bytes, .{})) |optimized| {
             std.log.info("oxipng {s}: {} -> {} bytes, saved {} bytes", .{
-                args[2], bytes.len, optimized.len, bytes.len -| optimized.len,
+                dst, bytes.len, optimized.len, bytes.len -| optimized.len,
             });
             bytes = optimized;
         } else std.log.info("oxipng not found, skipping PNG optimization", .{});
     }
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[2], .data = bytes });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = dst, .data = bytes });
     std.log.info("copied {s} {s}: {} bytes", .{
-        if (ico) "ICO" else "PNG", args[2], bytes.len,
+        if (ico) "ICO" else "PNG", dst, bytes.len,
     });
 }
 

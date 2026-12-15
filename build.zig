@@ -23,10 +23,11 @@ pub fn build(b: *std.Build) !void {
     const samplers = b.option(bool, "samplers", "Use two samplers") orelse false;
     const trim = b.option(bool, "trim", "Enable image trimming") orelse false;
     const imgui = b.option(bool, "imgui", "Enable ImGui") orelse false;
-    const action = b.option(std.Build.LazyPath, "action", "Action bindings zon") orelse
-        b.addWriteFiles().add("action.zon", ".{}");
+    const action = b.option(std.Build.LazyPath, "action", "Action bindings zon");
+    const manifest = b.option(std.Build.LazyPath, "manifest", "Asset manifest zon");
     const atlasFile = b.option(std.Build.LazyPath, "atlas", "Static atlas zon");
     const options = b.addOptions();
+    options.addOption(bool, "hasAction", action != null);
     options.addOption(bool, "hasAtlas", atlasFile != null);
     options.addOption(FontMode, "font", fontMode);
     options.addOption(bool, "samplers", samplers);
@@ -71,12 +72,18 @@ pub fn build(b: *std.Build) !void {
     const zhuOptions = b.addModule("zhu_options", .{
         .root_source_file = options.getOutput(),
     });
+    // 生成清单的宿主工具不能依赖尚未生成的清单。
+    const empty = b.addWriteFiles().add("empty.zon", ".{}");
+    zhu.addAnonymousImport("manifest", .{ .root_source_file = manifest orelse empty });
+    tool.addAnonymousImport("manifest", .{ .root_source_file = empty });
     for ([_]*std.Build.Module{ zhu, tool }) |module| {
         module.addImport("options", zhuOptions);
-        module.addAnonymousImport("action", .{ .root_source_file = action });
-        if (atlasFile) |file| {
-            module.addAnonymousImport("atlas", .{ .root_source_file = file });
-        }
+        if (action) |file| module.addAnonymousImport("action", .{
+            .root_source_file = file,
+        });
+        if (atlasFile) |file| module.addAnonymousImport("atlas", .{
+            .root_source_file = file,
+        });
     }
 
     if (target.result.os.tag == .ios or target.result.os.tag == .macos) {
@@ -244,6 +251,7 @@ pub const msdf = @import("tools/msdf.zig");
 pub const audio = @import("tools/audio.zig");
 
 // 资源转换工具在宿主上运行，按需注册游戏项目的构建命令。
+pub const assets = @import("tools/assets.zig");
 pub const atlas = @import("tools/atlas.zig");
 pub const copy = @import("tools/copy.zig");
 pub const icon = struct {

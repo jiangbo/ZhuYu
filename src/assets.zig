@@ -18,6 +18,40 @@ const Filter = graphics.Filter;
 const HashMap = std.AutoHashMapUnmanaged;
 pub const Pack = fetch.Pack;
 
+// 动作保留清单中的字面量，由 window 选择配置并转换为按键。
+const raw = @import("manifest");
+const actionFields = if (@hasField(@TypeOf(raw), "actions")) raw.actions else .{};
+const File = struct { name: []const u8, path: []const u8 };
+pub const manifest: struct {
+    actions: @TypeOf(actionFields) = actionFields,
+    atlas: ?graphics.Atlas = null,
+    files: []const File = &.{},
+    audio: []const File = &.{},
+} = @import("manifest");
+
+// 名称仅用于生成枚举，运行时按相同顺序索引路径表。
+fn paths(comptime items: []const File) [items.len][]const u8 {
+    @setEvalBranchQuota(items.len + 1000);
+    var result: [items.len][]const u8 = undefined;
+    for (items, 0..) |item, i| result[i] = item.path;
+    return result;
+}
+
+const filePaths = paths(manifest.files);
+pub const FileName = core.enums.fromField(manifest.files, "name");
+
+/// 返回清单中的资源路径，可直接传给文件加载接口。
+pub fn filePath(name: FileName) []const u8 {
+    return filePaths[@backingInt(name)];
+}
+
+const audioPaths = paths(manifest.audio);
+pub const AudioName = core.enums.fromField(manifest.audio, "name");
+
+pub fn audioPath(name: AudioName) []const u8 {
+    return audioPaths[@backingInt(name)];
+}
+
 var gpa: Allocator = undefined;
 pub var io: std.Io = undefined;
 pub var frameTextCount: usize = 0;
@@ -392,7 +426,12 @@ pub const gpu = struct {
 };
 
 pub const atlas = struct {
-    const config: graphics.Atlas = @import("atlas");
+    // 独立图集整体覆盖清单中的图集。
+    const hasAtlas = options.hasAtlas or manifest.atlas != null;
+    const config: graphics.Atlas = if (options.hasAtlas)
+        @import("atlas")
+    else
+        manifest.atlas.?;
     const sourceAtlas = blk: {
         var source = config;
         source.imageNames = &.{};
@@ -404,7 +443,7 @@ pub const atlas = struct {
     pub const StaticFrames = atlasEnum(.frames);
 
     fn atlasEnum(comptime kind: enum { image, frames }) type {
-        if (!options.hasAtlas) return enum {};
+        if (!hasAtlas) return enum {};
         const names, const count = switch (kind) {
             .image => .{ config.imageNames, config.images.len },
             .frames => .{ config.frameNames, config.frames.len },
@@ -419,19 +458,19 @@ pub const atlas = struct {
     const staticView: graphics.View = .{ .id = 0x00010001 };
 
     fn createStatic() void {
-        if (!options.hasAtlas) return;
+        if (!hasAtlas) return;
         const image = create(sourceAtlas);
         std.debug.assert(image.view.id == staticView.id);
     }
 
     // 应用初始化时可以注册静态图集所需的资源包。
     pub fn loadStatic() void {
-        if (options.hasAtlas) loadPages(sourceAtlas);
+        if (hasAtlas) loadPages(sourceAtlas);
     }
 
     /// 返回静态图集的第 0 层。预留可写页时可调用 Image.writable()。
     pub fn getStatic() Image {
-        if (!options.hasAtlas) @panic("Static atlas is not configured");
+        if (!hasAtlas) @panic("Static atlas is not configured");
         return .{
             .view = staticView,
             .size = sourceAtlas.size,

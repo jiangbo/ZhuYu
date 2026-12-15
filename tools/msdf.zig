@@ -16,13 +16,14 @@ pub const Options = struct {
     spacing: u8 = 1, // 距离场边界之外增加的字形间距。
     images: []const u8 = "font", // 相对于 assets 的专用输出目录，生成前清空。
     output: []const u8 = "src/zon/font.zon",
+    exclude: []const []const u8 = &.{}, // 扫描字符时额外跳过的项目相对文件路径。
     name: ?[]const u8 = "msdf", // null 时不注册独立命令。
 };
 
 // 注册转换程序，收集并排序字符，分页由工具按尺寸上限决定。
 pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     std.debug.assert(options.maxSize > 0);
-    const codes = core.collectChars(b, dep, options.input) catch |err| {
+    const codes = core.collectChars(b, dep, options) catch |err| {
         std.debug.panic("msdf {s}: collect characters: {s}", .{
             options.output, @errorName(err),
         });
@@ -75,6 +76,7 @@ const Context = struct {
 // 主流程：整体试排、选择单页或分页、保存最终字体资源。
 pub fn main(init: std.process.Init) !void {
     const ctx = try createContext(init);
+    _ = try core.resetOutput(ctx.io, ctx.gpa, ctx.options.images);
 
     // 全部字符先只计算排布，得到一张图集所需的实际宽高。
     const all = try writeSource(&ctx, "all", ctx.codes);
@@ -93,7 +95,6 @@ pub fn main(init: std.process.Init) !void {
         pages = try buildPages(&ctx, estimates);
     }
 
-    // 全部图片生成成功后，再更新资源图片和 ZON 字体描述。
     try saveFont(&ctx, pages);
     std.log.info("MSDF font description: {s}", .{ctx.options.output});
     std.log.info("generated {} font page(s), size={}x{}", .{
@@ -125,10 +126,6 @@ fn buildSinglePage(ctx: *const Context, source: Source) ![]Page {
 
 // 更新最终图片目录，合并各页字形并写入引擎使用的字体描述。
 fn saveFont(ctx: *const Context, pages: []const Page) !void {
-    const imageDir = try std.fs.path.join(ctx.gpa, &.{ "assets", ctx.options.images });
-    // 成功生成后移除字体目录中的旧图片。
-    try ctx.cwd.deleteTree(ctx.io, imageDir);
-    try ctx.cwd.createDirPath(ctx.io, imageDir);
     if (std.fs.path.dirname(ctx.options.output)) |dir| {
         try ctx.cwd.createDirPath(ctx.io, dir);
     }
@@ -236,7 +233,7 @@ fn fitsPage(ctx: *const Context, source: Source, codes: []const u21) !bool {
     return try generate(ctx, source, ctx.options.maxSize, false) != null;
 }
 
-// 字表和中间文件统一放在缓存目录，名称由当前处理阶段决定。
+// 外部生成器试排时需要字表和 JSON，最终 PNG 按内容命名后写入资源目录。
 fn writeSource(ctx: *const Context, name: []const u8, codes: []const u21) !Source {
     const base = try std.fs.path.join(ctx.gpa, &.{ ctx.cacheDir, name });
     const source = Source{
@@ -381,10 +378,7 @@ fn writeImage(ctx: *const Context, image: []const u8) ![:0]const u8 {
         .unlimited,
     );
     // 最终文件内容相同时保持名称不变。
-    var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-    const hash = std.fmt.bytesToHex(digest[0..8].*, .lower);
-    const name = try std.fmt.allocPrint(ctx.gpa, "{s}.png", .{hash});
+    const name = try core.contentName(ctx.gpa, bytes, ".png");
     const resource = try std.fs.path.join(ctx.gpa, &.{ ctx.options.images, name });
     const outputPath = try std.fs.path.join(ctx.gpa, &.{ "assets", resource });
     try ctx.cwd.writeFile(ctx.io, .{

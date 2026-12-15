@@ -1,5 +1,6 @@
 //! 将 MP3/WAV 转为 Ogg Vorbis，按需转换 OGG，其他文件原样拷贝。
 const std = @import("std");
+const core = @import("core.zig");
 
 const Build = std.Build;
 const Dependency = Build.Dependency;
@@ -8,7 +9,7 @@ const Allocator = std.mem.Allocator;
 
 pub const Options = struct {
     input: []const u8 = "raw-assets/audio", // 相对于游戏项目，递归扫描。
-    output: []const u8 = "assets/audio", // 工具独占的输出目录，每次清空重建。
+    output: []const u8 = "audio", // 相对于 assets 的专用输出目录，生成前清空。
     rate: u32 = 44100, // MP3/WAV/OGG 的目标采样率，需与游戏输出一致。
     channels: ?enum(u8) { mono = 1, stereo = 2 } = null, // 默认保留源声道数。
     quality: ?i8 = null, // Vorbis 质量（-1 到 10），为空时使用编码器默认。
@@ -21,12 +22,10 @@ pub const Options = struct {
 pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     const input = b.root.joinString(b.allocator, options.input) catch
         @panic("out of memory");
-    const output = b.root.joinString(b.allocator, options.output) catch
-        @panic("out of memory");
     const config = b.addOptions();
     const channels = if (options.channels) |ch| @backingInt(ch) else null;
     config.addOption([]const u8, "input", input);
-    config.addOption([]const u8, "output", output);
+    config.addOption([]const u8, "output", options.output);
     config.addOption(u32, "rate", options.rate);
     config.addOption(?u8, "channels", channels);
     config.addOption(?i8, "quality", options.quality);
@@ -55,40 +54,58 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.arena.allocator();
     const options = @import("options");
-    const format = std.fmt.comptimePrint;
-    const rate = format("{d}", .{options.rate});
-    const probeRate = "sample_rate=" ++ rate;
-    const chArg: ?[]const u8 = if (options.channels) |n| format("{d}", .{n}) else null;
-    const probeChannels: ?[]const u8 = if (chArg) |ch| "channels=" ++ ch else null;
+    try convert(io, gpa, .{
+        .input = options.input,
+        .output = options.output,
+        .rate = options.rate,
+        .channels = if (options.channels) |n| @fromBackingInt(n) else null,
+        .quality = options.quality,
+        .exe = options.exe,
+        .probe = options.probe,
+    });
+}
+
+fn needsEncoding(ext: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(ext, ".mp3") or std.ascii.eqlIgnoreCase(ext, ".wav");
+}
+
+pub fn outputName(gpa: Allocator, path: []const u8) ![]const u8 {
+    const ext = std.fs.path.extension(path);
+    if (!needsEncoding(ext)) return path;
+    return std.fmt.allocPrint(gpa, "{s}.ogg", .{path[0 .. path.len - ext.len]});
+}
+
+pub fn convert(io: std.Io, gpa: Allocator, options: Options) !void {
+    const rate = try std.fmt.allocPrint(gpa, "{d}", .{options.rate});
+    const probeRate = try std.fmt.allocPrint(gpa, "sample_rate={s}", .{rate});
+    const chArg: ?[]const u8 = if (options.channels) |ch|
+        try std.fmt.allocPrint(gpa, "{d}", .{@backingInt(ch)})
+    else
+        null;
+    const probeChannels = if (chArg) |ch|
+        try std.fmt.allocPrint(gpa, "channels={s}", .{ch})
+    else
+        null;
     const cwd = Dir.cwd();
     var input = try cwd.openDir(io, options.input, .{ .iterate = true });
     defer input.close(io);
     var walker = try input.walk(gpa);
     defer walker.deinit();
 
-    // 输出目录由工具独占，每次清空后直接生成。
-    try cwd.deleteTree(io, options.output);
-    try cwd.createDirPath(io, options.output);
+    const output = try core.resetOutput(io, gpa, options.output);
     var converted: usize = 0;
     var copied: usize = 0;
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
         const extension = std.fs.path.extension(entry.path);
-        const encode = std.ascii.eqlIgnoreCase(extension, ".mp3") or
-            std.ascii.eqlIgnoreCase(extension, ".wav");
         const ogg = std.ascii.eqlIgnoreCase(extension, ".ogg");
         const source = try std.fs.path.join(gpa, &.{ options.input, entry.path });
-        const relative = if (encode)
-            try std.fmt.allocPrint(gpa, "{s}.ogg", .{
-                entry.path[0 .. entry.path.len - extension.len],
-            })
-        else
-            entry.path;
-        const destination = try std.fs.path.join(gpa, &.{ options.output, relative });
+        const relative = try outputName(gpa, entry.path);
+        const destination = try std.fs.path.join(gpa, &.{ output, relative });
         try cwd.createDirPath(io, std.fs.path.dirname(destination).?);
 
         // 已有 OGG 符合目标采样率和声道数时直接拷贝。
-        var convert = encode;
+        var encode = needsEncoding(extension);
         if (ogg) {
             const info = try run(gpa, io, &.{
                 options.probe,
@@ -111,10 +128,10 @@ pub fn main(init: std.process.Init) !void {
                     if (std.mem.eql(u8, line, expected)) matchesChannels = true;
                 }
             }
-            convert = !matchesRate or !matchesChannels;
+            encode = !matchesRate or !matchesChannels;
         }
 
-        if (convert) {
+        if (encode) {
             // 固定输出 Vorbis；拒绝覆盖同名资源，不等待终端输入。
             var argv: std.ArrayList([]const u8) = .empty;
             try argv.appendSlice(gpa, &.{
@@ -123,9 +140,11 @@ pub fn main(init: std.process.Init) !void {
             });
             if (chArg) |ch| try argv.appendSlice(gpa, &.{ "-ac", ch });
             if (options.quality) |q| {
-                try argv.appendSlice(gpa, &.{ "-q:a", format("{d}", .{q}) });
+                const quality = try std.fmt.allocPrint(gpa, "{d}", .{q});
+                try argv.appendSlice(gpa, &.{ "-q:a", quality });
             }
-            try argv.append(gpa, destination);
+            // 固定 Ogg 流序号，重复转码相同输入时保持文件内容和哈希稳定。
+            try argv.appendSlice(gpa, &.{ "-fflags", "+bitexact", destination });
             _ = try run(gpa, io, argv.items);
             converted += 1;
             std.log.info("converted {s} -> {s}", .{ entry.path, relative });

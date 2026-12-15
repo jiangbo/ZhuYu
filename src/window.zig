@@ -568,14 +568,25 @@ pub const key = struct {
 };
 
 pub const action = struct {
-    pub const Action = std.meta.FieldEnum(@TypeOf(@import("action")));
+    // 独立动作表整体覆盖清单中的动作，显式传入空表也生效。
+    const hasAction = @import("options").hasAction;
+    const fields = if (hasAction) @import("action") else assets.manifest.actions;
+    pub const Action = std.meta.FieldEnum(@TypeOf(fields));
     pub const Nav = enum { left, right, up, down, confirm, cancel };
 
     const Bindings = std.EnumArray(Action, []const key.Code);
-    const defaults: Bindings = .init(@import("action"));
+    const defaults = blk: {
+        var result: Bindings = undefined;
+        for (std.enums.values(Action)) |id| {
+            const values = @field(fields, @tagName(id));
+            const keys: [values.len]key.Code = values;
+            result.set(id, &keys);
+        }
+        break :blk result;
+    };
     var bindings = defaults;
 
-    // 导航默认使用 action.zon 中的同名动作，缺省项为空。
+    // 导航默认使用配置中的同名动作，缺省项为空。
     var navActions = blk: {
         var map: std.EnumArray(Nav, ?Action) = .initFill(null);
         for (std.enums.values(Nav)) |nav| {

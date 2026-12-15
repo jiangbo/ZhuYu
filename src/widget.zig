@@ -723,8 +723,8 @@ pub const ButtonGroup = struct {
 
     items: []const Button = &.{},
     trigger: Click.Trigger = .release,
-    hoverSound: ?[]const u8 = null,
-    clickSound: ?[]const u8 = null,
+    hoverSound: ?audio.Ref = null,
+    clickSound: ?audio.Ref = null,
     /// 拦截指针输入，跳过选择与触发。
     disabled: []const usize = &.{},
     selected: ?usize = 0,
@@ -759,19 +759,19 @@ pub const ButtonGroup = struct {
 
         if (nav.confirm) if (self.selected) |index| {
             if (!self.isDisabled(index)) {
-                if (self.clickSound) |sound| audio.playSound(sound);
+                if (self.clickSound) |sound| audio.playSound(sound.resolve());
                 return self.items[index].event;
             }
         };
 
         if (self.selected) |index| {
             if (index != previous) if (self.hoverSound) |sound| {
-                audio.playSound(sound);
+                audio.playSound(sound.resolve());
             };
         }
 
         const index = clicked orelse return null;
-        if (self.clickSound) |sound| audio.playSound(sound);
+        if (self.clickSound) |sound| audio.playSound(sound.resolve());
         return self.items[index].event;
     }
 

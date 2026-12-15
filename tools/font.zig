@@ -13,8 +13,9 @@ pub const Options = struct {
     maxSize: u32 = 1024,
     fixed: bool = false, // 所有页面使用 maxSize × maxSize。
     antialias: bool = false, // 单色模式按 50% 覆盖率取整。
-    images: []const u8 = "font", // 相对于 assets 的专用字体 PNG 输出目录。
+    images: []const u8 = "font", // 相对于 assets 的专用输出目录，生成前清空。
     output: []const u8 = "src/zon/font.zon",
+    exclude: []const []const u8 = &.{}, // 扫描字符时额外跳过的项目相对文件路径。
     name: ?[]const u8 = "font", // null 时不注册独立命令。
 };
 
@@ -29,7 +30,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !*Build.Step
     const codes = if (options.all)
         try core.readFontChars(b, options.font)
     else
-        try core.collectChars(b, dep, options.input);
+        try core.collectChars(b, dep, options);
     const buildOptions = b.addOptions();
     buildOptions.addOption([]const u21, "codes", codes);
     buildOptions.addOption([]const u8, "font", options.font);
@@ -170,8 +171,7 @@ fn writeFont(
     lineHeight: f32,
 ) !void {
     const cwd = Dir.cwd();
-    const imageDir = try std.fs.path.join(gpa, &.{ "assets", config.images });
-    try cwd.createDirPath(io, imageDir);
+    const imageDir = try core.resetOutput(io, gpa, config.images);
     if (std.fs.path.dirname(config.output)) |dir| try cwd.createDirPath(io, dir);
 
     const images = try gpa.alloc([:0]const u8, layout.pageCount);
@@ -201,18 +201,9 @@ fn writeFont(
             .height = layout.height,
         }, !config.antialias);
         defer scratch.free(bytes);
-        var digest: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        const hash = std.fmt.bytesToHex(digest[0..8].*, .lower);
-        const name = if (layout.pageCount == 1)
-            try std.fmt.allocPrint(gpa, "{s}.png", .{hash})
-        else
-            try std.fmt.allocPrint(gpa, "{s}-{d}.png", .{ hash, index });
+        const name = try core.contentName(gpa, bytes, ".png");
         const path = try std.fs.path.join(gpa, &.{ imageDir, name });
-        var file = try cwd.createFileAtomic(io, path, .{ .replace = true });
-        defer file.deinit(io);
-        try file.file.writeStreamingAll(io, bytes);
-        try file.replace(io);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
         const resource = try std.fs.path.joinZ(gpa, &.{ config.images, name });
         std.mem.replaceScalar(u8, resource, '\\', '/');
         image.* = resource;
@@ -228,10 +219,10 @@ fn writeFont(
         });
     }
 
-    var file = try cwd.createFileAtomic(io, config.output, .{ .replace = true });
-    defer file.deinit(io);
+    const file = try cwd.createFile(io, config.output, .{});
+    defer file.close(io);
     var buf: [4096]u8 = undefined;
-    var writer = file.file.writer(io, &buf);
+    var writer = file.writer(io, &buf);
     const font = text.Font{
         .name = std.fs.path.stem(config.font),
         .size = config.size,
@@ -243,28 +234,7 @@ fn writeFont(
     try std.zon.stringify.serialize(font, .{}, &writer.interface);
     try writer.interface.writeByte('\n');
     try writer.interface.flush();
-    try file.replace(io);
-    try removeOldPages(io, imageDir, images);
     std.log.info("font {s}: {} chars, {} page(s), {}x{}", .{
         config.output, glyphs.len, layout.pageCount, layout.width, layout.height,
     });
-}
-
-// 先发布新字体描述，再清理专用输出目录中的旧页。
-fn removeOldPages(io: std.Io, imageDir: []const u8, images: []const [:0]const u8) !void {
-    var dir = try Dir.cwd().openDir(io, imageDir, .{ .iterate = true });
-    defer dir.close(io);
-    var iterator = dir.iterate();
-    entries: while (try iterator.next(io)) |entry| {
-        if (entry.kind != .file or !std.ascii.endsWithIgnoreCase(entry.name, ".png")) {
-            continue;
-        }
-        for (images) |path| {
-            if (std.mem.eql(u8, entry.name, std.fs.path.basename(path))) continue :entries;
-        }
-        dir.deleteFile(io, entry.name) catch |err| switch (err) {
-            error.FileNotFound => {},
-            else => return err,
-        };
-    }
 }

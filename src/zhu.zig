@@ -40,6 +40,9 @@ pub const decode = struct {
     pub const vorbis = Sound.init;
 };
 
+pub const FileName = assetsMod.FileName;
+pub const file = assetsMod.filePath;
+
 pub const assets = struct {
     pub const Pack = fetchMod.Pack;
     pub const PackFormat = assetsMod.PackFormat;
@@ -116,6 +119,8 @@ pub const text = struct {
 };
 
 pub const audio = struct {
+    pub const Name = assetsMod.AudioName;
+    pub const Ref = audioMod.Ref;
     pub const InitOption = audioMod.InitOption;
     pub const Sound = audioMod.Sound;
     /// 启用音频设备。引擎在窗口清理回调前关闭音频，届时可释放音效缓冲区。
@@ -130,8 +135,8 @@ pub const music = struct {
     pub const Option = audioMod.MusicOption;
     pub const Decoder = audioMod.MusicDecoder;
     pub const CustomSource = audioMod.MusicSource.Custom;
-    pub const fetch = audioMod.fetchMusic;
-    pub const play = audioMod.playMusic;
+    pub const fetchPath = audioMod.fetchMusic;
+    pub const playPath = audioMod.playMusic;
     pub const pause = audioMod.pauseMusic;
     pub const unpause = audioMod.unpauseMusic;
     pub const stop = audioMod.stopMusic;
@@ -139,19 +144,39 @@ pub const music = struct {
     pub const getVolume = audioMod.getMusicVolume;
     pub const setVolume = audioMod.setMusicVolume;
     pub const changeVolume = audioMod.changeMusicVolume;
+
+    pub fn fetch(name: audio.Name) void {
+        fetchPath(assetsMod.audioPath(name));
+    }
+
+    pub fn play(name: audio.Name, option: Option) void {
+        playPath(assetsMod.audioPath(name), option);
+    }
 };
 
 pub const sound = struct {
     pub const Handle = audioMod.SoundHandle;
     pub const Option = audioMod.Sound.Option;
-    pub const fetch = audioMod.fetchSound;
-    pub const play = audioMod.playSound;
-    pub const playOption = audioMod.playSoundOption;
+    pub const fetchPath = audioMod.fetchSound;
+    pub const playPath = audioMod.playSound;
+    pub const playPathOption = audioMod.playSoundOption;
     pub const stop = audioMod.stopSound;
     pub const stopAll = audioMod.stopSounds;
     pub const getVolume = audioMod.getSoundVolume;
     pub const setVolume = audioMod.setSoundVolume;
     pub const changeVolume = audioMod.changeSoundVolume;
+
+    pub fn fetch(name: audio.Name) void {
+        fetchPath(assetsMod.audioPath(name));
+    }
+
+    pub fn play(name: audio.Name) void {
+        playPath(assetsMod.audioPath(name));
+    }
+
+    pub fn playOption(name: audio.Name, option: Option) ?Handle {
+        return playPathOption(assetsMod.audioPath(name), option);
+    }
 };
 
 pub const extend = struct {

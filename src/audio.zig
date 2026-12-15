@@ -1,6 +1,7 @@
 const std = @import("std");
 const sk = @import("sokol");
 
+const assets = @import("assets.zig");
 const core = @import("internal/core.zig");
 const fetch = @import("internal/fetch.zig");
 const platform = @import("internal/platform.zig");
@@ -9,6 +10,25 @@ const vorbis = @import("internal/vorbis.zig");
 const Allocator = std.mem.Allocator;
 const HashMap = std.AutoHashMapUnmanaged;
 const Id = fetch.Id;
+
+/// 配置中的音频引用。清单没有命名音频时只接受路径。
+pub const Ref = if (core.enums.len(assets.AudioName) != 0) union(enum) {
+    name: assets.AudioName,
+    path: []const u8,
+
+    pub fn resolve(self: Ref) []const u8 {
+        return switch (self) {
+            .name => |name| assets.audioPath(name),
+            .path => |path| path,
+        };
+    }
+} else union(enum) {
+    path: []const u8,
+
+    pub fn resolve(self: Ref) []const u8 {
+        return self.path;
+    }
+};
 
 // 缓存仅由主线程访问。null 表示首次加载中，失败后保留 LoadFailed 直到重试成功。
 const SoundEntry = error{LoadFailed}!?SoundSource;

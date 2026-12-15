@@ -60,14 +60,27 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.arena.allocator();
     const options = @import("options").config;
+    const listed = if (options.manifest) |file|
+        try core.readManifest(io, gpa, file)
+    else
+        null;
+    try convert(io, gpa, options, listed, null);
+}
+
+pub fn convert(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    options: anytype,
+    listed: ?core.Manifest,
+    ownedPrefix: ?[]const u8,
+) !void {
     var regions: Regions = .empty;
-    if (options.manifest) |file| {
-        const manifest = try core.readManifest(io, gpa, file);
-        var it = manifest.valueIterator();
+    if (listed) |files| {
+        var it = files.valueIterator();
         while (it.next()) |entry| try addRegion(gpa, &regions, entry.*);
     }
-    const root = try std.fs.path.resolveAlloc(gpa, &.{options.input});
     const cwd = std.Io.Dir.cwd();
+    const root = try cwd.realPathFileAlloc(io, options.input, gpa);
     var dir = try cwd.openDir(io, root, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(gpa);
@@ -82,7 +95,7 @@ pub fn main(init: std.process.Init) !void {
             try maps.append(gpa, try gpa.dupe(u8, entry.path));
         } else if (std.mem.eql(u8, extension, ".tsj")) {
             const path = try std.fs.path.join(gpa, &.{ root, entry.path });
-            const convert = Convert{
+            const ctx = Convert{
                 .gpa = gpa,
                 .root = root,
                 .directory = std.fs.path.dirname(path).?,
@@ -96,15 +109,15 @@ pub fn main(init: std.process.Init) !void {
                 .unlimited,
             );
             const value = try core.parseJson(JsonTileSet, gpa, entry.path, content);
-            const id = try convert.fileId(path);
-            const tileSet = try convert.parseTileSet(id, value);
+            const id = try ctx.fileId(path);
+            const tileSet = try ctx.parseTileSet(id, value);
             if (regions.count() != 0) {
                 try checkWangSets(entry.path, &tileSet, &regions);
             }
             try tileSets.append(gpa, tileSet);
             if (!options.mergeTileSets) {
                 const base = entry.path[0 .. entry.path.len - extension.len];
-                try writeOutput(io, gpa, options, base, tileSet);
+                try writeOutput(io, gpa, options, ownedPrefix, base, tileSet);
             }
         }
     }
@@ -118,12 +131,12 @@ pub fn main(init: std.process.Init) !void {
     }
     if (options.mergeTileSets) {
         const base = try std.fs.path.join(gpa, &.{ options.tileSetDir, "tileSet" });
-        try writeOutput(io, gpa, options, base, tileSets.items);
+        try writeOutput(io, gpa, options, ownedPrefix, base, tileSets.items);
     }
 
     for (maps.items) |relative| {
         const path = try std.fs.path.join(gpa, &.{ root, relative });
-        const convert = Convert{
+        const ctx = Convert{
             .gpa = gpa,
             .root = root,
             .directory = std.fs.path.dirname(path).?,
@@ -132,12 +145,12 @@ pub fn main(init: std.process.Init) !void {
         };
         const content = try dir.readFileAlloc(io, relative, gpa, .unlimited);
         const value = try core.parseJson(JsonMap, gpa, relative, content);
-        const map = try convert.parseMap(value);
+        const map = try ctx.parseMap(value);
         if (regions.count() != 0) {
             try checkMap(relative, map, tileSets.items, &regions);
         }
         const base = relative[0 .. relative.len - std.fs.path.extension(relative).len];
-        try writeOutput(io, gpa, options, base, map);
+        try writeOutput(io, gpa, options, ownedPrefix, base, map);
         std.log.info("converted map: {s}", .{relative});
     }
     std.log.info("converted {} tilesets and {} maps", .{
@@ -269,16 +282,23 @@ fn checkRect(regions: *const Regions, image: AssetId, rect: zhu.Rect) !void {
 fn writeOutput(
     io: std.Io,
     gpa: std.mem.Allocator,
-    options: @TypeOf(@import("options").config),
+    options: anytype,
+    ownedPrefix: ?[]const u8,
     base: []const u8,
     value: anytype,
 ) !void {
     const format = options.format;
     const name = try std.mem.concat(gpa, u8, &.{ base, ".", @tagName(format) });
-    const path = try std.fs.path.join(gpa, &.{ options.output.?, name });
+    std.mem.replaceScalar(u8, name, std.fs.path.sep, '/');
+    // res 独占已清空的目录，去掉前缀后路径冲突应报错。独立工具允许覆盖旧文件。
+    const relative = if (ownedPrefix) |prefix|
+        std.mem.cutPrefix(u8, name, prefix) orelse name
+    else
+        name;
+    const path = try std.fs.path.join(gpa, &.{ options.output.?, relative });
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(io, std.fs.path.dirname(path).?);
-    const file = try cwd.createFile(io, path, .{});
+    const file = try cwd.createFile(io, path, .{ .exclusive = ownedPrefix != null });
     defer file.close(io);
     var buffer: [4096]u8 = undefined;
     var writer = file.writer(io, &buffer);

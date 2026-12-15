@@ -277,7 +277,19 @@ const Scan = struct {
 // 构建配置直接传入目录与输出位置，不经过工具命令行。
 pub fn main(init: std.process.Init) !void {
     const config = @import("options");
-    try buildAtlas(init.io, init.arena.allocator(), .{
+    const gpa = init.arena.allocator();
+    const listed = if (config.manifest) |path|
+        try core.readManifest(init.io, gpa, path)
+    else
+        null;
+    const cwd = std.Io.Dir.cwd();
+    if (std.fs.path.dirname(config.output)) |dir| try cwd.createDirPath(init.io, dir);
+    var file = try cwd.createFileAtomic(init.io, config.output, .{ .replace = true });
+    defer file.deinit(init.io);
+    var buffer: [4096]u8 = undefined;
+    var writer = file.file.writer(init.io, &buffer);
+    var serializer = std.zon.Serializer{ .writer = &writer.interface };
+    try convert(init.io, gpa, .{
         .input = config.input,
         .manifest = config.manifest,
         .include = config.include,
@@ -297,25 +309,32 @@ pub fn main(init: std.process.Init) !void {
             } else null,
             .dither = config.dither,
         } else null,
-    });
+    }, listed, &serializer);
+    try writer.interface.writeByte('\n');
+    try writer.interface.flush();
+    try file.replace(init.io);
+    std.log.info("atlas description: {s}", .{config.output});
 }
 
 // 扫描源目录、装箱并生成引擎图集描述。
-fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
+pub fn convert(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    options: Options,
+    listed: ?core.Manifest,
+    serializer: *std.zon.Serializer,
+) !void {
+    if (options.pngquant) |q| try q.validate();
     const cwd = std.Io.Dir.cwd();
     var input = try cwd.openDir(io, options.input, .{ .iterate = true });
     defer input.close(io);
-    const outputPath = try std.fs.path.join(gpa, &.{ "assets", options.images });
-    if (std.fs.path.dirname(options.output)) |dir| {
-        try cwd.createDirPath(io, dir);
-    }
 
     var scan = Scan{
         .io = io,
         .gpa = gpa,
         .maxSize = options.maxSize,
     };
-    try scanFiles(&scan, input, options);
+    try scanFiles(&scan, input, options, listed);
     if (scan.entries.items.len == 0) {
         std.log.err("no PNG files found in {s}", .{options.input});
         return error.NoPngFiles;
@@ -365,7 +384,7 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
     };
     defer layout.deinit(gpa);
     try writeAtlas(io, gpa, .{
-        .directory = outputPath,
+        .serializer = serializer,
         .options = options,
         .entries = scan.entries.items,
         .blocks = blocks,
@@ -373,13 +392,16 @@ fn buildAtlas(io: std.Io, gpa: std.mem.Allocator, options: Options) !void {
     });
 }
 
-fn scanFiles(scan: *Scan, dir: std.Io.Dir, options: Options) !void {
+fn scanFiles(
+    scan: *Scan,
+    dir: std.Io.Dir,
+    options: Options,
+    listed: ?core.Manifest,
+) !void {
     const io = scan.io;
     const gpa = scan.gpa;
-    var listed: core.Manifest = .empty;
-    if (options.manifest) |file| {
-        listed = try core.readManifest(io, gpa, file);
-        var it = listed.valueIterator();
+    if (listed) |files| {
+        var it = files.valueIterator();
         while (it.next()) |entry| try scan.file(dir, entry.*);
         if (options.include.len == 0) return;
     }
@@ -389,14 +411,14 @@ fn scanFiles(scan: *Scan, dir: std.Io.Dir, options: Options) !void {
     while (try walker.next(io)) |entry| {
         if (!std.ascii.endsWithIgnoreCase(entry.basename, ".png")) continue;
         const path = try core.resourcePath(gpa, entry.path);
-        if (listed.contains(path)) continue;
+        if (listed != null and listed.?.contains(path)) continue;
         try scan.file(dir, .{ .path = path });
     }
 }
 
 // 两种输出共用本次装箱结果。
 const AtlasOutput = struct {
-    directory: []const u8,
+    serializer: *std.zon.Serializer,
     options: Options,
     entries: []const Entry,
     blocks: []const Source,
@@ -425,8 +447,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     }
 
     // PNG 优化工具在输出目录内使用临时文件。
-    const directory = output.directory;
-    try cwd.createDirPath(io, directory);
+    const directory = try core.resetOutput(io, gpa, output.options.images);
     const pixelCount = std.math.mul(
         usize,
         layout.width,
@@ -480,10 +501,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
             }
         }
         // 最终文件内容相同时保持名称不变。
-        var digest: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        const hash = std.fmt.bytesToHex(digest[0..8].*, .lower);
-        const name = try std.fmt.allocPrint(gpa, "{s}.png", .{hash});
+        const name = try core.contentName(gpa, bytes, ".png");
         const resource = try std.fs.path.join(gpa, &.{ output.options.images, name });
         std.mem.replaceScalar(u8, resource, '\\', '/');
         const entry = try layerByPath.getOrPut(gpa, resource);
@@ -501,6 +519,9 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         layerByPage[index] = pageCount;
         paths[pageCount] = resource;
         pages[pageCount] = bytes;
+        const path = try std.fs.path.join(gpa, &.{ directory, name });
+        try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
+        std.log.info("atlas image {s}: {} bytes", .{ resource, bytes.len });
         pageCount += 1;
     }
 
@@ -557,24 +578,10 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         }
     }
 
-    // 页路径和帧范围校验通过后再重建独占目录，移除旧页面。
-    try cwd.deleteTree(io, directory);
-    try cwd.createDirPath(io, directory);
-    for (pages[0..pageCount], paths[0..pageCount]) |bytes, resource| {
-        const name = std.fs.path.basename(resource);
-        const path = try std.fs.path.join(gpa, &.{ directory, name });
-        try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
-        std.log.info("atlas image {s}: {} bytes", .{ resource, bytes.len });
-    }
-    const file = try cwd.createFile(io, output.options.output, .{});
-    defer file.close(io);
-    var buffer: [4096]u8 = undefined;
-    var writer = file.writer(io, &buffer);
     const format: std.zon.Serializer.ValueOptions = .{
         .emit_default_optional_fields = false,
     };
-    var zon = std.zon.Serializer{ .writer = &writer.interface };
-    var atlas = try zon.beginStruct(.{});
+    var atlas = try output.serializer.beginStruct(.{});
     const size = Vec2{ .x = layout.width, .y = layout.height };
     try atlas.field("imagePaths", paths[0..layerCount], format);
     try atlas.field("size", size, format);
@@ -583,7 +590,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     if (frames.items.len != 0) {
         // 外层负责缩进和分隔符，单帧紧凑输出，每帧一行。
         var compact = std.zon.Serializer{
-            .writer = &writer.interface,
+            .writer = output.serializer.writer,
             .options = .{ .whitespace = false },
         };
         var groups = try atlas.beginTupleField("frames", .{});
@@ -605,9 +612,6 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     try atlas.field("filter", output.options.filter, format);
     try atlas.field("pages", output.options.pages, format);
     try atlas.end();
-    try writer.interface.writeByte('\n');
-    try writer.interface.flush();
-    std.log.info("atlas description: {s}", .{output.options.output});
     std.log.info("{} images, {} grids, {} unique blocks", .{
         images.items.len, frames.items.len, blocks.len,
     });
