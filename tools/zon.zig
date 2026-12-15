@@ -36,7 +36,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) []const Build.La
         .target = b.graph.host,
         .optimize = .safe,
     });
-    // 已知限制：zhu_tool 使用空清单，依赖 manifest 枚举的类型可能无法解析，
+    // 已知限制：zhu_tool 使用空清单，依赖 assets.zon 枚举的类型可能无法解析，
     // 或与游戏端的二进制结构不一致。等实际遇到这类转换需求时再处理。
     const zhu = dep.module("zhu_tool");
     module.addImport("zhu", zhu);

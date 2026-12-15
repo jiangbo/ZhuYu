@@ -109,16 +109,17 @@ pub fn setup(fileIo: std.Io, gpa_: Allocator, option: SetupOption) void {
     gpa = gpa_;
 }
 
-// 加载外置资源包。
-pub fn init(pack_: ?Pack) void {
+// 按需加载外置资源包，返回 setup 配置的分配器。
+pub fn init(pack_: ?Pack) Allocator {
     std.debug.assert(!started);
-    const cfg = pack_ orelse return;
+    const cfg = pack_ orelse return gpa;
     if (packFiles.contains(id(cfg.path))) @panic("duplicate pack path");
     load(cfg.path, 0, packLoaded, .{
         .kind = if (cfg.zpkSize != null) .zpk else .bytes,
         .free = false,
     });
     pack = cfg;
+    return gpa;
 }
 
 fn packLoaded(_: u64, path: [:0]const u8, result: Result) void {

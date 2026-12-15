@@ -17,6 +17,9 @@ const Rect = math.Rect;
 const Color = graphics.Color;
 pub const String = []const u8;
 
+// 图集取样使用纹理像素，绘制区域使用相对排版起点的逻辑单位。
+const Glyph = struct { image: Image, rect: Rect, advance: f32 };
+
 // 编译时选择内部字形查询实现。
 const font = switch (options.font) {
     .static => static,
@@ -108,7 +111,7 @@ pub fn draw(text: String, position: Vector2, option: Option) void {
 pub fn drawVertices(image: Image, items: []const Vertex, opt: batch.VertexOption) void {
     if (items.len == 0) return;
     batch.drawVertices(image, items, opt);
-    assets.frameTextCount += items.len;
+    graphics.frameTextCount += items.len;
 }
 
 // 把文字画进矩形：宽度超出换行，高度超出停止，
@@ -193,7 +196,7 @@ fn layout(
                 .color = option.color,
                 .snap = snapGlyphs,
             });
-            assets.frameTextCount += 1;
+            graphics.frameTextCount += 1;
         }
     }
 
@@ -302,7 +305,7 @@ pub const static = if (options.font == .static) struct {
     var pages: []const Page = &.{};
     var images: [8]Image = undefined;
     var invalidGlyph: Entry = undefined;
-    var ascii: [128]graphics.Glyph = undefined;
+    var ascii: [128]Glyph = undefined;
 
     // 仅异步加载时持有解码后的名称、图片路径和字形数组。
     var arena: ?std.heap.ArenaAllocator = null;
@@ -353,8 +356,8 @@ pub const static = if (options.font == .static) struct {
         static.size, static.lineHeight = .{ zon.size, zon.lineHeight };
         pages = zon.pages;
 
-        if (assets.getImageById(assets.id(zon.images[0])) == null) {
-            _ = assets.atlas.load(.{
+        if (graphics.getImageById(assets.id(zon.images[0])) == null) {
+            _ = graphics.atlas.load(.{
                 .imagePaths = zon.images,
                 .size = zon.imageSize,
                 .images = &.{},
@@ -363,7 +366,7 @@ pub const static = if (options.font == .static) struct {
         }
 
         for (zon.images, 0..) |path, i| {
-            const image = assets.getImageById(assets.id(path)).?;
+            const image = graphics.getImageById(assets.id(path)).?;
             images[i] = image.withFilter(option.filter);
             std.debug.assert(images[i].view.id == images[0].view.id);
         }
@@ -388,16 +391,16 @@ pub const static = if (options.font == .static) struct {
         const desc = shader.msdfShaderDesc(sk.gfx.queryBackend());
         const alphaState = graphics.Blend.alpha.state();
         const pipeline = graphics.createPipeline(desc, alphaState);
-        assets.gpu.setViewPipeline(images[0].view, pipeline);
+        graphics.setViewPipeline(images[0].view, pipeline);
     }
 
     // ASCII 直接查表，其余码位按页二分查找，缺字使用预生成的问号。
-    fn findGlyph(code: u32) graphics.Glyph {
+    fn findGlyph(code: u32) Glyph {
         if (code < ascii.len) return ascii[code];
         return buildGlyph(code);
     }
 
-    fn buildGlyph(code: u32) graphics.Glyph {
+    fn buildGlyph(code: u32) Glyph {
         const entry = searchGlyph(code) orelse invalidGlyph;
         const char = entry.char;
         return .{
@@ -436,7 +439,7 @@ pub const system = if (options.font == .system) struct {
     var nameBuffer: [1024]u8 = undefined;
 
     /// 打开系统字体并读取度量，首次查询各字形时再生成像素。
-    /// atlas.layer 为首个可写层。共享图集时传入 image.writable()。
+    /// atlas.layer 为首个可写层。共享图集时传入 graphics.writableImage(image)。
     pub fn init(atlas: Image, config: system.Option) void {
         std.debug.assert(!DynamicFont.atlasImage.isValid());
         const len = platform.backend.font.open(.{
@@ -486,7 +489,7 @@ pub const custom = if (options.font == .custom) struct {
     var source: Source = undefined;
 
     /// 借用字体实例和名称，游戏在最后一次使用文字后自行释放。
-    /// 回调只在主线程执行。共享图集时传入 image.writable() 指定首个可写层。
+    /// 回调只在主线程执行。共享图集时传入 graphics.writableImage(image) 指定首个可写层。
     pub fn init(atlas: Image, src: Source, config: custom.Option) void {
         std.debug.assert(!DynamicFont.atlasImage.isValid());
         source = src;
@@ -523,7 +526,7 @@ const DynamicFont = struct {
     var size: f32 = 18;
     var lineHeight: f32 = 18;
     var atlasImage: Image = .empty;
-    var cache: std.AutoHashMapUnmanaged(u32, graphics.Glyph) = .empty;
+    var cache: std.AutoHashMapUnmanaged(u32, Glyph) = .empty;
     var buffer: platform.font.Buffer = .{ .allocator = undefined };
     var layer: i32 = 0;
     var x: i32 = 1;
@@ -576,7 +579,7 @@ const DynamicFont = struct {
         fontStats.capacity = estimateGlyphCount(cell);
     }
 
-    fn findGlyph(code: u32) graphics.Glyph {
+    fn findGlyph(code: u32) Glyph {
         if (cache.get(code)) |item| return item;
         // 图集就绪前返回空字形，不写入缓存，以便就绪后重新查询。
         if (!atlasImage.isReady()) {
@@ -585,7 +588,7 @@ const DynamicFont = struct {
         const char = backend.pixels(code, &buffer);
         // 图集保留实际像素，排版用的偏移、尺寸和前进距离换算为逻辑单位。
         const factor = size / fontStats.size;
-        const item = graphics.Glyph{
+        const item = Glyph{
             .image = packImage(buffer.data, char.rect.size),
             .rect = .{
                 .min = char.rect.min.addY(metrics.ascent).scale(factor),
@@ -644,7 +647,7 @@ const DynamicFont = struct {
         };
 
         const len: usize = @intCast(w * h * 4);
-        assets.upload.image(
+        graphics.upload.image(
             .{ .image = texture, .x = x - 1, .y = y - 1, .slice = layer },
             .{ .width = w, .height = h, .num_slices = 1 },
             pixels[0..len],

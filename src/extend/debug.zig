@@ -231,7 +231,7 @@ pub fn draw(option: Option) void {
     const statsRows = @typeInfo(Stat).@"enum".field_names.len;
     const rows: f32 = @floatFromInt(statsRows + option.extra.len);
     const size = Vector2.xy(cache.width, rows * cache.lineHeight + padding.y * 2);
-    const stats = assets.frameStats();
+    const stats = graphics.frameStats();
     const commandStats = batch.commandStats();
     const rect = math.Rect.init(option.position, size);
     batch.drawShape(rect, .{ .color = .rgba(18, 23, 28, 140) });
@@ -245,7 +245,7 @@ pub fn draw(option: Option) void {
             cache.image = batch.captureVertices(first, cache.vertices[0..count]);
             cache.count = count;
         }
-        assets.vertex.transformFrom(first, 1, origin);
+        graphics.vertex.transformFrom(first, 1, origin);
     } else {
         const vertices = cache.vertices[0..cache.count];
         text.drawVertices(cache.image, vertices, .{ .offset = origin });
@@ -270,7 +270,7 @@ pub fn draw(option: Option) void {
         text.draw(row.right, rowOrigin.addX(cache.rightX), textOption);
     }
     // 绘制结束后，两项字形数来自同一帧，供下次刷新使用。
-    const panel = assets.frameTextCount - stats.text;
+    const panel = graphics.frameTextCount - stats.text;
     cache.textCount = .{ .content = stats.text, .panel = panel };
     // 面板只提交背景和文字，新增命令都是绘制批次。
     cache.panelDraws = batch.commandStats().used - commandStats.used;
@@ -280,12 +280,12 @@ fn statY(stat: Stat) f32 {
     return @as(f32, @floatFromInt(@backingInt(stat))) * cache.lineHeight;
 }
 
-fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
+fn drawStats(stats: graphics.FrameStats, commandStats: batch.Stats) void {
     const gfxStats = sk.gfx.queryStats();
     const frameStats = gfxStats.prev_frame;
     const textureCount = gfxStats.total.images.alive;
-    // 获取当前持有的资源总量。
-    const assetStats = assets.queryTotalStats();
+    const textureBytes = graphics.totalTextureBytes();
+    const assetStats = assets.queryStats();
     var textBuffer: [64]u8 = undefined;
     const textCount = if (cache.textCount) |count|
         std.fmt.bufPrint(&textBuffer, "{} (+{})", .{ count.content, count.panel })
@@ -328,7 +328,7 @@ fn drawStats(stats: assets.FrameStats, commandStats: batch.Stats) void {
     const vertexBytes = stats.vertex * @sizeOf(graphics.Vertex);
     drawStat(.texture, "纹理",
         "数量", "{}", .{textureCount},
-        "显存", "≈{} KB", .{assetStats.textureBytes / 1024});
+        "显存", "≈{} KB", .{textureBytes / 1024});
     drawStat(.draw, "绘制",
         "批次", "{s}", .{drawCount catch unreachable},
         "顶点", "{} KB", .{vertexBytes / 1024});

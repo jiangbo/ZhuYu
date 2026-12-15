@@ -1,6 +1,5 @@
 const std = @import("std");
 
-const assets = @import("../assets.zig");
 const bin = @import("../internal/bin.zig");
 const graphics = @import("../graphics.zig");
 const math = @import("../internal/math.zig");
@@ -267,7 +266,7 @@ pub const TileSet = struct {
     /// 单图瓦片集可直接复用精灵表，图片集合没有统一网格。
     pub fn getSheet(self: *const TileSet) ?graphics.Sheet {
         if (self.columns == 0 or self.image == 0) return null;
-        const image = assets.getImageById(self.image) orelse return null;
+        const image = graphics.getImageById(self.image) orelse return null;
         return .{ .image = image, .grid = self.grid() };
     }
 
@@ -277,7 +276,7 @@ pub const TileSet = struct {
             return sheet.get(localId);
         }
         const tile = self.getTileByLocalId(localId) orelse return null;
-        const image = assets.getImageById(tile.id) orelse return null;
+        const image = graphics.getImageById(tile.id) orelse return null;
         return if (tile.imageRect) |rect| image.sub(rect) else image;
     }
 

@@ -1,4 +1,4 @@
-//! 可选的标准资源管线。只注册 res，普通构建直接读取生成的 manifest。
+//! 可选的标准资源管线。只注册 res，普通构建直接读取生成的 assets.zon。
 //! 每个启用的工具只清空自己的专用目录，不清空 assets 根目录。
 //! 全部资源生成成功后原子替换清单。资源文件直接写入，失败时不回滚。
 //! 失败后可能留下部分产物，修正输入并重新执行 zig build res 后再使用。
@@ -16,14 +16,14 @@ const icon = @import("icon.zig");
 const Build = std.Build;
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
-const Manifest = std.zon.Serializer.Struct;
+const Index = std.zon.Serializer.Struct;
 const String = []const u8;
 const Item = struct { path: String, name: ?String = null };
 const File = struct { name: String, path: String };
 
 pub const Options = struct {
-    input: String = "assets.zon",
-    output: String = "src/zon/manifest.zon",
+    input: String = "manifest.zon",
+    output: String = "src/zon/assets.zon",
 };
 
 // 只声明要运行的工具。输入目录相对于项目，条目路径相对于工具的输入目录。
@@ -121,7 +121,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) !void {
     run.setCwd(b.path("."));
     run.has_side_effects = true;
     run.addArgs(&.{ opt.input, opt.output });
-    b.step("res", "Generate game assets and manifest").dependOn(&run.step);
+    b.step("res", "Generate game assets and assets.zon").dependOn(&run.step);
 
     if (config.font != null and config.msdf != null) return error.ConflictingFonts;
     var fontStep: ?*Build.Step = null;
@@ -192,7 +192,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(gpa);
     const cwd = Dir.cwd();
     const cfg = args[1];
-    const manifestPath = args[2];
+    const assetsPath = args[2];
     const source = try cwd.readFileAllocOptions(io, cfg, gpa, .unlimited, .of(u8), 0);
     const ast = try std.zig.Ast.parse(gpa, source, .{ .mode = .zon });
     const tree = try std.zig.ZonGen.generate(gpa, ast, .{ .parse_str_lits = false });
@@ -207,26 +207,26 @@ pub fn main(init: std.process.Init) !void {
         return err;
     };
 
-    if (std.fs.path.dirname(manifestPath)) |dir| try cwd.createDirPath(io, dir);
-    var file = try cwd.createFileAtomic(io, manifestPath, .{ .replace = true });
+    if (std.fs.path.dirname(assetsPath)) |dir| try cwd.createDirPath(io, dir);
+    var file = try cwd.createFileAtomic(io, assetsPath, .{ .replace = true });
     defer file.deinit(io);
     var buffer: [4096]u8 = undefined;
     var writer = file.file.writer(io, &buffer);
     var serializer = std.zon.Serializer{ .writer = &writer.interface };
-    var manifest = try serializer.beginStruct(.{});
+    var index = try serializer.beginStruct(.{});
     if (config.actions) |node| {
         // 动作名由游戏定义，保留原始字段和按键字面量，编译时由引擎校验。
-        try manifest.fieldPrefix("actions");
+        try index.fieldPrefix("actions");
         try writer.interface.writeAll(ast.getNodeSource(node.getAstNode(&tree)));
     }
 
     var listed: ?core.Manifest = null;
     if (config.atlas) |a| {
         if (a.items) |items| listed = try core.imageManifest(gpa, items, cfg);
-        try manifest.fieldPrefix("atlas");
+        try index.fieldPrefix("atlas");
         try atlas.convert(io, gpa, .{
             .input = a.input,
-            .output = manifestPath,
+            .output = assetsPath,
             .include = a.include,
             .exclude = a.exclude,
             .maxSize = a.maxSize,
@@ -261,7 +261,7 @@ pub fn main(init: std.process.Init) !void {
         }
         try audio.convert(io, gpa, opts);
         try output.nameFiles("assets/" ++ dir, &names);
-        try output.writeIndex(&manifest, "audio");
+        try output.writeIndex(&index, "audio");
     }
 
     if (config.tiled) |t| {
@@ -334,8 +334,8 @@ pub fn main(init: std.process.Init) !void {
         }
         try output.nameFiles(dir, &names);
     }
-    try output.writeIndex(&manifest, "files");
-    try manifest.end();
+    try output.writeIndex(&index, "files");
+    try index.end();
     try writer.interface.writeByte('\n');
     try writer.interface.flush();
     try file.replace(io);
@@ -403,7 +403,7 @@ const Output = struct {
         }
     }
 
-    fn writeIndex(self: *Output, manifest: *Manifest, key: String) !void {
+    fn writeIndex(self: *Output, index: *Index, key: String) !void {
         const files = self.files.items;
         if (files.len == 0) return;
         std.mem.sort(File, files, {}, struct {
@@ -417,7 +417,7 @@ const Output = struct {
                 return error.DuplicateAssetName;
             }
         }
-        try manifest.field(key, files, .{});
+        try index.field(key, files, .{});
         self.files.clearRetainingCapacity();
     }
 };

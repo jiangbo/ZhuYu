@@ -5,6 +5,7 @@ const sk = @import("sokol");
 const platform = @import("internal/platform.zig");
 const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
+const graphics = @import("graphics.zig");
 const assets = @import("assets.zig");
 const audio = @import("audio.zig");
 const camera = @import("camera.zig");
@@ -95,7 +96,7 @@ fn Handler(comptime option: Option) type {
             const gpa = windowInit(option.pack);
             if (option.gamepad) gamepad.init();
             if (callbacks.init) |func| func(gpa);
-            assets.atlas.loadStatic();
+            graphics.atlas.loadStatic();
         }
 
         fn event(raw: ?*const Event) callconv(.c) void {
@@ -143,7 +144,9 @@ fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
         .logger = .{ .func = sk.log.func },
         .allocator = platform.sokolAllocator(sk.gfx.Allocator),
     });
-    return assets.init(pack);
+    const gpa = assets.fetch.init(pack);
+    graphics.init(gpa);
+    return gpa;
 }
 
 fn applyViewSettings() void {
@@ -161,7 +164,7 @@ fn beginFrame() f32 {
         viewChanged = resized or !std.meta.eql(previous, current);
     }
     frameCount +%= 1;
-    assets.update();
+    assets.fetch.update();
     updateInput(viewChanged);
     return @floatCast(sk.app.frameDuration());
 }
@@ -175,6 +178,7 @@ fn endFrame(start: u64) void {
 fn windowDeinit() void {
     @import("text.zig").deinit();
     assets.deinit();
+    graphics.deinit();
     sk.gfx.shutdown();
     if (builtin.abi.isAndroid()) platform.backend.threaded.deinit();
 }
@@ -307,8 +311,8 @@ fn queueCursor(path: []const u8, binding: CursorBinding, comptime select: bool) 
     const slot = binding.slot;
     std.debug.assert(slot != .NUM and !usedCursorSlots.contains(slot));
     usedCursorSlots.insert(slot);
-    assets.loadIcon(path, @bitCast(binding), struct {
-        fn callback(handle: u64, icon: assets.Icon) void {
+    assets.loadPixels(path, @bitCast(binding), struct {
+        fn callback(handle: u64, icon: assets.Pixels) void {
             const cursor: CursorBinding = @bitCast(handle);
             _ = sk.app.bindMouseCursorImage(cursor.slot, .{
                 .pixels = .{ .ptr = icon.data.ptr, .size = icon.data.len },
@@ -324,8 +328,8 @@ fn queueCursor(path: []const u8, binding: CursorBinding, comptime select: bool) 
 
 pub fn useWindowIcon(path: []const u8) void {
     if (platform.isMobile) return;
-    assets.loadIcon(path, 0, struct {
-        fn callback(_: u64, icon: assets.Icon) void {
+    assets.loadPixels(path, 0, struct {
+        fn callback(_: u64, icon: assets.Pixels) void {
             var desc: sk.app.IconDesc = .{};
             desc.images[0] = .{
                 .pixels = .{ .ptr = icon.data.ptr, .size = icon.data.len },
@@ -570,7 +574,7 @@ pub const key = struct {
 pub const action = struct {
     // 独立动作表整体覆盖清单中的动作，显式传入空表也生效。
     const hasAction = @import("options").hasAction;
-    const fields = if (hasAction) @import("action") else assets.manifest.actions;
+    const fields = if (hasAction) @import("action") else assets.actions;
     pub const Action = std.meta.FieldEnum(@TypeOf(fields));
     pub const Nav = enum { left, right, up, down, confirm, cancel };
 

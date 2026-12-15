@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) !void {
     const trim = b.option(bool, "trim", "Enable image trimming") orelse false;
     const imgui = b.option(bool, "imgui", "Enable ImGui") orelse false;
     const action = b.option(std.Build.LazyPath, "action", "Action bindings zon");
-    const manifest = b.option(std.Build.LazyPath, "manifest", "Asset manifest zon");
+    const assetsFile = b.option(std.Build.LazyPath, "assets", "Generated assets zon");
     const atlasFile = b.option(std.Build.LazyPath, "atlas", "Static atlas zon");
     const options = b.addOptions();
     options.addOption(bool, "hasAction", action != null);
@@ -74,8 +74,8 @@ pub fn build(b: *std.Build) !void {
     });
     // 生成清单的宿主工具不能依赖尚未生成的清单。
     const empty = b.addWriteFiles().add("empty.zon", ".{}");
-    zhu.addAnonymousImport("manifest", .{ .root_source_file = manifest orelse empty });
-    tool.addAnonymousImport("manifest", .{ .root_source_file = empty });
+    zhu.addAnonymousImport("assets", .{ .root_source_file = assetsFile orelse empty });
+    tool.addAnonymousImport("assets", .{ .root_source_file = empty });
     for ([_]*std.Build.Module{ zhu, tool }) |module| {
         module.addImport("options", zhuOptions);
         if (action) |file| module.addAnonymousImport("action", .{

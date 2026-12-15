@@ -54,10 +54,9 @@ pub const assets = struct {
     pub const tryLoad = assetsMod.tryLoad;
     pub const loadBytes = assetsMod.loadBytes;
     pub const loadZlib = assetsMod.loadZlib;
-    pub const createCircle = assetsMod.createCircle;
 
-    pub const Icon = assetsMod.Icon;
-    pub const loadIcon = assetsMod.loadIcon;
+    pub const Icon = assetsMod.Pixels;
+    pub const loadIcon = assetsMod.loadPixels;
 
     pub const LoadStats = fetchMod.Stats;
     /// 主线程查询。游戏用 loading 和 failed 判断是否就绪，二者均为零即可。
@@ -68,11 +67,6 @@ pub const assets = struct {
     pub const failedPath = fetchMod.failedPath;
     /// 主线程重试全部失败请求，无需等待 loading 归零。
     pub const retry = fetchMod.retry;
-
-    pub const FrameStats = assetsMod.FrameStats;
-    pub const frameStats = assetsMod.frameStats;
-    pub const TotalStats = assetsMod.TotalStats;
-    pub const queryTotalStats = assetsMod.queryTotalStats;
 };
 
 pub const key = window.key;
@@ -192,7 +186,7 @@ pub const Image = graphicsMod.Image;
 pub const Vertex = graphicsMod.Vertex;
 pub const NineImage = graphicsMod.NineImage;
 pub const Atlas = graphicsMod.Atlas;
-pub const ImageOption = assetsMod.ImageOption;
+pub const ImageOption = graphicsMod.ImageOption;
 pub const Color = graphicsMod.Color;
 pub const Frames = graphicsMod.Frames;
 pub const Sheet = graphicsMod.Sheet;
@@ -206,11 +200,13 @@ pub const graphics = struct {
     pub const ShaderDesc = graphicsMod.ShaderDesc;
     pub const BlendState = graphicsMod.BlendState;
 
-    pub const RenderPass = graphicsMod.RenderPass;
+    pub const RenderPass = batchMod.RenderPass;
     pub const RenderTarget = graphicsMod.RenderTarget;
     pub const Filter = graphicsMod.Filter;
     pub const Flip = graphicsMod.Flip;
+    pub const createCircle = graphicsMod.createCircle;
     pub const createRenderTarget = graphicsMod.createRenderTarget;
+    pub const writableImage = graphicsMod.writableImage;
     pub const queryViewSize = graphicsMod.queryViewSize;
 
     pub const Blend = graphicsMod.Blend;
@@ -253,15 +249,15 @@ pub const epsilon = mathMod.epsilon;
 
 pub const clamp = mathMod.clamp;
 pub const ratio = mathMod.ratio;
-pub const loadImage = assetsMod.loadImage;
+pub const loadImage = graphicsMod.loadImage;
 pub const image = assetsMod.atlas.get;
 pub const frames = assetsMod.atlas.getFrames;
 pub const staticAtlas = assetsMod.atlas.getStatic;
-pub const loadAtlas = assetsMod.atlas.load;
+pub const loadAtlas = graphicsMod.atlas.load;
 pub const getImage = assetsMod.getImage;
 pub const getImageById = assetsMod.getImageById;
 /// 绘制前设置已登记视图的流水线，传入 null 恢复默认值。
-pub const setViewPipeline = assetsMod.gpu.setViewPipeline;
+pub const setViewPipeline = graphicsMod.setViewPipeline;
 pub const localTime = platform.localTime;
 pub const panic = std.debug.panic;
 pub const oom = core.oom;

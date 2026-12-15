@@ -6,15 +6,32 @@ const options = @import("options");
 const math = @import("internal/math.zig");
 const camera = @import("camera.zig");
 const graphics = @import("graphics.zig");
-const assets = @import("assets.zig");
 
 const Camera = camera.Camera;
 const Image = graphics.Image;
 const Color = graphics.Color;
 const Rect = math.Rect;
-const RenderPass = graphics.RenderPass;
 const Vector2 = math.Vector2;
 const Vertex = graphics.Vertex;
+
+pub const RenderPass = struct {
+    target: ?*const graphics.RenderTarget = null,
+    viewport: ?math.Rect = null,
+
+    // 返回实际像素视口；离屏默认覆盖纹理，窗口默认使用游戏视口。
+    pub fn queryViewport(self: RenderPass) math.Rect {
+        if (self.viewport) |view| return view;
+        if (self.target) |target| return target.image.rect();
+        return camera.pixel.viewRect();
+    }
+
+    // 返回绘制坐标尺寸；窗口默认使用游戏逻辑尺寸，自定义区域使用像素尺寸。
+    pub fn querySize(self: RenderPass) Vector2 {
+        if (self.viewport) |view| return view.size;
+        if (self.target) |target| return target.image.size;
+        return camera.size();
+    }
+};
 
 pub const Option = struct {
     size: ?Vector2 = null, // 大小
@@ -134,7 +151,7 @@ pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
     std.debug.assert(!camera.drawing);
     std.debug.assert(localCamera == null);
     camera.drawing = true;
-    assets.beginDraw();
+    graphics.beginDraw();
     commands.clearRetainingCapacity();
     flushed = false;
     viewState.camera = camera.main;
@@ -314,7 +331,7 @@ fn ensureDraw(image: Image) *DrawCommand {
         draw.end = vertexCount();
     }
     const pip = currentPipeline orelse
-        assets.gpu.getViewPipeline(image.view) orelse defaultPipeline;
+        graphics.getViewPipeline(image.view) orelse defaultPipeline;
     appendCommand(.{ .draw = .{
         .start = vertexCount(),
         .view = image.view,
@@ -345,11 +362,11 @@ pub fn offsetVertices(start: u32, delta: Vector2) void {
     std.debug.assert(start <= end);
     if (start == end or delta.equal(.zero)) return;
     const shift = if (localTransform) |*t| delta.mul(t.scale) else delta;
-    assets.vertex.transformFrom(start, 1, shift);
+    graphics.vertex.transformFrom(start, 1, shift);
 }
 
 pub fn vertexCount() u32 {
-    return @intCast(assets.vertex.count());
+    return @intCast(graphics.vertex.count());
 }
 
 /// 复制当前命令中从 start 起的顶点，返回重放所需的视图和采样方式。
@@ -360,7 +377,7 @@ pub fn captureVertices(start: u32, out: []Vertex) Image {
 
     const draw = currentDraw().?;
     std.debug.assert(start >= draw.start);
-    assets.vertex.copy(start, out);
+    graphics.vertex.copy(start, out);
     return .{ .view = draw.view, .filter = draw.filter };
 }
 
@@ -374,9 +391,9 @@ pub const VertexOption = struct {
 /// 自定义着色器使用 batch 的顶点和投影 uniform 布局。
 pub fn drawVertices(image: Image, items: []const Vertex, opt: VertexOption) void {
     _ = ensureDraw(image);
-    const start = assets.vertex.count();
-    assets.vertex.appendSlice(items);
-    assets.vertex.transformFrom(start, opt.scale, opt.offset);
+    const start = graphics.vertex.count();
+    graphics.vertex.appendSlice(items);
+    graphics.vertex.transformFrom(start, opt.scale, opt.offset);
 }
 
 pub const LineOption = struct { color: Color = .white, width: f32 = 1 };
@@ -568,7 +585,7 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
         if (vertex.size.equal(.zero)) return;
     }
     _ = ensureDraw(image);
-    assets.vertex.append(vertex);
+    graphics.vertex.append(vertex);
 }
 
 // 使用指定的源相机绘制图片，null 直接使用批次坐标。
@@ -583,8 +600,8 @@ pub fn flush() void {
     endDrawCommand();
 
     // 在渲染通道开始前提交图片和顶点。
-    assets.upload.flush();
-    const buffer = assets.vertex.upload();
+    graphics.upload.flush();
+    const buffer = graphics.vertex.upload();
 
     var pipeline: sk.gfx.Pipeline = .{}; // 当前渲染通道已绑定的流水线。
     var activePass, var flipY = .{ false, false };
@@ -710,10 +727,10 @@ fn doDraw(
         invTexSize = Vector2.one.div(size);
         bindings.views[0] = cmd.view;
         if (options.samplers) {
-            bindings.samplers[0] = assets.sampler.nearest;
-            bindings.samplers[1] = assets.sampler.linear;
+            bindings.samplers[0] = graphics.sampler.nearest;
+            bindings.samplers[1] = graphics.sampler.linear;
         } else {
-            bindings.samplers[0] = assets.sampler.get(cmd.filter);
+            bindings.samplers[0] = graphics.sampler.get(cmd.filter);
         }
     }
 

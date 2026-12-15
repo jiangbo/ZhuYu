@@ -1,33 +1,30 @@
-//! 管理图形资源，提供文件加载接口和资产统计。
+//! 解析资产清单，管理图片索引、资源包、文件加载和解码。
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("options");
 const sk = @import("sokol");
-
-const graphics = @import("graphics.zig");
+const math = @import("internal/math.zig");
 const decoder = @import("internal/image.zig");
-const fetch = @import("internal/fetch.zig");
+pub const fetch = @import("internal/fetch.zig");
 const core = @import("internal/core.zig");
 
-const Allocator = std.mem.Allocator;
+const Vector2 = math.Vector2;
+const View = sk.gfx.View;
 const oom = core.oom;
-const Image = graphics.Image;
-const Color = graphics.Color;
-const Vector2 = @import("internal/math.zig").Vector2;
-const Filter = graphics.Filter;
-const HashMap = std.AutoHashMapUnmanaged;
+const Allocator = std.mem.Allocator;
 pub const Pack = fetch.Pack;
 
 // 动作保留清单中的字面量，由 window 选择配置并转换为按键。
-const raw = @import("manifest");
-const actionFields = if (@hasField(@TypeOf(raw), "actions")) raw.actions else .{};
+const raw = @import("assets");
+pub const actions = if (@hasField(@TypeOf(raw), "actions")) raw.actions else .{};
 const File = struct { name: []const u8, path: []const u8 };
-pub const manifest: struct {
-    actions: @TypeOf(actionFields) = actionFields,
-    atlas: ?graphics.Atlas = null,
+
+const catalog: struct {
+    actions: @TypeOf(actions) = actions,
+    atlas: ?Atlas = null,
     files: []const File = &.{},
     audio: []const File = &.{},
-} = @import("manifest");
+} = @import("assets");
 
 // 名称仅用于生成枚举，运行时按相同顺序索引路径表。
 fn paths(comptime items: []const File) [items.len][]const u8 {
@@ -37,16 +34,16 @@ fn paths(comptime items: []const File) [items.len][]const u8 {
     return result;
 }
 
-const filePaths = paths(manifest.files);
-pub const FileName = core.enums.fromField(manifest.files, "name");
+const filePaths = paths(catalog.files);
+pub const FileName = core.enums.fromField(catalog.files, "name");
 
 /// 返回清单中的资源路径，可直接传给文件加载接口。
 pub fn filePath(name: FileName) []const u8 {
     return filePaths[@backingInt(name)];
 }
 
-const audioPaths = paths(manifest.audio);
-pub const AudioName = core.enums.fromField(manifest.audio, "name");
+const audioPaths = paths(catalog.audio);
+pub const AudioName = core.enums.fromField(catalog.audio, "name");
 
 pub fn audioPath(name: AudioName) []const u8 {
     return audioPaths[@backingInt(name)];
@@ -54,8 +51,6 @@ pub fn audioPath(name: AudioName) []const u8 {
 
 var gpa: Allocator = undefined;
 pub var io: std.Io = undefined;
-pub var frameTextCount: usize = 0;
-var imageCache: HashMap(Id, graphics.Image) = .empty;
 
 // 配置 IO 和统计分配器，不创建图形资源。
 pub fn setup(io_: std.Io, gpa_: Allocator, option: fetch.SetupOption) Allocator {
@@ -64,16 +59,6 @@ pub fn setup(io_: std.Io, gpa_: Allocator, option: fetch.SetupOption) Allocator 
     counter = core.Counter.init(gpa_);
     gpa = counter.?.allocator();
     fetch.setup(io, gpa, option);
-    return gpa;
-}
-
-// 初始化资源加载和默认采样器，返回应用初始化所用的分配器。
-pub fn init(pack: ?Pack) Allocator {
-    std.debug.assert(counter != null);
-    std.debug.assert(sampler.nearest.id == 0);
-    fetch.init(pack);
-    sampler.init();
-    atlas.createStatic();
     return gpa;
 }
 
@@ -91,515 +76,19 @@ pub fn addPack(bytes: []const u8, format: PackFormat) !void {
     };
 }
 
-// 开始本帧绘制，重置统计并清空顶点，保留暂存区容量。
-pub fn beginDraw() void {
-    frameTextCount = 0;
-    vertex.list.clearRetainingCapacity();
-}
-
-// 推进异步加载，并在主线程执行资源回调。
-pub fn update() void {
-    fetch.update();
-}
-
 pub fn deinit() void {
-    imageCache.deinit(gpa);
-    atlas.cache.deinit(gpa);
     fetch.deinit();
-    vertex.list.deinit(gpa);
-    upload.copies.deinit(gpa);
-    gpu.deinit();
-    sk.gfx.destroySampler(sampler.nearest);
-    sk.gfx.destroySampler(sampler.linear);
-}
-
-pub const ImageOption = struct { filter: Filter = .nearest };
-
-pub fn loadImage(path: []const u8, size: Vector2, option: ImageOption) Image {
-    const entry = imageCache.getOrPut(gpa, id(path)) catch oom();
-    if (entry.found_existing) {
-        std.debug.assert(entry.value_ptr.filter == option.filter);
-        return entry.value_ptr.*;
-    }
-
-    const imageView = sk.gfx.allocView();
-    entry.value_ptr.* = .{
-        .view = imageView,
-        .size = size,
-        .filter = option.filter,
-    };
-    gpu.addView(imageView, .{});
-    fetch.load(path, imageView.id, loadImageHandler, .{ .kind = .image });
-    return entry.value_ptr.*;
-}
-
-/// 创建直径以像素计的白色圆图。至少 4 像素，确保圆心可用作纯白纹理。
-pub fn createCircle(diameter: u16) Image {
-    const limits = sk.gfx.queryLimits();
-    std.debug.assert(diameter >= 4 and diameter <= limits.max_image_size_array);
-
-    const size: usize = diameter;
-    const pixels = gpa.alloc(Color, size * size) catch oom();
-    defer gpa.free(pixels);
-
-    const radius = @as(f32, diameter) / 2;
-    const center = radius - 0.5;
-    for (0..size) |y| {
-        const dy = @as(f32, @floatFromInt(y)) - center;
-        for (pixels[y * size ..][0..size], 0..) |*pixel, x| {
-            const dx = @as(f32, @floatFromInt(x)) - center;
-            const distance = @sqrt(dx * dx + dy * dy);
-            const opacity = std.math.clamp(2 * (radius - distance), 0, 1);
-            // 白色预乘 Alpha 后，RGB 与 Alpha 相同。
-            pixel.* = .all(@intFromFloat(@round(opacity * 255)));
-        }
-    }
-
-    const texture = gpu.makeImage(.{
-        .width = diameter,
-        .height = diameter,
-        .type = .ARRAY,
-        .pixel_format = .RGBA8,
-        .data = sk.gfx.asRange(pixels),
-    });
-    const view = gpu.makeView(.{ .texture = .{ .image = texture } });
-    return .{ .view = view, .size = .all(diameter), .filter = .linear };
+    imageCache.deinit(gpa);
 }
 
 pub const Id = fetch.Id;
 pub const id = fetch.id;
 
-pub fn getImage(comptime path: []const u8) ?graphics.Image {
-    return getImageById(id(path));
-}
+pub const Pixels = decoder.Image;
+const PixelHandler = fn (u64, Pixels) void;
 
-pub fn getImageById(imageId: Id) ?graphics.Image {
-    if (builtin.is_test) return .empty;
-    return imageCache.get(imageId);
-}
-
-pub const sampler = struct {
-    pub var nearest: sk.gfx.Sampler = .{}; // 最近邻采样器
-    pub var linear: sk.gfx.Sampler = .{}; // 线性采样器
-
-    fn init() void {
-        nearest = sk.gfx.makeSampler(.{
-            .min_filter = .NEAREST,
-            .mag_filter = .NEAREST,
-            .wrap_u = .CLAMP_TO_EDGE,
-            .wrap_v = .CLAMP_TO_EDGE,
-        });
-        linear = sk.gfx.makeSampler(.{
-            .min_filter = .LINEAR,
-            .mag_filter = .LINEAR,
-            .wrap_u = .CLAMP_TO_EDGE,
-            .wrap_v = .CLAMP_TO_EDGE,
-        });
-    }
-
-    // 返回过滤方式对应的采样器。
-    pub fn get(filter: Filter) sk.gfx.Sampler {
-        return switch (filter) {
-            .nearest => nearest,
-            .linear => linear,
-        };
-    }
-};
-
-pub const vertex = struct {
-    var list: std.ArrayList(graphics.Vertex) = .empty;
-    var buffer: sk.gfx.Buffer = .{};
-
-    pub fn count() usize {
-        return list.items.len;
-    }
-
-    pub fn append(item: graphics.Vertex) void {
-        list.append(gpa, item) catch oom();
-    }
-
-    pub fn appendSlice(items: []const graphics.Vertex) void {
-        list.appendSlice(gpa, items) catch oom();
-    }
-
-    // 从 start 起复制 out.len 个顶点。
-    pub fn copy(start: usize, out: []graphics.Vertex) void {
-        @memcpy(out, list.items[start..][0..out.len]);
-    }
-
-    // 从原点等比缩放，再平移从 start 到列表末尾的顶点。
-    pub fn transformFrom(start: usize, scale: f32, offset: Vector2) void {
-        if (scale == 1) {
-            if (offset.equal(.zero)) return;
-            for (list.items[start..]) |*item| {
-                item.position = item.position.add(offset);
-            }
-            return;
-        }
-
-        for (list.items[start..]) |*item| {
-            item.position = item.position.scale(scale).add(offset);
-            item.size = item.size.scale(scale);
-        }
-    }
-
-    // 在渲染通道开始前上传顶点，返回可能扩容后的缓冲句柄。
-    pub fn upload() sk.gfx.Buffer {
-        if (list.items.len == 0) return buffer;
-        const data = sk.gfx.asRange(list.items);
-        if (sk.gfx.queryBufferSize(buffer) < data.size) {
-            gpu.destroyBuffer(buffer);
-            buffer = gpu.makeBuffer(.{
-                .size = list.capacity * @sizeOf(graphics.Vertex),
-                .usage = .{ .write_transient = true },
-                .label = "batch vertices",
-            });
-        }
-        sk.gfx.writeBufferTransient(.{
-            .src = .{ .data = data },
-            .dst = .{ .buffer = buffer },
-        });
-        return buffer;
-    }
-};
-
-pub const upload = struct {
-    var buffer: sk.gfx.Buffer = .{};
-    var offset: usize = 0;
-    // 待提交的图像复制记录，源缓冲和目标图像必须保持有效直到提交。
-    var copies: std.ArrayList(sk.gfx.CopyBufferToImageDesc) = .empty;
-
-    // 将紧密排列的 RGBA8 像素写入暂存区，渲染前统一复制到纹理。
-    pub fn image(
-        dst: sk.gfx.ImageLocation,
-        extent: sk.gfx.ImageExtent,
-        pixels: []const u8,
-    ) void {
-        std.debug.assert(extent.num_slices == 1);
-        const len: usize = @intCast(extent.width * extent.height * 4);
-        std.debug.assert(pixels.len == len);
-        const cap = sk.gfx.queryBufferSize(buffer);
-        if (offset + len > cap) {
-            // 先消费旧缓冲的复制记录，不搬迁已上传的像素。
-            flush();
-            gpu.destroyBuffer(buffer);
-            buffer = gpu.makeBuffer(.{
-                .size = @max(@max(cap * 2, len), 64 * 1024),
-                .usage = .{
-                    .staging_buffer = true,
-                    .write_transient = true,
-                    .copy_src = true,
-                },
-                .label = "image upload",
-            });
-        }
-        sk.gfx.writeBufferTransient(.{
-            .src = .{ .data = sk.gfx.asRange(pixels) },
-            .dst = .{ .buffer = buffer, .offset = offset },
-        });
-        copies.append(gpa, .{
-            .src = .{
-                .buffer = buffer,
-                .offset = offset,
-                .bytes_per_row = extent.width * 4,
-                .bytes_per_slice = @intCast(len),
-            },
-            .dst = dst,
-            .size = extent,
-        }) catch oom();
-        offset += len;
-    }
-
-    // 执行排队的纹理复制，完成后源缓冲可交给 Sokol 销毁。
-    pub fn flush() void {
-        for (copies.items) |value| sk.gfx.copyBufferToImage(value);
-        copies.clearRetainingCapacity();
-        offset = 0;
-    }
-};
-
-pub const gpu = struct {
-    const ViewInfo = struct {
-        pipeline: ?graphics.Pipeline = null,
-        firstWritable: ?u8 = null,
-    };
-
-    // 统一持有缓冲句柄，提前销毁时移除，退出时释放剩余缓冲。
-    var buffers: HashMap(sk.gfx.Buffer, void) = .empty;
-    var views: HashMap(graphics.View, ViewInfo) = .empty;
-    var textureBytes: usize = 0; // 纹理存储估算。
-    var pipelines: std.ArrayListUnmanaged(sk.gfx.Pipeline) = .empty;
-    var shaders: std.ArrayListUnmanaged(sk.gfx.Shader) = .empty;
-
-    pub fn makeImage(desc: sk.gfx.ImageDesc) sk.gfx.Image {
-        std.debug.assert(desc.num_mipmaps <= 1);
-        const texture = sk.gfx.makeImage(desc);
-        textureBytes += textureSize(texture);
-        return texture;
-    }
-
-    pub fn destroyImage(texture: sk.gfx.Image) void {
-        textureBytes -= textureSize(texture);
-        sk.gfx.destroyImage(texture);
-    }
-
-    fn textureSize(texture: sk.gfx.Image) usize {
-        const state = sk.gfx.queryImageState(texture);
-        if (state != .VALID and state != .UNSEALED) return 0;
-        const desc = sk.gfx.queryImageDesc(texture);
-        const format = desc.pixel_format;
-        const pitch = sk.gfx.querySurfacePitch(format, desc.width, desc.height, 1);
-        const size = @as(i64, pitch) * desc.num_slices * desc.sample_count;
-        return @intCast(size);
-    }
-
-    // 创建由资产模块管理的缓冲。
-    pub fn makeBuffer(desc: sk.gfx.BufferDesc) sk.gfx.Buffer {
-        const buffer = sk.gfx.makeBuffer(desc);
-        buffers.put(gpa, buffer, {}) catch oom();
-        return buffer;
-    }
-
-    // 提前释放已登记的缓冲，避免退出时重复销毁。
-    pub fn destroyBuffer(buffer: sk.gfx.Buffer) void {
-        if (buffer.id == 0) return;
-        const removed = buffers.remove(buffer);
-        std.debug.assert(removed);
-        sk.gfx.destroyBuffer(buffer);
-    }
-
-    // 登记由引擎统一销毁的流水线。
-    pub fn addPipeline(value: sk.gfx.Pipeline) void {
-        pipelines.append(gpa, value) catch oom();
-    }
-
-    // 登记由引擎统一销毁的着色器。
-    pub fn addShader(value: sk.gfx.Shader) void {
-        shaders.append(gpa, value) catch oom();
-    }
-
-    // 创建并登记采样视图，退出时统一销毁。
-    pub fn makeView(desc: sk.gfx.ViewDesc) graphics.View {
-        const view = sk.gfx.makeView(desc);
-        addView(view, .{});
-        return view;
-    }
-
-    fn addView(view: graphics.View, info: ViewInfo) void {
-        views.putNoClobber(gpa, view, info) catch oom();
-    }
-
-    pub fn firstWritable(view: graphics.View) ?u8 {
-        return views.get(view).?.firstWritable;
-    }
-
-    pub fn setViewPipeline(view: graphics.View, pipeline: ?graphics.Pipeline) void {
-        views.getPtr(view).?.pipeline = pipeline;
-    }
-
-    pub fn getViewPipeline(source: graphics.View) ?graphics.Pipeline {
-        const info = views.get(source) orelse return null;
-        return info.pipeline;
-    }
-
-    // 提前释放采样视图，同时移除记录，退出时不再重复销毁。
-    pub fn destroyView(source: graphics.View) void {
-        _ = views.remove(source);
-        sk.gfx.destroyView(source);
-    }
-
-    fn deinit() void {
-        var bufferIt = buffers.keyIterator();
-        while (bufferIt.next()) |buffer| sk.gfx.destroyBuffer(buffer.*);
-        buffers.deinit(gpa);
-
-        var viewIt = views.keyIterator();
-        while (viewIt.next()) |key| sk.gfx.destroyView(key.*);
-        views.deinit(gpa);
-
-        for (pipelines.items) |value| sk.gfx.destroyPipeline(value);
-        pipelines.deinit(gpa);
-
-        for (shaders.items) |value| sk.gfx.destroyShader(value);
-        shaders.deinit(gpa);
-    }
-};
-
-pub const atlas = struct {
-    // 独立图集整体覆盖清单中的图集。
-    const hasAtlas = options.hasAtlas or manifest.atlas != null;
-    const config: graphics.Atlas = if (options.hasAtlas)
-        @import("atlas")
-    else
-        manifest.atlas.?;
-    const sourceAtlas = blk: {
-        var source = config;
-        source.imageNames = &.{};
-        source.frameNames = &.{};
-        break :blk source;
-    };
-
-    pub const StaticImage = atlasEnum(.image);
-    pub const StaticFrames = atlasEnum(.frames);
-
-    fn atlasEnum(comptime kind: enum { image, frames }) type {
-        if (!hasAtlas) return enum {};
-        const names, const count = switch (kind) {
-            .image => .{ config.imageNames, config.images.len },
-            .frames => .{ config.frameNames, config.frames.len },
-        };
-        if (names.len != count) {
-            @compileError("Missing atlas names. Run zig build atlas");
-        }
-        return core.enums.fromNames(names);
-    }
-
-    // Sokol 首个 View 的代数和槽位均为 1，静态图集必须最先创建。
-    const staticView: graphics.View = .{ .id = 0x00010001 };
-
-    fn createStatic() void {
-        if (!hasAtlas) return;
-        const image = create(sourceAtlas);
-        std.debug.assert(image.view.id == staticView.id);
-    }
-
-    // 应用初始化时可以注册静态图集所需的资源包。
-    pub fn loadStatic() void {
-        if (hasAtlas) loadPages(sourceAtlas);
-    }
-
-    /// 返回静态图集的第 0 层。预留可写页时可调用 Image.writable()。
-    pub fn getStatic() Image {
-        if (!hasAtlas) @panic("Static atlas is not configured");
-        return .{
-            .view = staticView,
-            .size = sourceAtlas.size,
-            .filter = sourceAtlas.filter,
-        };
-    }
-
-    pub fn get(name: StaticImage) Image {
-        var image = sourceAtlas.images[@backingInt(name)];
-        image.view = staticView;
-        image.filter = sourceAtlas.filter;
-        return image;
-    }
-
-    pub fn getFrames(name: StaticFrames) graphics.Frames {
-        return sourceAtlas.frames[@backingInt(name)].withAtlas(getStatic());
-    }
-
-    // 记录每个图集剩余待加载的图片页数。
-    var cache: HashMap(Id, i32) = .empty;
-
-    // 打包为文件加载回调的 64 位标识。
-    const PageIndex = packed struct(u64) { atlasId: Id, layer: i32 };
-
-    /// 加载图集并返回第 0 层。预留可写页时可调用 Image.writable()。
-    pub fn load(source: graphics.Atlas) Image {
-        std.debug.assert(source.imagePaths.len > 0);
-        const atlasId = id(source.imagePaths[0]);
-        if (cache.contains(atlasId)) {
-            const image = imageCache.get(atlasId).?;
-            std.debug.assert(image.filter == source.filter);
-            const texture = sk.gfx.queryViewImage(image.view);
-            const layers = source.imagePaths.len + source.pages;
-            std.debug.assert(sk.gfx.queryImageNumSlices(texture) == layers);
-            const start = gpu.firstWritable(image.view);
-            std.debug.assert((start orelse layers) == source.imagePaths.len);
-            return image;
-        }
-
-        const image = create(source);
-        loadPages(source);
-        return image;
-    }
-
-    fn create(source: graphics.Atlas) Image {
-        const pageCount = source.imagePaths.len;
-        const layers = pageCount + source.pages;
-        std.debug.assert(pageCount > 0 and layers <= 256);
-
-        const atlasView = sk.gfx.makeView(.{
-            .texture = .{ .image = gpu.makeImage(.{
-                .usage = .{ .write_unsealed = true, .copy_dst = source.pages > 0 },
-                .width = @intFromFloat(source.size.x),
-                .height = @intFromFloat(source.size.y),
-                .type = .ARRAY,
-                .num_slices = @intCast(layers),
-            }) },
-        });
-        gpu.addView(atlasView, .{
-            .firstWritable = if (source.pages > 0) @intCast(pageCount) else null,
-        });
-        const atlasId = id(source.imagePaths[0]);
-        cache.putNoClobber(gpa, atlasId, @intCast(pageCount)) catch oom();
-
-        const len: u32 = @intCast(pageCount + source.images.len);
-        imageCache.ensureUnusedCapacity(gpa, len) catch oom();
-        for (source.imagePaths, 0..) |path, i| {
-            imageCache.putAssumeCapacity(id(path), .{
-                .view = atlasView,
-                .layer = @intCast(i),
-                .filter = source.filter,
-                .offset = .zero,
-                .size = source.size,
-            });
-        }
-
-        for (source.images) |image| {
-            var img = image;
-            img.view = atlasView;
-            img.filter = source.filter;
-            imageCache.putAssumeCapacity(image.view.id, img);
-        }
-        return .{
-            .view = atlasView,
-            .size = source.size,
-            .filter = source.filter,
-        };
-    }
-
-    fn loadPages(source: graphics.Atlas) void {
-        const atlasId = id(source.imagePaths[0]);
-        for (source.imagePaths, 0..) |path, i| {
-            const index: u64 = @bitCast(PageIndex{
-                .atlasId = atlasId,
-                .layer = @intCast(i),
-            });
-            fetch.load(path, index, handler, .{ .kind = .image });
-        }
-    }
-
-    fn handler(index: u64, _: [:0]const u8, result: fetch.Result) void {
-        const content = result catch return;
-        const decoded = content.image;
-        const pageIndex: PageIndex = @bitCast(index);
-        const atlasView = imageCache.get(pageIndex.atlasId).?.view;
-        const atlasImage = sk.gfx.queryViewImage(atlasView);
-        const width = sk.gfx.queryImageWidth(atlasImage);
-        const height = sk.gfx.queryImageHeight(atlasImage);
-        std.debug.assert(decoded.width == width);
-        std.debug.assert(decoded.height == height);
-
-        sk.gfx.writeImageUnsealed(.{
-            .src = .{ .data = sk.gfx.asRange(decoded.data) },
-            .dst = .{ .image = atlasImage, .slice = pageIndex.layer },
-            // 零值表示从当前图层写到最后一层，这里只写本次加载的图层。
-            .size = .{ .num_slices = 1 },
-        });
-
-        const count = cache.getPtr(pageIndex.atlasId).?;
-        count.* -= 1;
-        if (count.* == 0) {
-            sk.gfx.sealImage(atlasImage);
-        }
-    }
-};
-
-pub const Icon = decoder.Image;
-const IconHandler = fn (u64, Icon) void;
-pub fn loadIcon(path: []const u8, handle: u64, handler: IconHandler) void {
+/// 主线程回调期间可借用解码后的像素。
+pub fn loadPixels(path: []const u8, handle: u64, handler: PixelHandler) void {
     fetch.load(path, handle, struct {
         fn callback(index: u64, _: [:0]const u8, result: fetch.Result) void {
             const content = result catch return;
@@ -651,59 +140,580 @@ fn fileKind(path: []const u8) fetch.Kind {
     return if (std.mem.endsWith(u8, path, ".zlib")) .zlib else .bytes;
 }
 
-fn loadImageHandler(index: u64, path: [:0]const u8, result: fetch.Result) void {
-    const content = result catch return;
-    const decoded = content.image;
-    const imageView: sk.gfx.View = .{ .id = @intCast(index) };
-
-    sk.gfx.initView(imageView, .{ .texture = .{
-        .image = gpu.makeImage(.{
-            .width = decoded.width,
-            .height = decoded.height,
-            .type = .ARRAY,
-            .data = sk.gfx.asRange(decoded.data),
-        }),
-    } });
-    const image = imageCache.getPtr(id(path)).?;
-    // 文件尺寸必须与调用方提供的尺寸一致。
-    const width: f32 = @floatFromInt(decoded.width);
-    const height: f32 = @floatFromInt(decoded.height);
-    std.debug.assert(image.size.x == width);
-    std.debug.assert(image.size.y == height);
-}
-
-// 本帧提交的字形数和顶点数。
-pub const FrameStats = struct {
-    text: usize = 0, // 本帧提交的字形数。
-    vertex: usize = 0, // 本帧已记录的顶点数量。
-};
-
-pub fn frameStats() FrameStats {
-    return .{ .text = frameTextCount, .vertex = vertex.count() };
-}
-
-// 当前资源总量与内存统计；内存峰值从初始化开始累计。
-pub const TotalStats = struct {
+// 图片索引、文件加载和分配器统计。
+pub const Stats = struct {
     image: usize,
     /// 累计成功加载次数，与 LoadStats.totalLoaded 一致，包含 tryLoad。
     file: usize,
-    textureBytes: usize, // 纹理存储的估算字节数。
-    vertexCapacity: usize, // 当前 CPU 顶点暂存区可容纳的顶点数量。
     memoryUsed: usize, // 当前分配的字节数。
     memoryPeak: usize, // 初始化以来分配字节数的峰值。
 };
 
 // 返回统计值副本，各项独立读取，不保证来自同一时刻。
-pub fn queryTotalStats() TotalStats {
+pub fn queryStats() Stats {
     const memory = &counter.?;
     return .{
         .image = imageCache.count(),
         .file = fetch.queryStats().totalLoaded,
-        .textureBytes = gpu.textureBytes,
-        .vertexCapacity = vertex.list.capacity,
         .memoryUsed = memory.used.load(.monotonic),
         .memoryPeak = memory.max.load(.monotonic),
     };
 }
 
 var counter: ?core.Counter = null;
+
+const ImageCache = std.AutoHashMapUnmanaged(Id, Image);
+var imageCache: ImageCache = .empty;
+
+pub fn getOrPutImage(imageId: Id) ImageCache.GetOrPutResult {
+    return imageCache.getOrPut(gpa, imageId) catch oom();
+}
+
+pub fn getImage(comptime path: []const u8) ?Image {
+    return getImageById(id(path));
+}
+
+pub fn getImageById(imageId: Id) ?Image {
+    if (imageCache.get(imageId)) |image| return image;
+    return if (builtin.is_test) .empty else null;
+}
+
+pub const Filter = enum(u8) { nearest, linear };
+pub const Flip = struct { x: bool = false, y: bool = false };
+
+/// 裁后的图片及其目标矩形。
+pub const Clipped = struct { image: Image, rect: math.Rect };
+
+pub const Image = struct {
+    view: View = .{},
+    layer: u8 = 0, // 纹理数组层号，范围 0～255。
+    filter: Filter = .nearest, // 图片默认的采样方式。
+    offset: Vector2 = .zero, // 有效像素在纹理中的起点。
+    size: Vector2 = .zero, // 裁切前的逻辑尺寸。
+    trim: if (options.trim) Trim else struct {} = .{},
+
+    pub const Trim = struct {
+        min: Vector2 = .zero, // 左、上裁切量。
+        max: Vector2 = .zero, // 右、下裁切量。
+    };
+
+    pub const empty: Image = .{};
+
+    pub const Name = atlas.StaticImage;
+    const hasNames = core.enums.len(Name) != 0;
+
+    /// 配置中的图片引用。只有静态图集包含图片时才提供 name 分支。
+    pub const Ref = if (hasNames) union(enum) {
+        name: Name,
+        path: []const u8,
+        id: Id,
+    } else union(enum) { path: []const u8, id: Id };
+
+    /// name 直接按索引取图，path 和 id 只查询已注册的资源。
+    pub fn fromRef(value: ?Ref) ?Image {
+        const ref = value orelse return null;
+        if (hasNames and ref == .name) return atlas.get(ref.name);
+
+        const imageId = if (ref == .path) id(ref.path) else ref.id;
+        return getImageById(imageId);
+    }
+
+    /// 是否持有图片视图。
+    pub fn isValid(self: *const Image) bool {
+        return self.view.id != 0;
+    }
+
+    /// 图形系统初始化后查询是否可绘制；图集需全部页面加载并封存。
+    pub fn isReady(self: *const Image) bool {
+        if (sk.gfx.queryViewState(self.view) != .VALID) return false;
+        const texture = sk.gfx.queryViewImage(self.view);
+        return sk.gfx.queryImageState(texture) == .VALID;
+    }
+
+    pub fn withFilter(self: Image, filter: Filter) Image {
+        var image = self;
+        image.filter = filter;
+        return image;
+    }
+
+    pub fn pixelSize(self: *const Image) Vector2 {
+        if (!options.trim) return self.size;
+        return self.size.sub(self.trim.min).sub(self.trim.max);
+    }
+
+    /// 子区域使用逻辑坐标，落在透明边距内时保留尺寸，像素区域为空。
+    pub fn sub(self: *const Image, subRect: math.Rect) Image {
+        var image = self.*;
+        image.size = subRect.size;
+        const pixels = self.pixelSize();
+        if (!options.trim or pixels.equal(self.size)) {
+            image.offset = self.offset.add(subRect.min);
+            return image;
+        }
+
+        const content = math.Rect.init(self.trim.min, pixels);
+        const part = content.overlapArea(subRect) orelse {
+            image.trim = .{ .min = subRect.size };
+            return image;
+        };
+        image.offset = self.offset.add(part.min.sub(content.min));
+        image.trim.min = part.min.sub(subRect.min);
+        image.trim.max = subRect.max().sub(part.max());
+        return image;
+    }
+
+    /// 裁剪轴对齐目标，dest 与 clip 使用同一坐标系。
+    /// 空目标或无重叠时返回 null；源区域不取整。
+    /// 按结果矩形绘制；额外变换需另行处理原图中心。
+    pub fn clipTo(self: Image, dest: math.Rect, clip: math.Rect) ?Clipped {
+        if (dest.size.x <= 0 or dest.size.y <= 0) return null;
+        if (clip.containsRect(dest)) return .{ .image = self, .rect = dest };
+        const area = dest.overlapArea(clip) orelse return null;
+        const ratio = self.size.div(dest.size);
+        const min = area.min.sub(dest.min).mul(ratio);
+        const size = area.size.mul(ratio);
+        return .{ .image = self.sub(.init(min, size)), .rect = area };
+    }
+
+    /// 从指定侧取比例区域，0 返回 null。
+    /// 结果矩形以图片左上角为原点，尺寸未缩放。
+    pub fn fill(self: Image, from: math.Side, percent: f32) ?Clipped {
+        const whole = math.Rect.init(.zero, self.size);
+        return self.clipTo(whole, whole.part(from, percent));
+    }
+
+    /// 纹理中的有效像素区域。
+    pub fn rect(self: *const Image) math.Rect {
+        return .init(self.offset, self.pixelSize());
+    }
+
+    pub fn uvFlip(self: Image, flip: Flip) math.Vector4 {
+        var uv = self.uvRect();
+        if (flip.x) uv.x, uv.z = .{ uv.x + uv.z, -uv.z };
+        if (flip.y) uv.y, uv.w = .{ uv.y + uv.w, -uv.w };
+        return uv;
+    }
+
+    pub fn uvRect(self: Image) math.Vector4 {
+        return .initSize(self.offset, self.pixelSize());
+    }
+};
+
+pub const atlas = struct {
+    // 独立图集整体覆盖清单中的图集。
+    pub const hasAtlas = options.hasAtlas or catalog.atlas != null;
+    const config: Atlas = if (options.hasAtlas)
+        @import("atlas")
+    else
+        catalog.atlas.?;
+    pub const sourceAtlas = blk: {
+        var source = config;
+        source.imageNames = &.{};
+        source.frameNames = &.{};
+        break :blk source;
+    };
+
+    pub const StaticImage = atlasEnum(.image);
+    pub const StaticFrames = atlasEnum(.frames);
+
+    fn atlasEnum(comptime kind: enum { image, frames }) type {
+        if (!hasAtlas) return enum {};
+        const names, const count = switch (kind) {
+            .image => .{ config.imageNames, config.images.len },
+            .frames => .{ config.frameNames, config.frames.len },
+        };
+        if (names.len != count) {
+            @compileError("Missing atlas names. Run zig build atlas");
+        }
+        return core.enums.fromNames(names);
+    }
+
+    // Sokol 首个 View 的代数和槽位均为 1，静态图集必须最先创建。
+    pub const staticView: View = .{ .id = 0x00010001 };
+
+    /// 返回静态图集的第 0 层。预留可写页时可调用 graphics.writableImage(image)。
+    pub fn getStatic() Image {
+        if (!hasAtlas) @panic("Static atlas is not configured");
+        return .{
+            .view = staticView,
+            .size = sourceAtlas.size,
+            .filter = sourceAtlas.filter,
+        };
+    }
+
+    pub fn get(name: StaticImage) Image {
+        var image = sourceAtlas.images[@backingInt(name)];
+        image.view = staticView;
+        image.filter = sourceAtlas.filter;
+        return image;
+    }
+
+    pub fn getFrames(name: StaticFrames) Frames {
+        return sourceAtlas.frames[@backingInt(name)].withAtlas(getStatic());
+    }
+
+    // 同一图集的页面和子图共享视图，按各自的资源 ID 登记。
+    pub fn register(source: Atlas, atlasView: View) Image {
+        const pageCount = source.imagePaths.len;
+        const len: u32 = @intCast(pageCount + source.images.len);
+        imageCache.ensureUnusedCapacity(gpa, len) catch oom();
+        for (source.imagePaths, 0..) |path, i| {
+            imageCache.putAssumeCapacity(id(path), .{
+                .view = atlasView,
+                .layer = @intCast(i),
+                .filter = source.filter,
+                .offset = .zero,
+                .size = source.size,
+            });
+        }
+
+        for (source.images) |image| {
+            var img = image;
+            img.view = atlasView;
+            img.filter = source.filter;
+            imageCache.putAssumeCapacity(image.view.id, img);
+        }
+        return .{
+            .view = atlasView,
+            .size = source.size,
+            .filter = source.filter,
+        };
+    }
+};
+
+fn countColumns(area: Vector2, size: Vector2, margin: f32, spacing: f32) u32 {
+    std.debug.assert(size.x > 0 and size.y > 0);
+    const width = area.x - 2 * margin;
+    std.debug.assert(width >= size.x and area.y >= size.y + 2 * margin);
+    // 最后一列之后没有间隔。
+    return @intFromFloat((width + spacing) / (size.x + spacing));
+}
+
+/// 规则精灵表，所有坐标基于裁切前的逻辑图片。
+pub const Sheet = struct {
+    image: Image,
+    grid: Grid,
+
+    /// 没有规则网格，不能调用 get 或 at。
+    pub const empty: Sheet = .{
+        .image = .empty,
+        .grid = .{ .size = .zero, .columns = 0 },
+    };
+
+    pub const Grid = struct {
+        size: Vector2,
+        columns: u32,
+        margin: u16 = 0,
+        spacing: u16 = 0,
+
+        pub fn offset(self: Grid, index: u32) Vector2 {
+            std.debug.assert(self.columns > 0);
+            return self.offsetAt(index % self.columns, index / self.columns);
+        }
+
+        pub fn offsetAt(self: Grid, x: u32, y: u32) Vector2 {
+            std.debug.assert(x < self.columns);
+            const cell = Vector2.xy(@floatFromInt(x), @floatFromInt(y));
+            const stride = self.size.add(.all(self.spacing));
+            return stride.mul(cell).add(.all(self.margin));
+        }
+    };
+
+    /// 紧密排列的网格从原图宽度推导列数；有边距或间隔时直接指定 grid。
+    pub fn init(image: Image, size: Vector2) Sheet {
+        const columns = countColumns(image.size, size, 0, 0);
+        return .{ .image = image, .grid = .{ .size = size, .columns = columns } };
+    }
+
+    pub fn get(self: *const Sheet, index: u32) Image {
+        return self.imageAtOffset(self.grid.offset(index));
+    }
+
+    /// 按从零开始的列号和行号取图。
+    pub fn at(self: *const Sheet, x: u32, y: u32) Image {
+        return self.imageAtOffset(self.grid.offsetAt(x, y));
+    }
+
+    fn imageAtOffset(self: *const Sheet, offset: Vector2) Image {
+        const rect = math.Rect.init(offset, self.grid.size);
+        const bounds = math.Rect.init(.zero, self.image.size);
+        std.debug.assert(bounds.containsRect(rect));
+        return self.image.sub(rect);
+    }
+};
+
+pub const Atlas = struct {
+    imagePaths: []const [:0]const u8,
+    size: Vector2,
+    images: []const Image,
+    imageNames: []const []const u8 = &.{},
+    frames: []const Frames = &.{},
+    frameNames: []const []const u8 = &.{},
+    filter: Filter = .nearest,
+    pages: u8 = 0, // 在图片页之后预留的可写层数。
+};
+
+/// 独立装箱的网格帧，按原图行优先排列。借用 items，空帧也保留编号。
+pub const Frames = struct {
+    view: View = .{},
+    filter: Filter = .nearest,
+    size: Vector2,
+    columns: u32,
+    items: []const Item,
+
+    /// 每帧不裁边时 4 字节，裁边时 8 字节。坐标上限 4095，单边裁边上限 255。
+    /// 工具在导出时校验，实际素材超出范围时再考虑扩展。
+    pub const Item = if (options.trim) packed struct(u64) {
+        x: u12,
+        y: u12,
+        layer: u8 = 0,
+        left: u8 = 0,
+        top: u8 = 0,
+        right: u8 = 0,
+        bottom: u8 = 0,
+    } else packed struct(u32) { x: u12, y: u12, layer: u8 = 0 };
+
+    /// 帧记录使用图集绝对坐标和层号，只绑定纹理视图和采样方式。
+    pub fn withAtlas(self: Frames, image: Image) Frames {
+        var result = self;
+        result.view = image.view;
+        result.filter = image.filter;
+        return result;
+    }
+
+    pub fn get(self: Frames, index: u32) Image {
+        const f = self.items[index];
+        var image = Image{
+            .view = self.view,
+            .layer = f.layer,
+            .filter = self.filter,
+            .offset = .xy(f.x, f.y),
+            .size = self.size,
+        };
+        if (options.trim) {
+            image.trim.min = .xy(f.left, f.top);
+            image.trim.max = .xy(f.right, f.bottom);
+        }
+        return image;
+    }
+
+    pub fn at(self: Frames, x: u32, y: u32) Image {
+        std.debug.assert(x < self.columns);
+        return self.get(y * self.columns + x);
+    }
+};
+
+/// 精灵动画借用帧切片，帧编号由精灵表解析。
+pub const Animation = struct {
+    pub const Clip = []const Frame;
+
+    pub const Frame = struct {
+        index: u32, // 帧编号，允许在播放序列中重复出现。
+        duration: f32 = 0.1, // 持续时间，单位秒。
+        event: u32 = 0, // 进入该帧时携带的事件值。
+    };
+
+    image: Image.Ref,
+    size: Vector2,
+    columns: u32 = 0, // 0 表示按图片宽度推导。
+    margin: u16 = 0,
+    spacing: u16 = 0,
+    frames: Clip,
+    loop: bool = true,
+
+    // 仅在编译期生成不可变帧切片。有运行时修改帧的需求时再考虑可变接口。
+
+    /// 从第 0 帧开始生成等时长的连续帧。
+    pub fn sequence(comptime count: u8, comptime duration: f32) Clip {
+        return comptime blk: {
+            std.debug.assert(count > 0 and duration > 0);
+            var result: [count]Frame = undefined;
+            for (&result, 0..) |*item, i| {
+                item.* = .{ .index = @intCast(i), .duration = duration };
+            }
+            const frames = result;
+            break :blk &frames;
+        };
+    }
+
+    /// 倒序排列完整帧，保留每帧的时长和事件数据。
+    pub fn reverse(comptime frames: Clip) Clip {
+        return comptime blk: {
+            std.debug.assert(frames.len > 0);
+            @setEvalBranchQuota(1000 + frames.len);
+            var result: [frames.len]Frame = undefined;
+            const last = frames.len - 1;
+            for (frames, 0..) |frame, i| result[last - i] = frame;
+            const reversed = result;
+            break :blk &reversed;
+        };
+    }
+
+    /// 生成不重复首尾帧的往返序列。
+    pub fn pingPong(comptime frames: Clip) Clip {
+        comptime std.debug.assert(frames.len > 0);
+        if (frames.len <= 2) return frames;
+        const middle = frames[1 .. frames.len - 1];
+        return comptime frames ++ reverse(middle);
+    }
+};
+
+/// 播放器借用帧切片。使用 .empty 时由调用方根据 frameIndex 取图。
+pub const Animator = struct {
+    const State = packed struct(u8) {
+        started: bool = false,
+        paused: bool = false,
+        _: u6 = 0,
+    };
+
+    /// 进入帧时携带该帧的 event，播放结束时不再进入新帧。
+    pub const Event = union(enum) {
+        start: u32,
+        next: u32,
+        loop: u32,
+        end,
+    };
+
+    sheet: Sheet,
+    frames: Animation.Clip,
+    loop: bool = true,
+    remaining: f32 = 0, // 当前帧剩余秒数，负值表示需要补进后续帧的时间。
+    index: u16 = 0, // 播放序号，等于帧数时已结束。
+    state: State = .{},
+
+    pub fn init(sheet: Sheet, frames: Animation.Clip) Animator {
+        std.debug.assert(frames.len > 0 and frames.len <= std.math.maxInt(u16));
+        for (frames) |f| std.debug.assert(f.duration > 0);
+        return .{ .sheet = sheet, .frames = frames };
+    }
+
+    /// 图片引用必须有效，按路径或 ID 引用的图片须已注册。
+    pub fn from(animation: Animation) Animator {
+        const img = Image.fromRef(animation.image).?;
+        const margin: f32 = animation.margin;
+        const spacing: f32 = animation.spacing;
+        const limit = countColumns(img.size, animation.size, margin, spacing);
+        const columns = if (animation.columns == 0) limit else animation.columns;
+        std.debug.assert(columns <= limit);
+        const grid = Sheet.Grid{
+            .size = animation.size,
+            .columns = columns,
+            .margin = animation.margin,
+            .spacing = animation.spacing,
+        };
+        const sheet = Sheet{ .image = img, .grid = grid };
+        return Animator.init(sheet, animation.frames).withLoop(animation.loop);
+    }
+
+    pub fn withLoop(self: Animator, loop: bool) Animator {
+        var result = self;
+        result.loop = loop;
+        return result;
+    }
+
+    pub fn withPaused(self: Animator, paused: bool) Animator {
+        var result = self;
+        if (paused) result.pause() else result.unpause();
+        return result;
+    }
+
+    pub fn withFinished(self: Animator) Animator {
+        var result = self;
+        result.stop();
+        return result;
+    }
+
+    /// 获取当前帧图片，播放结束后仍显示最后一帧。
+    pub fn image(self: *const Animator) Image {
+        return self.sheet.get(self.frameIndex());
+    }
+
+    /// 将当前帧向下偏移 row 行后取图。
+    pub fn imageRow(self: *const Animator, row: u32) Image {
+        const first = row * self.sheet.grid.columns;
+        return self.sheet.get(first + self.frameIndex());
+    }
+
+    /// 按从零开始的播放序号取图，不改变播放进度。
+    pub fn imageAt(self: *const Animator, index: usize) Image {
+        return self.sheet.get(self.frames[index].index);
+    }
+
+    /// 返回当前帧的编号，播放结束后仍返回最后一帧的编号。
+    pub fn frameIndex(self: *const Animator) u32 {
+        const frames = self.frames;
+        return frames[@min(frames.len - 1, self.index)].index;
+    }
+
+    pub fn play(self: *Animator, animation: Animation) void {
+        self.* = from(animation);
+    }
+
+    /// 暂停时间推进和事件消费，保留尚未取出的帧事件。
+    pub fn pause(self: *Animator) void {
+        if (!self.isFinished()) self.state.paused = true;
+    }
+
+    pub fn unpause(self: *Animator) void {
+        self.state.paused = false;
+    }
+
+    pub fn isPaused(self: *const Animator) bool {
+        return self.state.paused;
+    }
+
+    pub fn isRunning(self: *const Animator) bool {
+        return !self.isPaused() and !self.isFinished();
+    }
+
+    /// 推进到当前时间对应的帧，丢弃途中事件；有事件推进时返回 true。
+    pub fn update(self: *Animator, delta: f32) bool {
+        if (!self.advance(delta)) return false;
+        while (self.nextEvent() != null) {}
+        return true;
+    }
+
+    /// 扣除经过的时间，返回是否有事件待 nextEvent 取出。
+    pub fn advance(self: *Animator, delta: f32) bool {
+        std.debug.assert(delta >= 0);
+        if (!self.isRunning()) return false;
+        self.remaining -= delta;
+        return self.remaining <= 0;
+    }
+
+    /// 推进播放状态并返回下一事件，进入帧时累加时长，保留跨帧的时间差。
+    pub fn nextEvent(self: *Animator) ?Event {
+        if (self.remaining > 0 or !self.isRunning()) return null;
+        const frames = self.frames;
+        if (!self.state.started) {
+            self.state.started = true;
+            self.remaining += frames[0].duration;
+            return .{ .start = frames[0].event };
+        }
+
+        self.index += 1;
+        if (self.index < frames.len) {
+            const current = frames[self.index];
+            self.remaining += current.duration;
+            return .{ .next = current.event };
+        }
+
+        if (!self.loop) return .end;
+        self.index = 0;
+        self.remaining += frames[0].duration;
+        return .{ .loop = frames[0].event };
+    }
+
+    pub fn stop(self: *Animator) void {
+        self.state.paused = false;
+        self.index = @intCast(self.frames.len);
+    }
+
+    pub fn isFinished(self: *const Animator) bool {
+        return self.index == self.frames.len;
+    }
+
+    pub fn reset(self: *Animator) void {
+        self.index, self.remaining, self.state = .{ 0, 0, .{} };
+    }
+};
