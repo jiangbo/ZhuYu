@@ -13,6 +13,7 @@ pub const Options = struct {
     maxSize: u32 = 1024,
     fixed: bool = false, // 所有页面使用 maxSize × maxSize。
     antialias: bool = false, // 单色模式按 50% 覆盖率取整。
+    ext: bool = true,
     images: ?[]const u8 = "font", // 专用目录，null 表示清单已接管 assets。
     output: []const u8 = core.fontOutput,
     exclude: []const []const u8 = &.{}, // 扫描字符时额外跳过的项目相对文件路径。
@@ -39,6 +40,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !*Build.Step
     buildOptions.addOption(bool, "fixed", options.fixed);
     buildOptions.addOption(bool, "antialias", options.antialias);
     buildOptions.addOption(?[]const u8, "images", options.images);
+    buildOptions.addOption(bool, "ext", options.ext);
     buildOptions.addOption([]const u8, "output", options.output);
 
     const tool = b.addExecutable(.{
@@ -201,7 +203,7 @@ fn writeFont(
             .height = layout.height,
         }, !config.antialias);
         defer scratch.free(bytes);
-        image.* = try core.writeImage(io, gpa, config.images, bytes);
+        image.* = try core.writeImage(io, gpa, config.images, config.ext, bytes);
 
         const entries = chars.items;
         page.* = .{

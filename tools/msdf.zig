@@ -14,6 +14,7 @@ pub const Options = struct {
     size: u16,
     maxSize: u32 = 1024, // 单页自动取尺寸，分页后每页使用此宽高。
     spacing: u8 = 1, // 距离场边界之外增加的字形间距。
+    ext: bool = true,
     images: ?[]const u8 = "font", // 专用目录，null 表示清单已接管 assets。
     output: []const u8 = core.fontOutput,
     exclude: []const []const u8 = &.{}, // 扫描字符时额外跳过的项目相对文件路径。
@@ -377,7 +378,8 @@ fn writeImage(ctx: *const Context, image: []const u8) ![:0]const u8 {
         ctx.gpa,
         .unlimited,
     );
-    const path = try core.writeImage(ctx.io, ctx.gpa, ctx.options.images, bytes);
+    const opts = ctx.options;
+    const path = try core.writeImage(ctx.io, ctx.gpa, opts.images, opts.ext, bytes);
     std.log.info("MSDF image {s}: {} bytes", .{ path, bytes.len });
     return path;
 }

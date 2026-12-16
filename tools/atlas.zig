@@ -18,6 +18,7 @@ pub const Options = struct {
     /// 额外扫描的路径，格式同 exclude。为空时，有清单只打包清单，无清单扫描整个 input。
     include: []const []const u8 = &.{},
     exclude: []const []const u8 = &.{}, // 相对于 input；文件精确匹配，目录以 / 结尾。
+    ext: bool = true,
     images: ?[]const u8 = "atlas", // 专用目录，null 表示清单已接管 assets。
     output: []const u8 = "assets/atlas.zon",
     maxSize: u32 = 1024,
@@ -47,6 +48,7 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     config.addOption([]const []const u8, "include", options.include);
     config.addOption([]const []const u8, "exclude", options.exclude);
     config.addOption(?[]const u8, "images", options.images);
+    config.addOption(bool, "ext", options.ext);
     config.addOption([]const u8, "output", options.output);
     config.addOption(u32, "max_size", options.maxSize);
     config.addOption(Filter, "filter", options.filter);
@@ -292,6 +294,7 @@ pub fn main(init: std.process.Init) !void {
         .include = config.include,
         .exclude = config.exclude,
         .images = config.images,
+        .ext = config.ext,
         .output = config.output,
         .maxSize = config.max_size,
         .fixed = config.fixed,
@@ -505,7 +508,8 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
                 useOxipng = false;
             }
         }
-        const resource = try core.writeImage(io, gpa, output.options.images, bytes);
+        const opts = output.options;
+        const resource = try core.writeImage(io, gpa, opts.images, opts.ext, bytes);
         const entry = try layerByPath.getOrPut(gpa, resource);
         if (entry.found_existing) {
             layerByPage[index] = entry.value_ptr.*;
