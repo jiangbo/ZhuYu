@@ -14,7 +14,7 @@ pub const Options = struct {
     size: u16,
     maxSize: u32 = 1024, // 单页自动取尺寸，分页后每页使用此宽高。
     spacing: u8 = 1, // 距离场边界之外增加的字形间距。
-    images: []const u8 = "font", // 相对于 assets 的专用输出目录，生成前清空。
+    images: ?[]const u8 = "font", // 专用目录，null 表示清单已接管 assets。
     output: []const u8 = core.fontOutput,
     exclude: []const []const u8 = &.{}, // 扫描字符时额外跳过的项目相对文件路径。
     name: ?[]const u8 = "msdf", // null 时不注册独立命令。
@@ -76,7 +76,7 @@ const Context = struct {
 // 主流程：整体试排、选择单页或分页、保存最终字体资源。
 pub fn main(init: std.process.Init) !void {
     const ctx = try createContext(init);
-    _ = try core.resetOutput(ctx.io, ctx.gpa, ctx.options.images);
+    _ = try core.imageDir(ctx.io, ctx.gpa, ctx.options.images);
 
     // 全部字符先只计算排布，得到一张图集所需的实际宽高。
     const all = try writeSource(&ctx, "all", ctx.codes);
@@ -377,18 +377,9 @@ fn writeImage(ctx: *const Context, image: []const u8) ![:0]const u8 {
         ctx.gpa,
         .unlimited,
     );
-    // 最终文件内容相同时保持名称不变。
-    const name = try core.contentName(ctx.gpa, bytes, ".png");
-    const resource = try std.fs.path.join(ctx.gpa, &.{ ctx.options.images, name });
-    const outputPath = try std.fs.path.join(ctx.gpa, &.{ "assets", resource });
-    try ctx.cwd.writeFile(ctx.io, .{
-        .sub_path = outputPath,
-        .data = bytes,
-    });
-    std.log.info("MSDF image {s}: {} bytes", .{ outputPath, bytes.len });
-
-    std.mem.replaceScalar(u8, resource, '\\', '/');
-    return ctx.gpa.dupeSentinel(u8, resource, 0);
+    const path = try core.writeImage(ctx.io, ctx.gpa, ctx.options.images, bytes);
+    std.log.info("MSDF image {s}: {} bytes", .{ path, bytes.len });
+    return path;
 }
 
 // 引擎在每页内按字符编号二分查找。

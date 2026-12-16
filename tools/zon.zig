@@ -185,14 +185,6 @@ fn convert(T: type, init: std.process.Init, input: []const u8, path: []const u8)
     var writer = file.writer(io, &buffer);
     const out = &writer.interface;
     const bin = @import("zhu").bin;
-    if (compressed) {
-        const flate = std.compress.flate;
-        var window: [flate.max_window_len]u8 = undefined;
-        var compressor = try flate.Compress.init(out, &window, .zlib, .best);
-        try bin.encode(&compressor.writer, value);
-        try compressor.finish();
-    } else {
-        try bin.encode(out, value);
-    }
+    if (compressed) try bin.encodeZlib(out, value) else try bin.encode(out, value);
     try out.flush();
 }

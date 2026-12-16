@@ -18,7 +18,7 @@ pub const Options = struct {
     /// 额外扫描的路径，格式同 exclude。为空时，有清单只打包清单，无清单扫描整个 input。
     include: []const []const u8 = &.{},
     exclude: []const []const u8 = &.{}, // 相对于 input；文件精确匹配，目录以 / 结尾。
-    images: []const u8 = "atlas", // 相对于 assets 的专用输出目录，生成前清空。
+    images: ?[]const u8 = "atlas", // 专用目录，null 表示清单已接管 assets。
     output: []const u8 = "assets/atlas.zon",
     maxSize: u32 = 1024,
     filter: Filter = .nearest,
@@ -46,7 +46,7 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     config.addOption(?[]const u8, "manifest", options.manifest);
     config.addOption([]const []const u8, "include", options.include);
     config.addOption([]const []const u8, "exclude", options.exclude);
-    config.addOption([]const u8, "images", options.images);
+    config.addOption(?[]const u8, "images", options.images);
     config.addOption([]const u8, "output", options.output);
     config.addOption(u32, "max_size", options.maxSize);
     config.addOption(Filter, "filter", options.filter);
@@ -435,7 +435,6 @@ const AtlasOutput = struct {
 fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     const blocks = output.blocks;
     const layout = output.layout;
-    const cwd = std.Io.Dir.cwd();
     var fontImages: []const []const u8 = &.{};
     if (output.options.font) |path| {
         const font = try core.readZon(Font, io, gpa, path, true);
@@ -453,7 +452,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     }
 
     // PNG 优化工具在输出目录内使用临时文件。
-    const directory = try core.resetOutput(io, gpa, output.options.images);
+    const directory = try core.imageDir(io, gpa, output.options.images);
     const pixelCount = std.math.mul(
         usize,
         layout.width,
@@ -506,27 +505,16 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
                 useOxipng = false;
             }
         }
-        // 最终文件内容相同时保持名称不变。
-        const name = try core.contentName(gpa, bytes, ".png");
-        const resource = try std.fs.path.join(gpa, &.{ output.options.images, name });
-        std.mem.replaceScalar(u8, resource, '\\', '/');
+        const resource = try core.writeImage(io, gpa, output.options.images, bytes);
         const entry = try layerByPath.getOrPut(gpa, resource);
         if (entry.found_existing) {
-            const layer = entry.value_ptr.*;
-            if (!std.mem.eql(u8, pages[layer], bytes)) {
-                std.log.err("atlas page hash conflict: {s}", .{resource});
-                return error.DuplicateAtlasPage;
-            }
-            layerByPage[index] = layer;
+            layerByPage[index] = entry.value_ptr.*;
             continue;
         }
         // 按首次出现的顺序保留页，同内容的装箱页指向同一层。
         entry.value_ptr.* = pageCount;
         layerByPage[index] = pageCount;
         paths[pageCount] = resource;
-        pages[pageCount] = bytes;
-        const path = try std.fs.path.join(gpa, &.{ directory, name });
-        try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
         std.log.info("atlas image {s}: {} bytes", .{ resource, bytes.len });
         pageCount += 1;
     }

@@ -247,6 +247,48 @@ pub fn contentName(gpa: Allocator, bytes: []const u8, ext: []const u8) ![]const 
     return std.fmt.allocPrint(gpa, "{s}{s}", .{ hash, ext });
 }
 
+// 文件名取自内容哈希。同名文件只能复用，不允许覆盖。
+fn writeContent(io: std.Io, path: []const u8, bytes: []const u8) !void {
+    const cwd = Dir.cwd();
+    cwd.writeFile(io, .{
+        .sub_path = path,
+        .data = bytes,
+        .flags = .{ .exclusive = true },
+    }) catch |err| {
+        if (err != error.PathAlreadyExists) return err;
+        try checkContent(io, path, bytes);
+    };
+}
+
+pub fn checkContent(io: std.Io, path: []const u8, bytes: []const u8) !void {
+    const scratch = std.heap.page_allocator;
+    const old = try Dir.cwd().readFileAlloc(io, path, scratch, .unlimited);
+    defer scratch.free(old);
+    if (!std.mem.eql(u8, bytes, old)) {
+        std.log.err("asset hash conflict: {s}", .{path});
+        return error.AssetHashConflict;
+    }
+}
+
+// 完整清单已清理 assets，图片直接使用无后缀的哈希名。
+pub fn imageDir(io: std.Io, gpa: Allocator, folder: ?[]const u8) ![]const u8 {
+    return if (folder) |dir| try resetOutput(io, gpa, dir) else "assets";
+}
+
+pub fn writeImage(
+    io: std.Io,
+    gpa: Allocator,
+    folder: ?[]const u8,
+    bytes: []const u8,
+) ![:0]const u8 {
+    const name = try contentName(gpa, bytes, if (folder == null) "" else ".png");
+    const resource = try std.fs.path.joinZ(gpa, &.{ folder orelse "", name });
+    std.mem.replaceScalar(u8, resource, '\\', '/');
+    const path = try std.fs.path.join(gpa, &.{ "assets", resource });
+    try writeContent(io, path, bytes);
+    return resource;
+}
+
 pub const PngImage = struct {
     width: u32,
     height: u32,

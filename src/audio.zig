@@ -46,7 +46,7 @@ pub const InitOption = struct {
     bufferFrames: i32 = 0, // 0 使用后端默认缓冲大小。
     // 自定义回调接管音频输出。
     streamCallback: ?*const fn ([*c]f32, i32, i32) callconv(.c) void = null,
-    // 音频运行期间保持列表和后缀有效且不可修改。
+    // 按注册顺序检测，首个匹配的解码器优先于内置 Vorbis。
     decoders: []const MusicDecoder = &.{},
 };
 
@@ -175,8 +175,8 @@ pub const MusicState = enum(u8) { idle, pending, playing, paused, stopped };
 var musicStateSnapshot: std.atomic.Value(MusicState) = .init(.idle);
 
 pub const MusicDecoder = struct {
-    extensions: []const []const u8,
-    // 文件字节仅在 open 调用期间借用。
+    // detect 和 open 仅在调用期间借用文件字节。
+    detect: *const fn ([]const u8) bool,
     open: *const fn (Allocator, []const u8, u32) anyerror!MusicSource.Custom,
 };
 
@@ -200,24 +200,20 @@ pub const MusicSource = union(enum) {
     };
 
     /// Vorbis 资源采样率需与实际输出一致。
-    fn init(path: []const u8, data: []const u8, rate: u32) !MusicSource {
-        const ext = std.fs.path.extension(path);
-        if (std.ascii.eqlIgnoreCase(ext, ".ogg")) {
-            const player = try gpa.create(vorbis.Player);
-            errdefer gpa.destroy(player);
-            try player.init(gpa, data);
-            // 音乐必须包含可播放的帧。
-            std.debug.assert(player.sampleCount > 0);
-            return .{ .vorbis = player };
-        }
-
+    fn init(data: []const u8, rate: u32) !MusicSource {
         for (musicDecoders) |decoder| {
-            for (decoder.extensions) |extension| {
-                if (!std.ascii.eqlIgnoreCase(ext, extension)) continue;
+            if (decoder.detect(data)) {
                 return .{ .custom = try decoder.open(gpa, data, rate) };
             }
         }
-        return error.UnsupportedMusicFormat;
+        if (!std.mem.startsWith(u8, data, "OggS")) {
+            return error.UnsupportedMusicFormat;
+        }
+        const player = try gpa.create(vorbis.Player);
+        errdefer gpa.destroy(player);
+        try player.init(gpa, data);
+        std.debug.assert(player.sampleCount > 0);
+        return .{ .vorbis = player };
     }
 
     /// 释放播放器及其持有的数据。
@@ -323,7 +319,7 @@ fn musicLoaded(index: u64, path: [:0]const u8, result: fetch.Result) void {
     const assetId: fetch.Id = @intCast(index);
     const source: ?MusicSource = if (result) |content| blk: {
         const rate: u32 = @intCast(sk.audio.sampleRate());
-        const value = MusicSource.init(path, content.bytes, rate) catch |err|
+        const value = MusicSource.init(content.bytes, rate) catch |err|
             std.debug.panic("music init failed: {s}: {}", .{ path, err });
         if (value == .vorbis) warnSampleRate(path, value.vorbis.sampleRate, rate);
         break :blk value;

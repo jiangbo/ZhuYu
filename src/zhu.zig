@@ -41,28 +41,23 @@ pub const decode = struct {
 };
 
 pub const FileName = assetsMod.FileName;
-pub const file = assetsMod.filePath;
+pub const path = assetsMod.filePath;
 
 pub const assets = struct {
     pub const Pack = fetchMod.Pack;
-    pub const PackFormat = fetchMod.PackFormat;
     pub const Id = fetchMod.Id;
     pub const id = fetchMod.id;
     pub const addPack = fetchMod.addPack;
 
     pub const load = fetchMod.loadFile;
     pub const tryLoad = fetchMod.tryLoadFile;
-    pub const loadBytes = fetchMod.loadBytes;
-    pub const loadZlib = fetchMod.loadZlib;
 
-    pub const Icon = fetchMod.Pixels;
-    pub const loadIcon = fetchMod.loadPixels;
     pub const ImageOption = graphicsMod.ImageOption;
     pub const loadImage = graphicsMod.loadImage;
     /// 按清单名称加载独立 PNG，使用构建时记录的像素尺寸。
     pub fn loadImageByName(comptime name: FileName, option: ImageOption) Image {
         const size = comptime assetsMod.imageSize(name);
-        return loadImage(file(name), size, option);
+        return loadImage(path(name), size, option);
     }
 
     pub const loadAtlas = graphicsMod.atlas.load;

@@ -313,8 +313,8 @@ fn queueCursor(path: []const u8, binding: CursorBinding, comptime select: bool) 
     const slot = binding.slot;
     std.debug.assert(slot != .NUM and !usedCursorSlots.contains(slot));
     usedCursorSlots.insert(slot);
-    fetch.loadPixels(path, @bitCast(binding), struct {
-        fn callback(handle: u64, icon: fetch.Pixels) void {
+    graphics.loadPixels(path, @bitCast(binding), struct {
+        fn callback(handle: u64, icon: graphics.Pixels) void {
             const cursor: CursorBinding = @bitCast(handle);
             _ = sk.app.bindMouseCursorImage(cursor.slot, .{
                 .pixels = .{ .ptr = icon.data.ptr, .size = icon.data.len },
@@ -330,8 +330,8 @@ fn queueCursor(path: []const u8, binding: CursorBinding, comptime select: bool) 
 
 pub fn useWindowIcon(path: []const u8) void {
     if (platform.isMobile) return;
-    fetch.loadPixels(path, 0, struct {
-        fn callback(_: u64, icon: fetch.Pixels) void {
+    graphics.loadPixels(path, 0, struct {
+        fn callback(_: u64, icon: graphics.Pixels) void {
             var desc: sk.app.IconDesc = .{};
             desc.images[0] = .{
                 .pixels = .{ .ptr = icon.data.ptr, .size = icon.data.len },

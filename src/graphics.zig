@@ -617,6 +617,19 @@ fn destroyView(source: View) void {
     sk.gfx.destroyView(source);
 }
 
+pub const Pixels = @import("internal/image.zig").Image;
+const PixelHandler = fn (u64, Pixels) void;
+
+/// 主线程回调期间可借用解码后的像素。
+pub fn loadPixels(path: []const u8, handle: u64, handler: PixelHandler) void {
+    fetch.load(path, handle, struct {
+        fn callback(index: u64, _: [:0]const u8, result: fetch.Result) void {
+            const content = result catch return;
+            handler(index, content.image);
+        }
+    }.callback, .{ .kind = .image });
+}
+
 pub const ImageOption = struct { filter: Filter = .nearest };
 
 // 异步加载期间图集可能覆盖同名缓存，回调直接使用请求时的视图和尺寸。
@@ -638,11 +651,11 @@ pub fn loadImage(path: []const u8, size: Vector2, option: ImageOption) Image {
     std.debug.assert(size.equal(.xy(request.width, request.height)));
     const image = Image{ .view = view, .size = size, .filter = option.filter };
     entry.value_ptr.* = image;
-    fetch.loadPixels(path, @bitCast(request), loadImageHandler);
+    loadPixels(path, @bitCast(request), loadImageHandler);
     return image;
 }
 
-fn loadImageHandler(index: u64, decoded: fetch.Pixels) void {
+fn loadImageHandler(index: u64, decoded: Pixels) void {
     const request: ImageRequest = @bitCast(index);
     std.debug.assert(decoded.width == request.width);
     std.debug.assert(decoded.height == request.height);
@@ -754,11 +767,11 @@ pub const atlas = struct {
                 .atlasId = atlasId,
                 .layer = @intCast(i),
             });
-            fetch.loadPixels(path, index, handler);
+            loadPixels(path, index, handler);
         }
     }
 
-    fn handler(index: u64, decoded: fetch.Pixels) void {
+    fn handler(index: u64, decoded: Pixels) void {
         const pageIndex: PageIndex = @bitCast(index);
         const atlasView = getImageById(pageIndex.atlasId).?.view;
         const atlasImage = sk.gfx.queryViewImage(atlasView);

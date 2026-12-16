@@ -4,11 +4,13 @@
 //! ArrayList 只保存元素，读取后容量等于元素数量。
 const std = @import("std");
 
+const flate = std.compress.flate;
 const Reader = std.Io.Reader;
 const Writer = std.Io.Writer;
 const Allocator = std.mem.Allocator;
 const DecodeError = Reader.Error || Allocator.Error || error{InvalidData};
 const versionMagic = "ZSV0";
+pub const zlibMagic = "ZLB0";
 
 /// 写入 ZSV0 标识、小端 u32 数据版本和带结构头的值，不刷新流。
 pub fn encodeVersion(w: *Writer, version: u32, value: anytype) Writer.Error!void {
@@ -30,6 +32,20 @@ pub fn encode(w: *Writer, value: anytype) Writer.Error!void {
     try w.writeAll("ZBN0");
     try w.writeInt(u64, comptime schemaHash(@TypeOf(value)), .little);
     try encodeOne(w, value);
+}
+
+/// 写入 ZLB0、小端 u32 原始字节数和完整 ZBN0 的 zlib 流。
+pub fn encodeZlib(w: *Writer, value: anytype) !void {
+    var window: [flate.max_window_len]u8 = undefined;
+    var counter = Writer.Discarding.init(&window);
+    try encode(&counter.writer, value);
+    const size = std.math.cast(u32, counter.fullCount()) orelse return error.FileTooBig;
+
+    try w.writeAll(zlibMagic);
+    try w.writeInt(u32, size, .little);
+    var compressor = try flate.Compress.init(w, &window, .zlib, .best);
+    try encode(&compressor.writer, value);
+    try compressor.finish();
 }
 
 fn encodeOne(w: *Writer, value: anytype) Writer.Error!void {
@@ -89,6 +105,39 @@ pub fn decode(bytes: []const u8, T: type, gpa: Allocator) DecodeError!T {
     const value = try decodeOne(&r, T, gpa, true);
     if (r.bufferedLen() != 0) return error.InvalidData;
     return value;
+}
+
+/// 直接读取 encodeZlib 写出的 ZLB0 数据。资源加载回调中用 decode。
+pub fn decodeZlib(bytes: []const u8, T: type, gpa: Allocator) !T {
+    const window = try gpa.alloc(u8, flate.max_window_len);
+    defer gpa.free(window);
+    const raw = try inflateFile(bytes, window, gpa);
+    defer gpa.free(raw);
+    return decode(raw, T, gpa);
+}
+
+/// 解压 ZLB0 文件，调用方释放返回的字节。
+pub fn inflateFile(bytes: []const u8, window: []u8, gpa: Allocator) ![]u8 {
+    if (bytes.len < 8) return error.InvalidData;
+    if (!std.mem.eql(u8, bytes[0..4], zlibMagic)) return error.InvalidData;
+    const size = std.mem.readInt(u32, bytes[4..8], .little);
+    return inflateZlib(bytes[8..], window, size, gpa);
+}
+
+/// 解压裸 zlib 流并校验原始字节数，调用方释放返回的字节。
+pub fn inflateZlib(data: []const u8, window: []u8, size: u32, gpa: Allocator) ![]u8 {
+    var input = Reader.fixed(data);
+    var decoder = flate.Decompress.init(&input, .zlib, window);
+    const out = try gpa.alloc(u8, size);
+    errdefer gpa.free(out);
+    try decoder.reader.readSliceAll(out);
+    var extra: [1]u8 = undefined;
+    if (try decoder.reader.readSliceShort(&extra) != 0) return error.InvalidData;
+    if (input.bufferedLen() != 0) return error.InvalidData;
+    if (decoder.container_metadata.zlib.adler != std.hash.Adler32.hash(out)) {
+        return error.InvalidData;
+    }
+    return out;
 }
 
 fn readSchema(r: *Reader, T: type) DecodeError!void {

@@ -305,13 +305,7 @@ fn writeOutput(
             .emit_default_optional_fields = false,
         }, out),
         .bin => try zhu.bin.encode(out, value),
-        .zlib => {
-            const flate = std.compress.flate;
-            var window: [flate.max_window_len]u8 = undefined;
-            var compressor: flate.Compress = try .init(out, &window, .zlib, .best);
-            try zhu.bin.encode(&compressor.writer, value);
-            try compressor.finish();
-        },
+        .zlib => try zhu.bin.encodeZlib(out, value),
     }
     try out.flush();
 }

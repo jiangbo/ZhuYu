@@ -28,18 +28,17 @@ const catalog: struct {
     audio: []const File = &.{},
 } = @import("assets");
 
-// 名称仅用于生成枚举，运行时按相同顺序索引路径表。
+// 名称只生成枚举，运行时按枚举值索引路径。
 fn paths(comptime items: []const File) [items.len][]const u8 {
     @setEvalBranchQuota(items.len + 1000);
     var result: [items.len][]const u8 = undefined;
-    for (items, 0..) |item, i| result[i] = item.path;
+    for (items, &result) |item, *out| out.* = item.path;
     return result;
 }
 
 const filePaths = paths(catalog.files);
 pub const FileName = core.enums.fromField(catalog.files, "name");
 
-/// 返回清单中的资源路径，可直接传给文件加载接口。
 pub fn filePath(name: FileName) []const u8 {
     return filePaths[@backingInt(name)];
 }

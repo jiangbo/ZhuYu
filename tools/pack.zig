@@ -2,6 +2,7 @@ const std = @import("std");
 const zhu = @import("zhu");
 const core = @import("core.zig");
 const Build = std.Build;
+const Pack = zhu.assets.Pack;
 
 pub const Options = struct {
     assets: []const u8 = "assets", // 相对于游戏项目的资源目录。
@@ -10,7 +11,7 @@ pub const Options = struct {
     excludeExtensions: []const []const u8 = core.excludedExtensions,
     output: ?[]const u8 = null, // 相对 assets，默认 assets.pack 或 assets.zpk。
     metadata: ?[]const u8 = null, // 相对于项目根目录的 ZON 索引路径。
-    zpk: bool = false,
+    zpk: bool = false, // 用 ZZP0 包装完整的 ZPK0 资源包。
 };
 
 // 注册 pack 命令，并返回可供其他构建步骤使用的资源包。
@@ -124,7 +125,7 @@ pub fn main(init: std.process.Init) !void {
     var buffer: [64 * 1024]u8 = undefined;
     var writer = output.writer(io, &buffer);
     if (compressed) {
-        try writer.interface.writeAll("ZPK0");
+        try writer.interface.writeAll(Pack.compressedMagic);
         try writer.interface.writeInt(u32, 0, .little);
     }
     var window: [std.compress.flate.max_window_len]u8 = undefined;
@@ -134,7 +135,9 @@ pub fn main(init: std.process.Init) !void {
         null;
     const bytes = if (encoder) |*v| &v.writer else &writer.interface;
 
-    var archiveSize: u32 = 0; // 解压后的资源包大小。
+    // 索引偏移和包大小都从 ZPK0 包头起算。
+    try bytes.writeAll(Pack.magic);
+    var archiveSize: u32 = Pack.magic.len;
     for (entries.items) |*entry| {
         entry.offset = archiveSize;
 
@@ -179,7 +182,7 @@ pub fn main(init: std.process.Init) !void {
         defer file.close(io);
         var buf: [4096]u8 = undefined;
         var out = file.writer(io, &buf);
-        const config: zhu.assets.Pack = .{
+        const config: Pack = .{
             .path = args[4],
             .size = archiveSize,
             .zpkSize = if (compressed) @intCast(try output.length(io)) else null,

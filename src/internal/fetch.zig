@@ -11,29 +11,30 @@ const time = @import("sokol").time;
 const platform = @import("platform.zig");
 const web = @import("web.zig");
 const image = @import("image.zig");
+const bin = @import("bin.zig");
 const vorbis = @import("vorbis.zig");
 const Allocator = std.mem.Allocator;
 const oom = @import("core.zig").oom;
 
 const packFooterSize = 12;
 const packTailSize = packFooterSize + @sizeOf(u32);
+const minPackSize = Pack.magic.len + packTailSize;
 
 pub const Id = u32;
 pub fn id(path: []const u8) Id {
     return std.hash.Fnv1a_32.hash(path);
 }
 
-pub const PackFormat = enum { raw, zpk };
-
-pub const Pixels = image.Image;
-const PixelHandler = fn (u64, Pixels) void;
 const BytesHandler = fn (u64, []const u8) void;
 const TryLoadHandler = fn (u64, anyerror![]const u8) void;
 
 pub const Pack = struct {
+    pub const magic = "ZPK0";
+    pub const compressedMagic = "ZZP0";
+
     path: []const u8,
-    size: u32,
-    zpkSize: ?u32 = null, // 压缩文件大小，包含 ZPK0 包头。
+    size: u32, // 完整 ZPK0 包大小。
+    zpkSize: ?u32 = null, // 压缩文件大小，包含 ZZP0 包头。
     crc: u32,
     files: []const Id, // 文件 ID 升序排列，供外置包就绪前二分查找。
 };
@@ -44,7 +45,8 @@ pub const Content = union(enum) {
     sound: vorbis.Sound,
 };
 pub const Result = anyerror!Content;
-pub const Kind = enum { bytes, zlib, zpk, image, sound };
+// 音乐直接读取字节，普通文件和资源包分别识别自己的压缩头。
+const Kind = enum { bytes, file, pack, image, sound };
 pub const Option = struct {
     kind: Kind = .bytes,
     // 成功回调结束后释放自己拥有的结果；false 时由接收方负责释放。
@@ -121,10 +123,7 @@ pub fn init(pack_: ?Pack) Allocator {
     std.debug.assert(!started);
     const cfg = pack_ orelse return gpa;
     if (packFiles.contains(id(cfg.path))) @panic("duplicate pack path");
-    load(cfg.path, 0, packLoaded, .{
-        .kind = if (cfg.zpkSize != null) .zpk else .bytes,
-        .free = false,
-    });
+    load(cfg.path, 0, packLoaded, .{ .kind = .pack, .free = false });
     pack = cfg;
     return gpa;
 }
@@ -141,61 +140,53 @@ fn packLoaded(_: u64, path: [:0]const u8, result: Result) void {
 }
 
 /// setup 后可在主线程注册多个包。静态图集依赖的包应在应用 init 返回前注册。
-/// raw 借用输入，直到资源模块销毁。
-/// zpk 从 ZPK0 包头读取解压后的大小，返回后可释放输入。
+/// ZPK0 借用输入直到资源模块销毁。ZZP0 解压后由引擎持有，调用后可释放输入。
 /// 同 ID 视为同一资源，保留已有条目。
-pub fn addPack(bytes: []const u8, format: PackFormat) !void {
-    return switch (format) {
-        .raw => addRawPack(bytes),
-        .zpk => addZpk(bytes),
-    };
-}
-
-fn addZpk(bytes: []const u8) !void {
+pub fn addPack(bytes: []const u8) !void {
+    if (!std.mem.startsWith(u8, bytes, Pack.compressedMagic)) {
+        return addRawPack(bytes, null);
+    }
     const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
     defer gpa.free(window);
-    const raw = try inflateZpk(bytes, window, null);
+    const raw = try inflatePack(bytes, window, null);
     try addOwnedPack(raw, null);
 }
 
 // 接管 fetch 分配的整包缓冲区。校验失败时立即释放。
 fn addOwnedPack(bytes: []const u8, config: ?Pack) !void {
     errdefer gpa.free(bytes);
-    if (bytes.len < packTailSize) return error.InvalidAssetPack;
-    const tail = bytes[bytes.len - packTailSize ..];
-    const storedSize = std.mem.readInt(u32, tail[8..12], .little);
-    if (storedSize != bytes.len) return error.InvalidAssetPack;
-    if (config) |cfg| {
-        const crc = std.mem.readInt(u32, tail[0..4], .little);
-        if (storedSize != cfg.size or crc != cfg.crc) return error.InvalidAssetPack;
-    }
     try ownedPacks.ensureUnusedCapacity(gpa, 1);
-    try addRawPack(bytes);
+    try addRawPack(bytes, config);
     ownedPacks.appendAssumeCapacity(bytes);
 }
 
-fn addRawPack(bytes: []const u8) error{InvalidAssetPack}!void {
+fn addRawPack(bytes: []const u8, config: ?Pack) !void {
     const entrySize = 12;
-    if (bytes.len < packTailSize or !std.mem.endsWith(u8, bytes, "b0b0")) {
-        return error.InvalidAssetPack;
-    }
+    if (bytes.len < minPackSize) return error.InvalidAssetPack;
+    if (!std.mem.startsWith(u8, bytes, Pack.magic)) return error.InvalidAssetPack;
+    if (!std.mem.endsWith(u8, bytes, "b0b0")) return error.InvalidAssetPack;
     const footer = bytes[bytes.len - packFooterSize ..];
     const fileCount = std.mem.readInt(u32, footer[0..4], .little);
     const size = std.mem.readInt(u32, footer[4..8], .little);
-    if (size < packTailSize or size > bytes.len) return error.InvalidAssetPack;
-    if (fileCount > (size - packTailSize) / entrySize) return error.InvalidAssetPack;
+    if (size != bytes.len) return error.InvalidAssetPack;
+    const maxFiles = (size - minPackSize) / entrySize;
+    if (fileCount > maxFiles) return error.InvalidAssetPack;
     const crcStart = bytes.len - packTailSize;
     const indexStart = crcStart - fileCount * entrySize;
     const crc = std.mem.readInt(u32, bytes[crcStart..][0..4], .little);
+    if (config) |cfg| if (size != cfg.size or crc != cfg.crc)
+        return error.InvalidAssetPack;
+
     var checksum = std.hash.Crc32.init();
     checksum.update(bytes[indexStart..crcStart]);
     checksum.update(footer[0..8]);
     if (checksum.final() != crc) return error.InvalidAssetPack;
-    const data = bytes[bytes.len - size .. indexStart];
+    const data = bytes[0..indexStart];
     const entries = std.mem.bytesAsSlice([entrySize]u8, bytes[indexStart..crcStart]);
     for (entries) |*entry| {
         const offset = std.mem.readInt(u32, entry[4..8], .little);
         const length = std.mem.readInt(u32, entry[8..12], .little);
+        if (offset < Pack.magic.len) return error.InvalidAssetPack;
         if (@as(u64, offset) + length > data.len) return error.InvalidAssetPack;
     }
 
@@ -261,54 +252,24 @@ pub fn tryLoad(path: []const u8, index: u64, cb: Callback, option: Option) void 
     submit(path, index, cb, option, .tryLoad);
 }
 
-/// 主线程回调期间可借用解码后的像素。
-pub fn loadPixels(path: []const u8, handle: u64, handler: PixelHandler) void {
+/// 自动解压 ZLB0 文件。字节仅在回调期间有效，读取失败进入全局重试队列。
+pub fn loadFile(path: []const u8, handle: u64, cb: BytesHandler) void {
     load(path, handle, struct {
-        fn callback(index: u64, _: [:0]const u8, result: Result) void {
+        fn done(index: u64, _: [:0]const u8, result: Result) void {
             const content = result catch return;
-            handler(index, content.image);
+            cb(index, content.bytes);
         }
-    }.callback, .{ .kind = .image });
+    }.done, .{ .kind = .file });
 }
 
-/// 异步加载原始字节，字节仅在回调期间有效。
-pub fn loadBytes(path: []const u8, handle: u64, handler: BytesHandler) void {
-    loadFileKind(path, handle, handler, .bytes);
-}
-
-/// 异步加载并解压 zlib；字节仅在回调期间有效，需要保留时自行复制。
-pub fn loadZlib(path: []const u8, handle: u64, handler: BytesHandler) void {
-    loadFileKind(path, handle, handler, .zlib);
-}
-
-/// 加载文件，解压以 .zlib 结尾的数据，字节仅在回调期间有效。
-pub fn loadFile(path: []const u8, handle: u64, handler: BytesHandler) void {
-    loadFileKind(path, handle, handler, fileKind(path));
-}
-
-/// 在主线程交付字节或错误，解压以 .zlib 结尾的数据。
-/// 独立于全局进度和重试队列，同路径有失败请求时也可使用。
-/// 字节仅在回调期间有效，失败后可以在回调中重试同一路径。
+/// 独立交付字节或错误，不进入全局进度和重试队列。
 pub fn tryLoadFile(path: []const u8, handle: u64, done: TryLoadHandler) void {
     tryLoad(path, handle, struct {
         fn callback(index: u64, _: [:0]const u8, result: Result) void {
             const content = result catch |err| return done(index, err);
             done(index, content.bytes);
         }
-    }.callback, .{ .kind = fileKind(path) });
-}
-
-fn loadFileKind(path: []const u8, handle: u64, cb: BytesHandler, kind: Kind) void {
-    load(path, handle, struct {
-        fn done(index: u64, _: [:0]const u8, result: Result) void {
-            const content = result catch return;
-            cb(index, content.bytes);
-        }
-    }.done, .{ .kind = kind });
-}
-
-fn fileKind(path: []const u8) Kind {
-    return if (std.mem.endsWith(u8, path, ".zlib")) .zlib else .bytes;
+    }.callback, .{ .kind = .file });
 }
 
 fn loadFailed(path: []const u8, err: anyerror) noreturn {
@@ -353,11 +314,13 @@ pub fn update() void {
         .done, .failed => |state| {
             const request = slot.request;
             // Web 下载失败直接交付，不占本帧解码配额。
-            if (platform.isWeb and state == .done and request.option.kind != .bytes) {
-                if (decoded) continue;
-                decoded = true;
+            if (platform.isWeb and state == .done) {
                 const raw = slot.result catch unreachable;
-                slot.result = decode(slot, raw.bytes);
+                if (needsDecode(request.option.kind, raw.bytes)) {
+                    if (decoded) continue;
+                    decoded = true;
+                    slot.result = decode(slot, raw.bytes);
+                }
             }
             deliver(slot, state == .failed);
             if (request.option.free) slot.freeResult();
@@ -458,23 +421,32 @@ fn runBackground() void {
                 continue;
             };
             slot.needsFree = slot.request.data == null;
-            slot.result = decode(slot, data);
+            const needed = needsDecode(slot.request.option.kind, data);
+            slot.result = if (needed) decode(slot, data) else .{ .bytes = data };
             slot.state.store(.done, .release);
         }
     }
 }
 
-// 解码产生独立结果；原始字节只释放自己分配的部分。
+fn needsDecode(kind: Kind, data: []const u8) bool {
+    return switch (kind) {
+        .bytes => false,
+        .file => std.mem.startsWith(u8, data, bin.zlibMagic),
+        .pack => pack.?.zpkSize != null,
+        .image, .sound => true,
+    };
+}
+
+// 解码产生独立结果，包内借用的原始字节由资源包持有。
 fn decode(slot: *Slot, data: []const u8) !Content {
-    const needsDecode = slot.request.option.kind != .bytes;
-    const freeRaw = slot.needsFree and needsDecode;
+    const freeRaw = slot.needsFree;
     defer if (freeRaw) gpa.free(data);
-    if (needsDecode) slot.needsFree = true;
+    slot.needsFree = true;
     return switch (slot.request.option.kind) {
-        .bytes => .{ .bytes = data },
-        .zlib, .zpk => |kind| blk: {
+        .bytes => unreachable,
+        .file, .pack => |kind| blk: {
             const start = time.now();
-            const bytes = try decodeZlib(data, kind);
+            const bytes = try decompress(data, kind);
             const ms = time.ms(time.since(start));
             std.log.info("decoded: {s} ({d:.2} ms)", .{ slot.request.path, ms });
             break :blk .{ .bytes = bytes };
@@ -484,46 +456,32 @@ fn decode(slot: *Slot, data: []const u8) !Content {
     };
 }
 
-fn decodeZlib(data: []const u8, kind: Kind) ![]const u8 {
+fn decompress(data: []const u8, kind: Kind) ![]const u8 {
     if (zlibBuffer.len == 0) {
         zlibBuffer = try gpa.alloc(u8, std.compress.flate.max_window_len);
     }
-    if (kind == .zlib) return inflateZlib(data, zlibBuffer, null);
+    if (kind == .file) return bin.inflateFile(data, zlibBuffer, gpa);
 
     const cfg = pack.?;
     if (data.len != cfg.zpkSize.?) return error.InvalidAssetPack;
-    return inflateZpk(data, zlibBuffer, cfg.size);
+    return inflatePack(data, zlibBuffer, cfg.size);
 }
 
-fn inflateZpk(data: []const u8, window: []u8, expectedSize: ?u32) ![]const u8 {
-    if (data.len < 8 or !std.mem.eql(u8, data[0..4], "ZPK0")) {
+// ZZP0 后的四字节是完整 ZPK0 包的大小。
+fn inflatePack(data: []const u8, window: []u8, expectedSize: ?u32) ![]const u8 {
+    if (data.len < 8) return error.InvalidAssetPack;
+    if (!std.mem.eql(u8, data[0..4], Pack.compressedMagic)) {
         return error.InvalidAssetPack;
     }
     const size = std.mem.readInt(u32, data[4..8], .little);
-    if (size < packTailSize or size != (expectedSize orelse size)) {
-        return error.InvalidAssetPack;
+    if (size < minPackSize) return error.InvalidAssetPack;
+    if (expectedSize) |expected| {
+        if (size != expected) return error.InvalidAssetPack;
     }
-    return inflateZlib(data[8..], window, size) catch |err| switch (err) {
+    return bin.inflateZlib(data[8..], window, size, gpa) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.InvalidAssetPack,
     };
-}
-
-fn inflateZlib(data: []const u8, window: []u8, size: ?u32) ![]const u8 {
-    var input = std.Io.Reader.fixed(data);
-    var decoder = std.compress.flate.Decompress.init(&input, .zlib, window);
-    const expected = size orelse return decoder.reader.allocRemaining(gpa, .unlimited);
-
-    const out = try gpa.alloc(u8, expected);
-    errdefer gpa.free(out);
-    try decoder.reader.readSliceAll(out);
-    var extra: [1]u8 = undefined;
-    const len = try decoder.reader.readSliceShort(&extra);
-    if (len != 0 or input.bufferedLen() != 0) return error.InvalidAssetPack;
-    if (decoder.container_metadata.zlib.adler != std.hash.Adler32.hash(out)) {
-        return error.InvalidAssetPack;
-    }
-    return out;
 }
 
 // macOS 应用包读取 Resources/assets，普通程序读取可执行文件旁的 assets。

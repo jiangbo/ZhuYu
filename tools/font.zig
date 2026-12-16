@@ -13,7 +13,7 @@ pub const Options = struct {
     maxSize: u32 = 1024,
     fixed: bool = false, // 所有页面使用 maxSize × maxSize。
     antialias: bool = false, // 单色模式按 50% 覆盖率取整。
-    images: []const u8 = "font", // 相对于 assets 的专用输出目录，生成前清空。
+    images: ?[]const u8 = "font", // 专用目录，null 表示清单已接管 assets。
     output: []const u8 = core.fontOutput,
     exclude: []const []const u8 = &.{}, // 扫描字符时额外跳过的项目相对文件路径。
     name: ?[]const u8 = "font", // null 时不注册独立命令。
@@ -38,7 +38,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !*Build.Step
     buildOptions.addOption(u32, "maxSize", options.maxSize);
     buildOptions.addOption(bool, "fixed", options.fixed);
     buildOptions.addOption(bool, "antialias", options.antialias);
-    buildOptions.addOption([]const u8, "images", options.images);
+    buildOptions.addOption(?[]const u8, "images", options.images);
     buildOptions.addOption([]const u8, "output", options.output);
 
     const tool = b.addExecutable(.{
@@ -171,7 +171,7 @@ fn writeFont(
     lineHeight: f32,
 ) !void {
     const cwd = Dir.cwd();
-    const imageDir = try core.resetOutput(io, gpa, config.images);
+    _ = try core.imageDir(io, gpa, config.images);
     if (std.fs.path.dirname(config.output)) |dir| try cwd.createDirPath(io, dir);
 
     const images = try gpa.alloc([:0]const u8, layout.pageCount);
@@ -201,12 +201,7 @@ fn writeFont(
             .height = layout.height,
         }, !config.antialias);
         defer scratch.free(bytes);
-        const name = try core.contentName(gpa, bytes, ".png");
-        const path = try std.fs.path.join(gpa, &.{ imageDir, name });
-        try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
-        const resource = try std.fs.path.joinZ(gpa, &.{ config.images, name });
-        std.mem.replaceScalar(u8, resource, '\\', '/');
-        image.* = resource;
+        image.* = try core.writeImage(io, gpa, config.images, bytes);
 
         const entries = chars.items;
         page.* = .{
@@ -215,7 +210,7 @@ fn writeFont(
             .chars = entries,
         };
         std.log.info("font image {s}: {} bytes, {} chars", .{
-            path, bytes.len, entries.len,
+            image.*, bytes.len, entries.len,
         });
     }
 

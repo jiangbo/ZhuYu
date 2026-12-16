@@ -1,7 +1,6 @@
 //! 可选的标准资源管线。只注册 res，普通构建直接读取生成的 assets.zon。
-//! 每个启用的工具只清空自己的专用目录，不清空 assets 根目录。
-//! 全部资源生成成功后原子替换清单。资源文件直接写入，失败时不回滚。
-//! 失败后可能留下部分产物，修正输入并重新执行 zig build res 后再使用。
+//! full 接管 assets，生成前检查整个目录。默认只清理已启用工具的子目录。
+//! 生成失败后修正输入，重新执行 zig build res。
 const std = @import("std");
 const core = @import("core.zig");
 const atlas = @import("atlas.zig");
@@ -18,15 +17,16 @@ const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const Index = std.zon.Serializer.Struct;
 const String = []const u8;
+const assetsPath = "assets/assets.zon";
 const Item = struct { path: String, name: ?String = null };
 const File = struct {
     name: String,
     path: String,
     size: ?struct { x: u32, y: u32 } = null,
 
-    fn init(name: String, path: String, data: String) !File {
+    fn init(name: String, path: String, ext: String, data: String) !File {
         var file = File{ .name = name, .path = path };
-        if (!std.ascii.endsWithIgnoreCase(path, ".png")) return file;
+        if (!std.ascii.eqlIgnoreCase(ext, ".png")) return file;
 
         const header = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
         if (data.len < 33 or !std.mem.startsWith(u8, data, header))
@@ -41,23 +41,24 @@ const File = struct {
 
 pub const Options = struct {
     input: String = "manifest.zon",
-    output: String = "assets/assets.zon",
 };
 
 // 只声明要运行的工具。输入目录相对于项目，条目路径相对于工具的输入目录。
 const Config = struct {
+    full: bool = false,
     actions: ?std.zig.Zoir.Node.Index = null,
-    // 两种字体共用默认图片目录 assets/font，独立工具才允许指定 images。
     font: ?struct {
         font: String,
         input: ?String = null,
         all: bool = false,
         size: u16,
+        // 合入图集时固定使用 atlas.maxSize，忽略下面的 maxSize 和 fixed。
+        inAtlas: bool = true,
         maxSize: u32 = 1024,
         fixed: bool = false,
         antialias: bool = false,
-        output: String = core.fontOutput,
     } = null,
+    // MSDF 流水线作用于整个纹理视图，字体页始终独立加载。
     msdf: ?struct {
         font: String,
         input: ?String = null,
@@ -65,7 +66,6 @@ const Config = struct {
         size: u16,
         maxSize: u32 = 1024,
         spacing: u8 = 1,
-        output: String = core.fontOutput,
     } = null,
     icon: ?String = null,
     atlas: ?struct {
@@ -77,7 +77,6 @@ const Config = struct {
         fixed: bool = false,
         pages: u8 = 0,
         filter: atlas.Filter = .nearest,
-        font: ?String = null,
         pngquant: ?core.Pngquant = null,
     } = null,
     audio: ?struct {
@@ -140,22 +139,33 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) !void {
     const run = b.addRunArtifact(exe);
     run.setCwd(b.path("."));
     run.has_side_effects = true;
-    run.addArgs(&.{ opt.input, opt.output });
+    run.addArg(opt.input);
     b.step("res", "Generate game assets and assets.zon").dependOn(&run.step);
 
     if (config.font != null and config.msdf != null) return error.ConflictingFonts;
+    // 清理步骤必须先于所有写入 assets 的工具，普通构建不触发清理。
+    const prepare = if (config.full) blk: {
+        const clean = b.addRunArtifact(exe);
+        clean.setCwd(b.path("."));
+        clean.addArgs(&.{ opt.input, "--prepare" });
+        clean.has_side_effects = true;
+        run.step.dependOn(&clean.step);
+        break :blk &clean.step;
+    } else null;
+    const images: ?String = if (config.full) null else "font";
     var fontStep: ?*Build.Step = null;
     if (config.font) |f| {
+        const shared = if (f.inAtlas) config.atlas else null;
         fontStep = try font.addStep(b, dep, .{
             .font = f.font,
             .input = f.input,
             .all = f.all,
             .size = f.size,
-            .maxSize = f.maxSize,
-            .fixed = f.fixed,
+            .maxSize = if (shared) |a| a.maxSize else f.maxSize,
+            .fixed = shared != null or f.fixed,
             .antialias = f.antialias,
-            .output = f.output,
-            .exclude = &.{opt.output},
+            .images = images,
+            .exclude = &.{assetsPath},
             .name = null,
         });
     }
@@ -167,18 +177,23 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) !void {
             .size = f.size,
             .maxSize = f.maxSize,
             .spacing = f.spacing,
-            .output = f.output,
-            .exclude = &.{opt.output},
+            .images = images,
+            .exclude = &.{assetsPath},
             .name = null,
         });
     }
-    if (fontStep) |step| run.step.dependOn(step);
+    if (fontStep) |step| {
+        if (prepare) |clean| step.dependOn(clean);
+        run.step.dependOn(step);
+    }
     if (config.icon) |path| {
-        run.step.dependOn(icon.addStep(b, dep, .{
+        const step = icon.addStep(b, dep, .{
             .input = b.path(path),
             .output = "assets/icon.ico",
             .name = null,
-        }));
+        });
+        if (prepare) |clean| step.dependOn(clean);
+        run.step.dependOn(step);
     }
     if (config.zon) |z| {
         const items = try b.allocator.alloc(zon.Item, z.items.len);
@@ -206,13 +221,51 @@ fn changeExtension(gpa: Allocator, path: String, ext: String) !String {
     return std.fmt.allocPrint(gpa, "{s}.{s}", .{ base, ext });
 }
 
+// 先检查整棵目录树，再删除任何文件。保留根目录，重建空清单供失败后重试。
+fn prepareAssets(io: std.Io, gpa: Allocator) !void {
+    const cwd = Dir.cwd();
+    var dir = try cwd.createDirPathOpen(io, "assets", .{
+        .open_options = .{ .iterate = true, .follow_symlinks = false },
+    });
+    defer dir.close(io);
+    if ((try dir.stat(io)).kind != .directory) return error.InvalidOutputDirectory;
+    var entries: std.ArrayList(String) = .empty;
+    var hasIndex = false;
+    var walker = try dir.walk(gpa);
+    defer {
+        while (walker.inner.stack.items.len > 1) walker.leave(io);
+        walker.deinit();
+    }
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file and entry.kind != .directory) {
+            std.log.err("unsafe entry in assets: {s}", .{entry.path});
+            return error.InvalidOutputDirectory;
+        }
+        if (entry.depth() != 1) continue;
+        if (std.mem.eql(u8, entry.basename, "assets.zon")) {
+            if (entry.kind != .file) return error.InvalidOutputDirectory;
+            hasIndex = true;
+        } else try entries.append(gpa, try gpa.dupe(u8, entry.basename));
+    }
+    if (!hasIndex and entries.items.len != 0) {
+        std.log.err("refusing to clear nonempty assets without assets.zon", .{});
+        return error.MissingAssetIndex;
+    }
+    for (entries.items) |name| try dir.deleteTree(io, name);
+    if (hasIndex) try dir.deleteFile(io, "assets.zon");
+    try dir.writeFile(io, .{
+        .sub_path = "assets.zon",
+        .data = "",
+        .flags = .{ .exclusive = true },
+    });
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
     const cwd = Dir.cwd();
     const cfg = args[1];
-    const assetsPath = args[2];
     const source = try cwd.readFileAllocOptions(io, cfg, gpa, .unlimited, .of(u8), 0);
     const ast = try std.zig.Ast.parse(gpa, source, .{ .mode = .zon });
     const tree = try std.zig.ZonGen.generate(gpa, ast, .{ .parse_str_lits = false });
@@ -227,22 +280,24 @@ pub fn main(init: std.process.Init) !void {
         return err;
     };
 
-    if (std.fs.path.dirname(assetsPath)) |dir| try cwd.createDirPath(io, dir);
-    var file = try cwd.createFileAtomic(io, assetsPath, .{ .replace = true });
-    defer file.deinit(io);
-    var buffer: [4096]u8 = undefined;
-    var writer = file.file.writer(io, &buffer);
-    var serializer = std.zon.Serializer{ .writer = &writer.interface };
+    if (args.len == 3 and std.mem.eql(u8, args[2], "--prepare")) {
+        if (!config.full) return error.InvalidOutputDirectory;
+        return prepareAssets(io, gpa);
+    }
+    try cwd.createDirPath(io, "assets");
+    var writer = std.Io.Writer.Allocating.init(gpa);
+    var serializer = std.zon.Serializer{ .writer = &writer.writer };
     var index = try serializer.beginStruct(.{});
     if (config.actions) |node| {
         // 动作名由游戏定义，保留原始字段和按键字面量，编译时由引擎校验。
         try index.fieldPrefix("actions");
-        try writer.interface.writeAll(ast.getNodeSource(node.getAstNode(&tree)));
+        try writer.writer.writeAll(ast.getNodeSource(node.getAstNode(&tree)));
     }
 
-    var output = Output{ .io = io, .gpa = gpa };
+    var output = Output{ .io = io, .gpa = gpa, .full = config.full };
     var listed: ?core.Manifest = null;
     if (config.atlas) |a| {
+        const includeFont = if (config.font) |f| f.inAtlas else false;
         if (a.items) |items| listed = try core.imageManifest(gpa, items, cfg);
         try index.fieldPrefix("atlas");
         output.ids = try atlas.convert(io, gpa, .{
@@ -251,17 +306,21 @@ pub fn main(init: std.process.Init) !void {
             .include = a.include,
             .exclude = a.exclude,
             .maxSize = a.maxSize,
-            .fixed = a.fixed,
+            .images = if (config.full) null else "atlas",
+            .fixed = includeFont or a.fixed,
             .pages = a.pages,
             .filter = a.filter,
-            .font = a.font,
+            .font = if (includeFont) core.fontOutput else null,
             .pngquant = a.pngquant,
         }, listed, &serializer);
     }
 
-    const hasFont = config.font != null or config.msdf != null;
-    if (hasFont) try output.checkFiles("assets/font");
-    if (config.icon != null) _ = try output.ids.add(gpa, "icon.ico", .shared);
+    if (!config.full) {
+        if (config.font != null or config.msdf != null) {
+            try output.checkFiles("assets/font");
+        }
+        if (config.icon != null) _ = try output.ids.add(gpa, "icon.ico", .shared);
+    }
     if (config.audio) |a| {
         const dir = "audio";
         const files = if (a.items) |items| try gpa.alloc(String, items.len) else null;
@@ -289,7 +348,8 @@ pub fn main(init: std.process.Init) !void {
         }
         try audio.convert(io, gpa, opts);
         try output.nameFiles("assets/" ++ dir, &names);
-        try output.writeIndex(&index, "audio");
+        try writeIndex(&index, "audio", output.files.items);
+        output.files.clearRetainingCapacity();
     }
 
     if (config.tiled) |t| {
@@ -355,18 +415,25 @@ pub fn main(init: std.process.Init) !void {
     if (config.zon) |z| {
         const dir = try core.resetOutput(io, gpa, "zon");
         var names: Names = .{};
-        for (z.items, args[3..]) |item, src| {
+        for (z.items, args[2..]) |item, src| {
             const path = try changeExtension(gpa, item.path, @tagName(z.format));
             try names.add(gpa, path, item.name);
             try copyFile(io, src, try std.fs.path.join(gpa, &.{ dir, path }));
         }
         try output.nameFiles(dir, &names);
     }
-    try output.writeIndex(&index, "files");
+    if (config.full) try output.checkFiles("assets");
+    try writeIndex(&index, "files", output.files.items);
     try index.end();
-    try writer.interface.writeByte('\n');
-    try writer.interface.flush();
-    try file.replace(io);
+    try writer.writer.writeByte('\n');
+    if (config.full) {
+        try cwd.writeFile(io, .{ .sub_path = assetsPath, .data = writer.written() });
+    } else {
+        var file = try cwd.createFileAtomic(io, assetsPath, .{ .replace = true });
+        defer file.deinit(io);
+        try file.file.writeStreamingAll(io, writer.written());
+        try file.replace(io);
+    }
 }
 
 fn copyFile(io: std.Io, src: String, dst: String) !void {
@@ -393,6 +460,7 @@ const Names = struct {
 };
 
 const Output = struct {
+    full: bool,
     io: std.Io,
     gpa: Allocator,
     files: std.ArrayList(File) = .empty,
@@ -409,43 +477,68 @@ const Output = struct {
         const folder = std.fs.path.basename(root);
         while (try walker.next(io)) |entry| {
             if (entry.kind != .file) continue;
-            const path = try std.mem.join(gpa, "/", &.{ folder, entry.path });
+            if (self.full and std.mem.endsWith(u8, entry.path, ".zon")) continue;
+            const path = if (self.full)
+                try gpa.dupe(u8, entry.path)
+            else
+                try std.mem.join(gpa, "/", &.{ folder, entry.path });
             std.mem.replaceScalar(u8, path, std.fs.path.sep, '/');
             _ = try self.ids.add(gpa, path, .shared);
         }
     }
 
-    // 未命名文件保留转换后的相对路径。只对命名文件计算内容哈希并就地改名。
     fn nameFiles(self: *Output, root: String, names: *Names) !void {
+        try self.moveFiles(root, names);
+        if (self.full) {
+            try Dir.cwd().deleteTree(self.io, root);
+        } else try self.checkFiles(root);
+    }
+
+    fn moveFiles(self: *Output, root: String, names: *Names) !void {
         const io = self.io;
         const gpa = self.gpa;
         const folder = std.fs.path.basename(root);
-        var dir = try Dir.cwd().openDir(io, root, .{});
+        var dir = try Dir.cwd().openDir(io, root, .{ .iterate = self.full });
         defer dir.close(io);
+
+        // 完整模式还要收集扫描生成的文件，默认名称取转换后的相对路径。
+        if (self.full) {
+            var walker = try dir.walk(gpa);
+            defer walker.deinit();
+            while (try walker.next(io)) |entry| {
+                if (entry.kind != .file) continue;
+                const path = try core.resourcePath(gpa, entry.path);
+                if (!names.paths.contains(path)) try names.add(gpa, path, null);
+            }
+        }
         const scratch = std.heap.page_allocator;
         var it = names.paths.iterator();
         while (it.next()) |entry| {
             const path = entry.key_ptr.*;
-            const key = entry.value_ptr.* orelse {
+            if (!self.full and entry.value_ptr.* == null) {
                 try dir.access(io, path, .{});
                 continue;
-            };
+            }
+            const key = entry.value_ptr.* orelse path;
             const data = try dir.readFileAlloc(io, path, scratch, .unlimited);
             defer scratch.free(data);
-            const name = try core.contentName(gpa, data, std.fs.path.extension(path));
-            const final = try std.mem.join(gpa, "/", &.{ folder, name });
-            try self.files.append(gpa, try File.init(key, final, data));
-            if (std.mem.eql(u8, path, name)) continue;
-            dir.renamePreserve(path, dir, name, io) catch |err| switch (err) {
-                error.PathAlreadyExists => {
-                    // 相同内容共享文件，哈希碰撞不能覆盖已有资源。
-                    const old = try dir.readFileAlloc(io, name, scratch, .unlimited);
-                    defer scratch.free(old);
-                    if (!std.mem.eql(u8, old, data)) return error.AssetHashConflict;
-                    try dir.deleteFile(io, path);
-                },
-                else => return err,
+            const ext = std.fs.path.extension(path);
+            const suffix = if (self.full) "" else ext;
+            const name = try core.contentName(gpa, data, suffix);
+            const final = if (self.full)
+                name
+            else
+                try std.mem.join(gpa, "/", &.{ folder, name });
+            const file = try File.init(key, final, ext, data);
+            try self.files.append(gpa, file);
+            if (!self.full and std.mem.eql(u8, path, name)) continue;
+            const dst = try std.fs.path.join(gpa, &.{ "assets", final });
+            dir.renamePreserve(path, Dir.cwd(), dst, io) catch |err| {
+                if (err != error.PathAlreadyExists) return err;
+                try core.checkContent(io, dst, data);
+                try dir.deleteFile(io, path);
             };
+            if (self.full) continue;
             var parent = std.fs.path.dirname(path);
             while (parent) |p| {
                 dir.deleteDir(io, p) catch |err| switch (err) {
@@ -455,24 +548,21 @@ const Output = struct {
                 parent = std.fs.path.dirname(p);
             }
         }
-        try self.checkFiles(root);
-    }
-
-    fn writeIndex(self: *Output, index: *Index, key: String) !void {
-        const files = self.files.items;
-        if (files.len == 0) return;
-        std.mem.sort(File, files, {}, struct {
-            fn lessThan(_: void, a: File, b: File) bool {
-                return std.mem.lessThan(u8, a.name, b.name);
-            }
-        }.lessThan);
-        for (files[1..], files[0 .. files.len - 1]) |file, prev| {
-            if (std.mem.eql(u8, file.name, prev.name)) {
-                std.log.err("duplicate {s} name: {s}", .{ key, file.name });
-                return error.DuplicateAssetName;
-            }
-        }
-        try index.field(key, files, .{ .emit_default_optional_fields = false });
-        self.files.clearRetainingCapacity();
     }
 };
+
+fn writeIndex(index: *Index, key: String, files: []File) !void {
+    if (files.len == 0) return;
+    std.mem.sort(File, files, {}, struct {
+        fn lessThan(_: void, a: File, b: File) bool {
+            return std.mem.lessThan(u8, a.name, b.name);
+        }
+    }.lessThan);
+    for (files[1..], files[0 .. files.len - 1]) |file, prev| {
+        if (std.mem.eql(u8, file.name, prev.name)) {
+            std.log.err("duplicate {s} name: {s}", .{ key, file.name });
+            return error.DuplicateAssetName;
+        }
+    }
+    try index.field(key, files, .{ .emit_default_optional_fields = false });
+}

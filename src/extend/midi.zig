@@ -8,9 +8,13 @@ const audio = @import("../audio.zig");
 const Allocator = std.mem.Allocator;
 
 pub const decoder: audio.MusicDecoder = .{
-    .extensions = &.{ ".mid", ".midi" },
+    .detect = detect,
     .open = open,
 };
+
+fn detect(data: []const u8) bool {
+    return std.mem.startsWith(u8, data, "MThd");
+}
 
 fn open(gpa: Allocator, data: []const u8, rate: u32) !audio.MusicSource.Custom {
     const player = try gpa.create(Player);
