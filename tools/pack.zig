@@ -7,6 +7,7 @@ pub const Options = struct {
     assets: []const u8 = "assets", // 相对于游戏项目的资源目录。
     include: []const []const u8 = &.{}, // 相对于 assets，为空时包含全部。
     exclude: []const []const u8 = &.{}, // 相对于 assets；文件精确匹配，目录以 / 结尾。
+    excludeExtensions: []const []const u8 = core.excludedExtensions,
     output: ?[]const u8 = null, // 相对 assets，默认 assets.pack 或 assets.zpk。
     metadata: ?[]const u8 = null, // 相对于项目根目录的 ZON 索引路径。
     zpk: bool = false,
@@ -36,6 +37,8 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) Build.LazyPa
     const config = b.addOptions();
     config.addOption([]const []const u8, "include", options.include);
     config.addOption([]const []const u8, "exclude", exclude.items);
+    const extensions = options.excludeExtensions;
+    config.addOption([]const []const u8, "excludeExtensions", extensions);
     const tool = b.addExecutable(.{
         .name = "zhuyu-pack",
         .root_module = b.createModule(.{
@@ -106,7 +109,10 @@ pub fn main(init: std.process.Init) !void {
     var entries: std.ArrayList(Entry) = .empty;
     // 写入产物前检查路径哈希，发生冲突时指出两个文件。
     var ids: core.AssetIds = .{};
-    while (try walker.next(io)) |file| {
+    files: while (try walker.next(io)) |file| {
+        for (options.excludeExtensions) |suffix| {
+            if (std.mem.endsWith(u8, file.path, suffix)) continue :files;
+        }
         const path = try core.resourcePath(allocator, file.path);
         const hash = try ids.add(allocator, path, .unique);
         try entries.append(allocator, .{ .path = path, .hash = hash });

@@ -14,7 +14,7 @@ pub const Options = struct {
     fixed: bool = false, // 所有页面使用 maxSize × maxSize。
     antialias: bool = false, // 单色模式按 50% 覆盖率取整。
     images: []const u8 = "font", // 相对于 assets 的专用输出目录，生成前清空。
-    output: []const u8 = "src/zon/font.zon",
+    output: []const u8 = core.fontOutput,
     exclude: []const []const u8 = &.{}, // 扫描字符时额外跳过的项目相对文件路径。
     name: ?[]const u8 = "font", // null 时不注册独立命令。
 };

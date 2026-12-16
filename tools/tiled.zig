@@ -12,7 +12,7 @@ const AssetId = zhu.assets.Id;
 pub const Options = struct {
     input: []const u8, // 资源根目录，与 atlas 的 input 相同，递归读取 TSJ/TMJ。
     manifest: ?[]const u8 = null, // 按原图路径检查连续图片和裁剪范围。
-    output: ?[]const u8 = null, // ZON 默认 src/zon，其余格式默认 assets。
+    output: []const u8 = "assets",
     format: enum { zon, bin, zlib } = .zon,
     terrain: bool = false, // 是否导出 Wang 地形规则。
     includeHiddenLayers: bool = false, // 是否导出隐藏层。
@@ -23,14 +23,10 @@ pub const Options = struct {
 
 // 路径按调用项目解析，其余配置直接注入工具模块。
 pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
-    const output = options.output orelse switch (options.format) {
-        .zon => "src/zon",
-        .bin, .zlib => "assets",
-    };
     var toolOptions = options;
     toolOptions.input = b.root.joinString(b.allocator, options.input) catch
         @panic("out of memory");
-    toolOptions.output = b.root.joinString(b.allocator, output) catch
+    toolOptions.output = b.root.joinString(b.allocator, options.output) catch
         @panic("out of memory");
     const config = b.addOptions();
     config.addOption(Options, "config", toolOptions);
@@ -295,7 +291,7 @@ fn writeOutput(
         std.mem.cutPrefix(u8, name, prefix) orelse name
     else
         name;
-    const path = try std.fs.path.join(gpa, &.{ options.output.?, relative });
+    const path = try std.fs.path.join(gpa, &.{ options.output, relative });
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(io, std.fs.path.dirname(path).?);
     const file = try cwd.createFile(io, path, .{ .exclusive = ownedPrefix != null });

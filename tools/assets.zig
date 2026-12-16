@@ -23,7 +23,7 @@ const File = struct { name: String, path: String };
 
 pub const Options = struct {
     input: String = "manifest.zon",
-    output: String = "src/zon/assets.zon",
+    output: String = "assets/assets.zon",
 };
 
 // 只声明要运行的工具。输入目录相对于项目，条目路径相对于工具的输入目录。
@@ -38,7 +38,7 @@ const Config = struct {
         maxSize: u32 = 1024,
         fixed: bool = false,
         antialias: bool = false,
-        output: String = "src/zon/font.zon",
+        output: String = core.fontOutput,
     } = null,
     msdf: ?struct {
         font: String,
@@ -47,7 +47,7 @@ const Config = struct {
         size: u16,
         maxSize: u32 = 1024,
         spacing: u8 = 1,
-        output: String = "src/zon/font.zon",
+        output: String = core.fontOutput,
     } = null,
     icon: ?String = null,
     atlas: ?struct {

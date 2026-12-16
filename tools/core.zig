@@ -8,6 +8,10 @@ const Dependency = Build.Dependency;
 const Utf8View = std.unicode.Utf8View;
 const CharSet = std.AutoHashMapUnmanaged(u21, void);
 
+pub const fontOutput = "assets/font.zon";
+// ZON 默认只用于编译或转换。传空列表可保留所有扩展名。
+pub const excludedExtensions: []const []const u8 = &.{".zon"};
+
 pub const ImageRect = struct { x: u32, y: u32, w: u32, h: u32 };
 pub const ImageGrid = struct { w: u32, h: u32 };
 pub const ImageRegion = struct {

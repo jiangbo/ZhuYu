@@ -15,7 +15,7 @@ pub const Options = struct {
     maxSize: u32 = 1024, // 单页自动取尺寸，分页后每页使用此宽高。
     spacing: u8 = 1, // 距离场边界之外增加的字形间距。
     images: []const u8 = "font", // 相对于 assets 的专用输出目录，生成前清空。
-    output: []const u8 = "src/zon/font.zon",
+    output: []const u8 = core.fontOutput,
     exclude: []const []const u8 = &.{}, // 扫描字符时额外跳过的项目相对文件路径。
     name: ?[]const u8 = "msdf", // null 时不注册独立命令。
 };

@@ -6,6 +6,7 @@ const ios = @import("ios.zig");
 const macos = @import("macos.zig");
 const windows = @import("windows.zig");
 const web = @import("web.zig");
+const core = @import("../tools/core.zig");
 const icons = @import("../tools/icon.zig");
 
 const Build = std.Build;
@@ -16,6 +17,7 @@ pub const Options = struct {
     bundleId: []const u8,
     label: []const u8,
     assets: ?Build.LazyPath = null, // 外部资产目录，省略时不安装或打包资产。
+    excludeExtensions: []const []const u8 = core.excludedExtensions,
     zip: bool = true, // 将目录包归档为 ZIP。
     versionInZipName: bool = true, // 有版本时将它写进 ZIP 文件名。
     icon: ?Build.LazyPath = null, // 方形 PNG，由构建工具转换成目标格式。
@@ -31,7 +33,12 @@ pub const Options = struct {
 // 普通构建和 pkg 复用同一份编译产物。
 pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !void {
     const module = options.module;
-    const assets = options.assets;
+    const assets = if (options.assets) |dir|
+        b.addWriteFiles().addCopyDirectory(dir, "assets", .{
+            .exclude_extensions = options.excludeExtensions,
+        })
+    else
+        null;
     const target = module.resolved_target.?.result;
     const isAndroid = target.abi.isAndroid();
     const version = if (options.versionInZipName) options.versionName orelse "" else "";
