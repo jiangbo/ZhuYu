@@ -59,6 +59,12 @@ pub const assets = struct {
     pub const loadIcon = fetchMod.loadPixels;
     pub const ImageOption = graphicsMod.ImageOption;
     pub const loadImage = graphicsMod.loadImage;
+    /// 按清单名称加载独立 PNG，使用构建时记录的像素尺寸。
+    pub fn loadImageByName(comptime name: FileName, option: ImageOption) Image {
+        const size = comptime assetsMod.imageSize(name);
+        return loadImage(file(name), size, option);
+    }
+
     pub const loadAtlas = graphicsMod.atlas.load;
     pub const staticAtlas = assetsMod.atlas.getStatic;
     pub const getImageByPath = assetsMod.getImageByPath;

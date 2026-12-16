@@ -19,7 +19,25 @@ const Dir = std.Io.Dir;
 const Index = std.zon.Serializer.Struct;
 const String = []const u8;
 const Item = struct { path: String, name: ?String = null };
-const File = struct { name: String, path: String };
+const File = struct {
+    name: String,
+    path: String,
+    size: ?struct { x: u32, y: u32 } = null,
+
+    fn init(name: String, path: String, data: String) !File {
+        var file = File{ .name = name, .path = path };
+        if (!std.ascii.endsWithIgnoreCase(path, ".png")) return file;
+
+        const header = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
+        if (data.len < 33 or !std.mem.startsWith(u8, data, header))
+            return error.InvalidPngHeader;
+        const width = std.mem.readInt(u32, data[16..20], .big);
+        const height = std.mem.readInt(u32, data[20..24], .big);
+        if (width == 0 or height == 0) return error.InvalidPngHeader;
+        file.size = .{ .x = width, .y = height };
+        return file;
+    }
+};
 
 pub const Options = struct {
     input: String = "manifest.zon",
@@ -416,7 +434,7 @@ const Output = struct {
             defer scratch.free(data);
             const name = try core.contentName(gpa, data, std.fs.path.extension(path));
             const final = try std.mem.join(gpa, "/", &.{ folder, name });
-            try self.files.append(gpa, .{ .name = key, .path = final });
+            try self.files.append(gpa, try File.init(key, final, data));
             if (std.mem.eql(u8, path, name)) continue;
             dir.renamePreserve(path, dir, name, io) catch |err| switch (err) {
                 error.PathAlreadyExists => {
@@ -454,7 +472,7 @@ const Output = struct {
                 return error.DuplicateAssetName;
             }
         }
-        try index.field(key, files, .{});
+        try index.field(key, files, .{ .emit_default_optional_fields = false });
         self.files.clearRetainingCapacity();
     }
 };

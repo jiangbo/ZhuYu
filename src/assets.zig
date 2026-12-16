@@ -15,7 +15,11 @@ const Allocator = std.mem.Allocator;
 // 动作保留清单中的字面量，由 window 选择配置并转换为按键。
 const raw = @import("assets");
 pub const actions = if (@hasField(@TypeOf(raw), "actions")) raw.actions else .{};
-const File = struct { name: []const u8, path: []const u8 };
+const File = struct {
+    name: []const u8,
+    path: []const u8,
+    size: ?Vector2 = null,
+};
 
 const catalog: struct {
     actions: @TypeOf(actions) = actions,
@@ -38,6 +42,11 @@ pub const FileName = core.enums.fromField(catalog.files, "name");
 /// 返回清单中的资源路径，可直接传给文件加载接口。
 pub fn filePath(name: FileName) []const u8 {
     return filePaths[@backingInt(name)];
+}
+
+pub fn imageSize(comptime name: FileName) Vector2 {
+    const file = catalog.files[@backingInt(name)];
+    return file.size orelse @compileError(@tagName(name) ++ " is not a PNG image");
 }
 
 const audioPaths = paths(catalog.audio);
