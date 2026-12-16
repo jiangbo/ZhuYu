@@ -226,8 +226,8 @@ pub const Axis = mathMod.Axis;
 pub const Direction = mathMod.Direction;
 pub const Side = mathMod.Side;
 pub const Vector2 = mathMod.Vector2;
-pub const Vector3 = mathMod.Vector3;
 pub const Vector4 = mathMod.Vector4;
+pub const Segment = mathMod.Segment;
 pub const Rect = mathMod.Rect;
 pub const Circle = mathMod.Circle;
 pub const RoundRect = mathMod.RoundRect;
@@ -247,7 +247,6 @@ pub const android = struct {
 
 pub const epsilon = mathMod.epsilon;
 
-pub const clamp = mathMod.clamp;
 pub const ratio = mathMod.ratio;
 pub const loadImage = graphicsMod.loadImage;
 pub const image = assetsMod.atlas.get;

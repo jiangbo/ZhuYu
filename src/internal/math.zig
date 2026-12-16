@@ -1,8 +1,6 @@
 //! 数学函数、向量与几何形状。
 const std = @import("std");
 
-pub const clamp = std.math.clamp;
-
 /// 返回两个整数的浮点比值，分母不能为零。
 pub fn ratio(a: anytype, b: anytype) f32 {
     std.debug.assert(b != 0);
@@ -69,10 +67,6 @@ pub const Vector2 = extern struct {
         return .{ .x = value, .y = value };
     }
 
-    pub fn toVector3(self: Vector2, z: f32) Vector3 {
-        return .init(self.x, self.y, z);
-    }
-
     pub fn add(self: Vector2, other: Vector2) Vector2 {
         return .{ .x = self.x + other.x, .y = self.y + other.y };
     }
@@ -115,16 +109,21 @@ pub const Vector2 = extern struct {
 
     /// 返回长度，如果不是真正需要长度，考虑使用 length2，避免开方
     pub fn length(self: Vector2) f32 {
-        return std.math.sqrt(self.x * self.x + self.y * self.y);
+        return @sqrt(self.length2());
     }
 
     /// 返回长度的平方，比 length 性能更好，避免开方
     pub fn length2(self: Vector2) f32 {
-        return self.x * self.x + self.y * self.y;
+        return self.dot(self);
     }
 
     pub fn dot(self: Vector2, other: Vector2) f32 {
         return self.x * other.x + self.y * other.y;
+    }
+
+    /// 二维叉积，正负表示从 self 到 other 的转向。
+    pub fn cross(self: Vector2, other: Vector2) f32 {
+        return self.x * other.y - self.y * other.x;
     }
 
     pub fn abs(self: Vector2) Vector2 {
@@ -188,8 +187,7 @@ pub const Vector2 = extern struct {
     }
 
     pub fn approxEqual(self: Vector2, other: Vector2) bool {
-        return std.math.approxEqAbs(f32, self.x, other.x, epsilon) and
-            std.math.approxEqAbs(f32, self.y, other.y, epsilon);
+        return self.approxAbs(other, epsilon);
     }
 
     pub fn approxAbs(self: Vector2, other: Vector2, tolerance: f32) bool {
@@ -236,15 +234,91 @@ pub const Vector4 = extern struct {
     }
 };
 
-pub const Vector3 = extern struct {
-    x: f32 = 0,
-    y: f32 = 0,
-    z: f32 = 0,
+/// 包含两个端点的线段，端点重合时视为一个点。
+pub const Segment = struct {
+    start: Vector2,
+    end: Vector2,
 
-    pub const zero = Vector3{ .x = 0, .y = 0, .z = 0 };
+    pub fn init(start: Vector2, end: Vector2) Segment {
+        return .{ .start = start, .end = end };
+    }
 
-    pub fn init(x: f32, y: f32, z: f32) Vector3 {
-        return .{ .x = x, .y = y, .z = z };
+    pub fn length(self: Segment) f32 {
+        return self.end.sub(self.start).length();
+    }
+
+    pub fn length2(self: Segment) f32 {
+        return self.end.sub(self.start).length2();
+    }
+
+    pub fn toRect(self: Segment) Rect {
+        return .fromMax(self.start.min(self.end), self.start.max(self.end));
+    }
+
+    pub fn closestPoint(self: Segment, point: Vector2) Vector2 {
+        const dx = @as(f64, self.end.x) - self.start.x;
+        const dy = @as(f64, self.end.y) - self.start.y;
+        const x = @as(f64, point.x) - self.start.x;
+        const y = @as(f64, point.y) - self.start.y;
+        const dot = x * dx + y * dy;
+        if (dot <= 0) return self.start;
+        const size2 = dx * dx + dy * dy;
+        if (dot >= size2) return self.end;
+        const t = dot / size2;
+        const px = self.start.x + t * dx;
+        const py = self.start.y + t * dy;
+        return .xy(@floatCast(px), @floatCast(py));
+    }
+
+    /// 端点接触和共线重叠都算相交。
+    pub fn intersect(self: Segment, other: Segment) bool {
+        const dx = @as(f64, other.end.x) - other.start.x;
+        const dy = @as(f64, other.end.y) - other.start.y;
+        return self.cast(other.start, dx, dy) != null;
+    }
+
+    /// 查询从 start 到 start + delta 的首次接触，法线与位移的点积非正。
+    /// 起点已在线段上、共线或目标为点时，法线为零向量。
+    pub fn rayCast(self: Segment, start: Vector2, delta: Vector2) ?Shape.Hit {
+        return self.cast(start, delta.x, delta.y);
+    }
+
+    fn cast(self: Segment, origin: Vector2, dx: f64, dy: f64) ?Shape.Hit {
+        const ax = @as(f64, self.start.x) - origin.x;
+        const ay = @as(f64, self.start.y) - origin.y;
+        const bx = @as(f64, self.end.x) - origin.x;
+        const by = @as(f64, self.end.y) - origin.y;
+        const ex = @as(f64, self.end.x) - self.start.x;
+        const ey = @as(f64, self.end.y) - self.start.y;
+        const det = dx * ey - dy * ex;
+        const offset = ax * ey - ay * ex;
+        const side = ax * dy - ay * dx;
+
+        if (det == 0) {
+            if (offset != 0 or side != 0) return null;
+            // 共线时把两个端点投影到请求位移上，取重叠区间的起点。
+            const size2 = dx * dx + dy * dy;
+            if (size2 == 0) {
+                if (ax * bx + ay * by > 0) return null;
+                return .{ .fraction = 0, .normal = .zero };
+            }
+            const a = ax * dx + ay * dy;
+            const b = bx * dx + by * dy;
+            const first = @max(0, @min(a, b));
+            if (first > @min(size2, @max(a, b))) return null;
+            return .{ .fraction = @floatCast(first / size2), .normal = .zero };
+        }
+
+        const t = offset / det;
+        const u = side / det;
+        if (t < 0 or t > 1 or u < 0 or u > 1) return null;
+        if (t == 0) return .{ .fraction = 0, .normal = .zero };
+        const len = @sqrt(ex * ex + ey * ey);
+        const scale = if (det > 0) -1 / len else 1 / len;
+        return .{
+            .fraction = @floatCast(t),
+            .normal = .xy(@floatCast(ey * scale), @floatCast(-ex * scale)),
+        };
     }
 };
 
@@ -351,10 +425,7 @@ pub const Rect = extern struct {
     }
 
     pub fn closestPoint(self: Rect, point: Vector2) Vector2 {
-        const maxV = self.max();
-        const x = std.math.clamp(point.x, self.min.x, maxV.x);
-        const y = std.math.clamp(point.y, self.min.y, maxV.y);
-        return .{ .x = x, .y = y };
+        return point.clamp(self.min, self.max());
     }
 
     /// 返回重叠区域，不相交或仅边缘接触时返回 null。
@@ -365,10 +436,11 @@ pub const Rect = extern struct {
         return Rect.fromMax(overlapMin, overlapMax);
     }
 
+    /// 边界接触也算相交。
     pub fn intersect(self: Rect, other: anytype) bool {
         const T = @TypeOf(other);
         if (T == Rect) return self.intersectRect(other);
-        if (T == Circle) return self.intersectCircle(other);
+        if (T == Circle) return other.contains(self.closestPoint(other.center));
         if (T == RoundRect) return other.intersect(self);
         if (T == Shape) return switch (other) {
             inline else => |shape| self.intersect(shape),
@@ -378,13 +450,8 @@ pub const Rect = extern struct {
 
     fn intersectRect(self: Rect, other: Rect) bool {
         const maxS, const maxO = .{ self.max(), other.max() };
-        return self.min.x < maxO.x and maxS.x > other.min.x and
-            self.min.y < maxO.y and maxS.y > other.min.y;
-    }
-
-    fn intersectCircle(self: Rect, circle: Circle) bool {
-        const closest = self.closestPoint(circle.center);
-        return closest.sub(circle.center).length2() <= circle.radius * circle.radius;
+        return self.min.x <= maxO.x and maxS.x >= other.min.x and
+            self.min.y <= maxO.y and maxS.y >= other.min.y;
     }
 
     /// 返回把 self 推出 other 的最短位移；不重叠或相切时返回 null。
@@ -414,11 +481,10 @@ pub const Rect = extern struct {
         return .xy(0, if (up <= down) -up else down);
     }
 
-    /// 查询从 start 到 start + delta 的线段，起点在形状内或边界上时返回 0。
-    pub fn rayCast(self: Rect, start: Vector2, delta: Vector2) ?f32 {
-        const end = self.max();
-        const hit = castRect(start, delta, self.min, end, true) orelse return null;
-        return hit.fraction;
+    /// 查询从 start 到 start + delta 的首次接触。
+    /// 起点在形状内或边界上时，fraction 为 0，法线为零向量。
+    pub fn rayCast(self: Rect, start: Vector2, delta: Vector2) ?Shape.Hit {
+        return castRect(start, delta, self.min, self.max(), true);
     }
 
     /// self 沿 delta 平移，other 固定。
@@ -433,12 +499,7 @@ pub const Rect = extern struct {
             hit.rectPair = true;
             return hit;
         }
-        if (T == Circle or T == RoundRect) {
-            // 交换移动方和目标后，位移和返回的法线都反向。
-            var hit = other.sweep(self, delta.neg()) orelse return null;
-            hit.normal = hit.normal.neg();
-            return hit;
-        }
+        if (T == Circle or T == RoundRect) return reverseSweep(self, other, delta);
         if (T == Shape) return switch (other) {
             inline else => |shape| self.sweep(shape, delta),
         };
@@ -471,15 +532,14 @@ pub const Circle = struct {
         return point.sub(self.center).length2() <= self.radius * self.radius;
     }
 
+    /// 边界接触也算相交。
     pub fn intersect(self: Circle, other: anytype) bool {
         const T = @TypeOf(other);
-        if (T == Rect) return other.intersect(self);
-        if (T == Circle) return {
+        if (T == Rect or T == RoundRect) return other.intersect(self);
+        if (T == Circle) {
             const radius = self.radius + other.radius;
-            const d2 = self.center.sub(other.center).length2();
-            return d2 <= radius * radius;
-        };
-        if (T == RoundRect) return other.intersect(self);
+            return self.center.sub(other.center).length2() <= radius * radius;
+        }
         if (T == Shape) return switch (other) {
             inline else => |shape| self.intersect(shape),
         };
@@ -535,10 +595,10 @@ pub const Circle = struct {
         return .xy(0, if (up <= down) -(up + radius) else down + radius);
     }
 
-    /// 查询从 start 到 start + delta 的线段，起点在形状内或边界上时返回 0。
-    pub fn rayCast(self: Circle, start: Vector2, delta: Vector2) ?f32 {
-        const hit = castCircle(start, delta, self, true) orelse return null;
-        return hit.fraction;
+    /// 查询从 start 到 start + delta 的首次接触。
+    /// 起点在形状内或边界上时，fraction 为 0，法线为零向量。
+    pub fn rayCast(self: Circle, start: Vector2, delta: Vector2) ?Shape.Hit {
+        return castCircle(start, delta, self, true);
     }
 
     /// self 沿 delta 平移，other 固定。
@@ -550,11 +610,7 @@ pub const Circle = struct {
             const target = Circle.init(other.center, self.radius + other.radius);
             return castCircle(self.center, delta, target, false);
         }
-        if (T == RoundRect) {
-            var hit = other.sweep(self, delta.neg()) orelse return null;
-            hit.normal = hit.normal.neg();
-            return hit;
-        }
+        if (T == RoundRect) return reverseSweep(self, other, delta);
         if (T == Shape) return switch (other) {
             inline else => |shape| self.sweep(shape, delta),
         };
@@ -595,6 +651,7 @@ pub const RoundRect = struct {
         return Circle.init(point, radius).intersect(inner);
     }
 
+    /// 边界接触也算相交。
     pub fn intersect(self: RoundRect, other: anytype) bool {
         if (self.radius == 0) return self.rect.intersect(other);
         const circle, const target = self.circleAndRect(other);
@@ -607,11 +664,11 @@ pub const RoundRect = struct {
         return circle.separate(target);
     }
 
-    pub fn rayCast(self: RoundRect, start: Vector2, delta: Vector2) ?f32 {
+    /// 查询从 start 到 start + delta 的首次接触。
+    /// 起点在形状内或边界上时，fraction 为 0，法线为零向量。
+    pub fn rayCast(self: RoundRect, start: Vector2, delta: Vector2) ?Shape.Hit {
         const inner, const radius = self.core();
-        const hit = castRoundRect(.init(start, radius), delta, inner, true) orelse
-            return null;
-        return hit.fraction;
+        return castRoundRect(.init(start, radius), delta, inner, true);
     }
 
     pub fn sweep(self: RoundRect, other: anytype, delta: Vector2) ?Shape.Hit {
@@ -654,9 +711,9 @@ pub const Shape = union(enum) {
     pub const Hit = struct {
         /// 首次接触占请求位移的比例，范围为 [0, 1]。
         fraction: f32,
-        /// 从目标表面垂直朝外的单位向量。
+        /// 接触面的单位法线，rayCast 起点已命中或无法确定法线时为零向量。
         normal: Vector2,
-        /// 两个轴对齐矩形之间的接触可按轴约束位移。
+        /// 仅轴对齐矩形之间的 sweep 可按轴约束位移，rayCast 始终为 false。
         rectPair: bool = false,
     };
 
@@ -713,6 +770,7 @@ pub const Shape = union(enum) {
         };
     }
 
+    /// 边界接触也算相交。
     pub fn intersect(self: Shape, other: anytype) bool {
         return switch (self) {
             inline else => |shape| shape.intersect(other),
@@ -726,9 +784,9 @@ pub const Shape = union(enum) {
         };
     }
 
-    /// 查询从 start 到 start + delta 的线段。
-    /// 起点在形状内或边界上时返回 0。
-    pub fn rayCast(self: Shape, start: Vector2, delta: Vector2) ?f32 {
+    /// 查询从 start 到 start + delta 的首次接触。
+    /// 起点在形状内或边界上时，fraction 为 0，法线为零向量。
+    pub fn rayCast(self: Shape, start: Vector2, delta: Vector2) ?Shape.Hit {
         return switch (self) {
             inline else => |shape| shape.rayCast(start, delta),
         };
@@ -742,6 +800,13 @@ pub const Shape = union(enum) {
         };
     }
 };
+
+// 交换移动方和目标后，位移和返回的法线都反向。
+fn reverseSweep(body: anytype, target: anytype, delta: Vector2) ?Shape.Hit {
+    var hit = target.sweep(body, delta.neg()) orelse return null;
+    hit.normal = hit.normal.neg();
+    return hit;
+}
 
 // 求线段在矩形两轴区间内的共同时间范围。
 fn castRect(
