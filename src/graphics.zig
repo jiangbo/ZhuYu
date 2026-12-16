@@ -7,6 +7,7 @@ const shader = @import("shader");
 const math = @import("internal/math.zig");
 const core = @import("internal/core.zig");
 const assets = @import("assets.zig");
+const fetch = @import("internal/fetch.zig");
 
 const oom = core.oom;
 const HashMap = std.AutoHashMapUnmanaged;
@@ -622,7 +623,7 @@ pub const ImageOption = struct { filter: Filter = .nearest };
 const ImageRequest = packed struct(u64) { viewId: u32, width: u16, height: u16 };
 
 pub fn loadImage(path: []const u8, size: Vector2, option: ImageOption) Image {
-    const entry = assets.getOrPutImage(assets.id(path));
+    const entry = assets.getOrPutImage(fetch.id(path));
     if (entry.found_existing) {
         std.debug.assert(entry.value_ptr.filter == option.filter);
         return entry.value_ptr.*;
@@ -637,11 +638,11 @@ pub fn loadImage(path: []const u8, size: Vector2, option: ImageOption) Image {
     std.debug.assert(size.equal(.xy(request.width, request.height)));
     const image = Image{ .view = view, .size = size, .filter = option.filter };
     entry.value_ptr.* = image;
-    assets.loadPixels(path, @bitCast(request), loadImageHandler);
+    fetch.loadPixels(path, @bitCast(request), loadImageHandler);
     return image;
 }
 
-fn loadImageHandler(index: u64, decoded: assets.Pixels) void {
+fn loadImageHandler(index: u64, decoded: fetch.Pixels) void {
     const request: ImageRequest = @bitCast(index);
     std.debug.assert(decoded.width == request.width);
     std.debug.assert(decoded.height == request.height);
@@ -702,15 +703,15 @@ pub const atlas = struct {
     }
 
     // 记录每个图集剩余待加载的图片页数。
-    var remainingPages: HashMap(assets.Id, i32) = .empty;
+    var remainingPages: HashMap(fetch.Id, i32) = .empty;
 
     // 打包为文件加载回调的 64 位标识。
-    const PageIndex = packed struct(u64) { atlasId: assets.Id, layer: i32 };
+    const PageIndex = packed struct(u64) { atlasId: fetch.Id, layer: i32 };
 
     /// 加载图集并返回第 0 层。预留可写页时可调用 writableImage(image)。
     pub fn load(source: Atlas) Image {
         std.debug.assert(source.imagePaths.len > 0);
-        const atlasId = assets.id(source.imagePaths[0]);
+        const atlasId = fetch.id(source.imagePaths[0]);
         if (remainingPages.contains(atlasId)) {
             const image = getImageById(atlasId).?;
             std.debug.assert(image.filter == source.filter);
@@ -741,23 +742,23 @@ pub const atlas = struct {
         });
         const writable: ?u8 = if (source.pages > 0) @intCast(pageCount) else null;
         const atlasView = makeView(texture, writable);
-        const atlasId = assets.id(source.imagePaths[0]);
+        const atlasId = fetch.id(source.imagePaths[0]);
         remainingPages.putNoClobber(gpa, atlasId, @intCast(pageCount)) catch oom();
         return assets.atlas.register(source, atlasView);
     }
 
     fn loadPages(source: Atlas) void {
-        const atlasId = assets.id(source.imagePaths[0]);
+        const atlasId = fetch.id(source.imagePaths[0]);
         for (source.imagePaths, 0..) |path, i| {
             const index: u64 = @bitCast(PageIndex{
                 .atlasId = atlasId,
                 .layer = @intCast(i),
             });
-            assets.loadPixels(path, index, handler);
+            fetch.loadPixels(path, index, handler);
         }
     }
 
-    fn handler(index: u64, decoded: assets.Pixels) void {
+    fn handler(index: u64, decoded: fetch.Pixels) void {
         const pageIndex: PageIndex = @bitCast(index);
         const atlasView = getImageById(pageIndex.atlasId).?.view;
         const atlasImage = sk.gfx.queryViewImage(atlasView);

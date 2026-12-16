@@ -23,6 +23,13 @@ pub fn id(path: []const u8) Id {
     return std.hash.Fnv1a_32.hash(path);
 }
 
+pub const PackFormat = enum { raw, zpk };
+
+pub const Pixels = image.Image;
+const PixelHandler = fn (u64, Pixels) void;
+const BytesHandler = fn (u64, []const u8) void;
+const TryLoadHandler = fn (u64, anyerror![]const u8) void;
+
 pub const Pack = struct {
     path: []const u8,
     size: u32,
@@ -133,7 +140,18 @@ fn packLoaded(_: u64, path: [:0]const u8, result: Result) void {
     pack = null;
 }
 
-pub fn addZpk(bytes: []const u8) !void {
+/// setup 后可在主线程注册多个包。静态图集依赖的包应在应用 init 返回前注册。
+/// raw 借用输入，直到资源模块销毁。
+/// zpk 从 ZPK0 包头读取解压后的大小，返回后可释放输入。
+/// 同 ID 视为同一资源，保留已有条目。
+pub fn addPack(bytes: []const u8, format: PackFormat) !void {
+    return switch (format) {
+        .raw => addRawPack(bytes),
+        .zpk => addZpk(bytes),
+    };
+}
+
+fn addZpk(bytes: []const u8) !void {
     const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
     defer gpa.free(window);
     const raw = try inflateZpk(bytes, window, null);
@@ -152,11 +170,11 @@ fn addOwnedPack(bytes: []const u8, config: ?Pack) !void {
         if (storedSize != cfg.size or crc != cfg.crc) return error.InvalidAssetPack;
     }
     try ownedPacks.ensureUnusedCapacity(gpa, 1);
-    try addPack(bytes);
+    try addRawPack(bytes);
     ownedPacks.appendAssumeCapacity(bytes);
 }
 
-pub fn addPack(bytes: []const u8) error{InvalidAssetPack}!void {
+fn addRawPack(bytes: []const u8) error{InvalidAssetPack}!void {
     const entrySize = 12;
     if (bytes.len < packTailSize or !std.mem.endsWith(u8, bytes, "b0b0")) {
         return error.InvalidAssetPack;
@@ -241,6 +259,56 @@ pub fn load(path: []const u8, index: u64, cb: Callback, option: Option) void {
 /// 独立交付一次结果，不检查或修改失败队列。
 pub fn tryLoad(path: []const u8, index: u64, cb: Callback, option: Option) void {
     submit(path, index, cb, option, .tryLoad);
+}
+
+/// 主线程回调期间可借用解码后的像素。
+pub fn loadPixels(path: []const u8, handle: u64, handler: PixelHandler) void {
+    load(path, handle, struct {
+        fn callback(index: u64, _: [:0]const u8, result: Result) void {
+            const content = result catch return;
+            handler(index, content.image);
+        }
+    }.callback, .{ .kind = .image });
+}
+
+/// 异步加载原始字节，字节仅在回调期间有效。
+pub fn loadBytes(path: []const u8, handle: u64, handler: BytesHandler) void {
+    loadFileKind(path, handle, handler, .bytes);
+}
+
+/// 异步加载并解压 zlib；字节仅在回调期间有效，需要保留时自行复制。
+pub fn loadZlib(path: []const u8, handle: u64, handler: BytesHandler) void {
+    loadFileKind(path, handle, handler, .zlib);
+}
+
+/// 加载文件，解压以 .zlib 结尾的数据，字节仅在回调期间有效。
+pub fn loadFile(path: []const u8, handle: u64, handler: BytesHandler) void {
+    loadFileKind(path, handle, handler, fileKind(path));
+}
+
+/// 在主线程交付字节或错误，解压以 .zlib 结尾的数据。
+/// 独立于全局进度和重试队列，同路径有失败请求时也可使用。
+/// 字节仅在回调期间有效，失败后可以在回调中重试同一路径。
+pub fn tryLoadFile(path: []const u8, handle: u64, done: TryLoadHandler) void {
+    tryLoad(path, handle, struct {
+        fn callback(index: u64, _: [:0]const u8, result: Result) void {
+            const content = result catch |err| return done(index, err);
+            done(index, content.bytes);
+        }
+    }.callback, .{ .kind = fileKind(path) });
+}
+
+fn loadFileKind(path: []const u8, handle: u64, cb: BytesHandler, kind: Kind) void {
+    load(path, handle, struct {
+        fn done(index: u64, _: [:0]const u8, result: Result) void {
+            const content = result catch return;
+            cb(index, content.bytes);
+        }
+    }.done, .{ .kind = kind });
+}
+
+fn fileKind(path: []const u8) Kind {
+    return if (std.mem.endsWith(u8, path, ".zlib")) .zlib else .bytes;
 }
 
 fn loadFailed(path: []const u8, err: anyerror) noreturn {

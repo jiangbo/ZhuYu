@@ -16,6 +16,7 @@ const print = core.format;
 
 var io: Io = undefined;
 var gpa: Allocator = undefined;
+var counter: ?core.Counter = null;
 
 pub const isMobile = builtin.os.tag == .ios or builtin.abi.isAndroid();
 pub const isWeb = builtin.os.tag == .emscripten;
@@ -434,9 +435,11 @@ pub const DateTime = extern struct {
 };
 
 // POSIX 平台在启动时读取时区设置。
-/// 保存平台共用的 IO 和分配器，按需初始化用户数据存储。
-pub fn setup(info: Init, gpa_: Allocator, dir: ?[]const u8) void {
-    io, gpa = .{ info.io, gpa_ };
+/// 保存平台共用的 IO 和统计分配器，按需初始化用户数据存储。
+pub fn setup(info: Init, dir: ?[]const u8) Allocator {
+    assert(counter == null);
+    counter = core.Counter.init(info.gpa);
+    io, gpa = .{ info.io, counter.?.allocator() };
     if (dir) |name| {
         storage.dataPath = backend.dataPath(info, name, &storage.pathBuffer);
     }
@@ -444,6 +447,31 @@ pub fn setup(info: Init, gpa_: Allocator, dir: ?[]const u8) void {
         .linux, .macos, .ios => posixTime.tzset(),
         else => {},
     }
+    return gpa;
+}
+
+pub const MemoryStats = struct {
+    used: usize, // 当前分配的字节数。
+    peak: usize, // 初始化以来分配字节数的峰值。
+};
+
+/// 返回内存统计副本，各项独立读取，不保证来自同一时刻。
+pub fn memoryStats() MemoryStats {
+    const memory = &counter.?;
+    return .{
+        .used = memory.used.load(.monotonic),
+        .peak = memory.max.load(.monotonic),
+    };
+}
+
+/// 获取当前 Unix 时间戳；需要先调用 zhu.setup。
+pub fn timestamp() std.Io.Timestamp {
+    return std.Io.Timestamp.now(io, .real);
+}
+
+/// 获取当前本地日期和时间；需要先调用 zhu.setup。
+pub fn now() DateTime {
+    return localTime(timestamp());
 }
 
 /// 使用本地时区转换指定时刻；需要先调用 zhu.setup。

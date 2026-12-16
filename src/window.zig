@@ -7,6 +7,7 @@ const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
 const graphics = @import("graphics.zig");
 const assets = @import("assets.zig");
+const fetch = @import("internal/fetch.zig");
 const audio = @import("audio.zig");
 const camera = @import("camera.zig");
 const Camera = camera.Camera;
@@ -25,7 +26,7 @@ pub var lastDevice: InputDevice = .keyboard;
 pub const ScaleMode = camera.ScaleMode;
 
 pub const Option = struct {
-    pack: ?assets.Pack = null,
+    pack: ?fetch.Pack = null,
     logicSize: ?Vector2 = null, // 默认游戏逻辑尺寸，省略时使用请求的窗口尺寸。
     disableIME: bool = true, // 禁用输入法
     enableClipboard: bool = false, // 启用系统剪贴板
@@ -136,7 +137,7 @@ fn Handler(comptime option: Option) type {
     };
 }
 
-fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
+fn windowInit(pack: ?fetch.Pack) std.mem.Allocator {
     pixelSize = .xy(sk.app.widthf(), sk.app.heightf());
     applyViewSettings();
     sk.gfx.setup(.{
@@ -144,7 +145,7 @@ fn windowInit(pack: ?assets.Pack) std.mem.Allocator {
         .logger = .{ .func = sk.log.func },
         .allocator = platform.sokolAllocator(sk.gfx.Allocator),
     });
-    const gpa = assets.fetch.init(pack);
+    const gpa = fetch.init(pack);
     graphics.init(gpa);
     return gpa;
 }
@@ -164,7 +165,7 @@ fn beginFrame() f32 {
         viewChanged = resized or !std.meta.eql(previous, current);
     }
     frameCount +%= 1;
-    assets.fetch.update();
+    fetch.update();
     updateInput(viewChanged);
     return @floatCast(sk.app.frameDuration());
 }
@@ -177,6 +178,7 @@ fn endFrame(start: u64) void {
 
 fn windowDeinit() void {
     @import("text.zig").deinit();
+    fetch.deinit();
     assets.deinit();
     graphics.deinit();
     sk.gfx.shutdown();
@@ -311,8 +313,8 @@ fn queueCursor(path: []const u8, binding: CursorBinding, comptime select: bool) 
     const slot = binding.slot;
     std.debug.assert(slot != .NUM and !usedCursorSlots.contains(slot));
     usedCursorSlots.insert(slot);
-    assets.loadPixels(path, @bitCast(binding), struct {
-        fn callback(handle: u64, icon: assets.Pixels) void {
+    fetch.loadPixels(path, @bitCast(binding), struct {
+        fn callback(handle: u64, icon: fetch.Pixels) void {
             const cursor: CursorBinding = @bitCast(handle);
             _ = sk.app.bindMouseCursorImage(cursor.slot, .{
                 .pixels = .{ .ptr = icon.data.ptr, .size = icon.data.len },
@@ -328,8 +330,8 @@ fn queueCursor(path: []const u8, binding: CursorBinding, comptime select: bool) 
 
 pub fn useWindowIcon(path: []const u8) void {
     if (platform.isMobile) return;
-    assets.loadPixels(path, 0, struct {
-        fn callback(_: u64, icon: assets.Pixels) void {
+    fetch.loadPixels(path, 0, struct {
+        fn callback(_: u64, icon: fetch.Pixels) void {
             var desc: sk.app.IconDesc = .{};
             desc.images[0] = .{
                 .pixels = .{ .ptr = icon.data.ptr, .size = icon.data.len },

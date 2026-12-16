@@ -4,15 +4,13 @@ const builtin = @import("builtin");
 const options = @import("options");
 const sk = @import("sokol");
 const math = @import("internal/math.zig");
-const decoder = @import("internal/image.zig");
-pub const fetch = @import("internal/fetch.zig");
+const fetch = @import("internal/fetch.zig");
 const core = @import("internal/core.zig");
 
 const Vector2 = math.Vector2;
 const View = sk.gfx.View;
 const oom = core.oom;
 const Allocator = std.mem.Allocator;
-pub const Pack = fetch.Pack;
 
 // 动作保留清单中的字面量，由 window 选择配置并转换为按键。
 const raw = @import("assets");
@@ -50,130 +48,47 @@ pub fn audioPath(name: AudioName) []const u8 {
 }
 
 var gpa: Allocator = undefined;
-pub var io: std.Io = undefined;
 
-// 配置 IO 和统计分配器，不创建图形资源。
-pub fn setup(io_: std.Io, gpa_: Allocator, option: fetch.SetupOption) Allocator {
-    std.debug.assert(counter == null);
-    io = io_;
-    counter = core.Counter.init(gpa_);
-    gpa = counter.?.allocator();
-    fetch.setup(io, gpa, option);
-    return gpa;
-}
-
-pub const PackFormat = enum { raw, zpk };
-
-/// setup 后可在主线程注册多个包。静态图集依赖的包应在应用 init 返回前注册。
-/// raw 借用输入，直到资源模块销毁。
-/// zpk 从 ZPK0 包头读取解压后的大小，返回后可释放输入。
-/// 同 ID 视为同一资源，保留已有条目。
-pub fn addPack(bytes: []const u8, format: PackFormat) !void {
-    std.debug.assert(counter != null);
-    return switch (format) {
-        .raw => fetch.addPack(bytes),
-        .zpk => fetch.addZpk(bytes),
-    };
+// 配置资产模块使用的分配器，不创建图形资源。
+pub fn setup(gpa_: Allocator) void {
+    gpa = gpa_;
 }
 
 pub fn deinit() void {
-    fetch.deinit();
     imageCache.deinit(gpa);
 }
 
-pub const Id = fetch.Id;
-pub const id = fetch.id;
-
-pub const Pixels = decoder.Image;
-const PixelHandler = fn (u64, Pixels) void;
-
-/// 主线程回调期间可借用解码后的像素。
-pub fn loadPixels(path: []const u8, handle: u64, handler: PixelHandler) void {
-    fetch.load(path, handle, struct {
-        fn callback(index: u64, _: [:0]const u8, result: fetch.Result) void {
-            const content = result catch return;
-            handler(index, content.image);
-        }
-    }.callback, .{ .kind = .image });
-}
-
-const BytesHandler = fn (u64, []const u8) void;
-const TryLoadHandler = fn (u64, anyerror![]const u8) void;
-
-/// 异步加载原始字节，字节仅在回调期间有效。
-pub fn loadBytes(path: []const u8, handle: u64, handler: BytesHandler) void {
-    loadFile(path, handle, handler, .bytes);
-}
-
-/// 异步加载并解压 zlib；字节仅在回调期间有效，需要保留时自行复制。
-pub fn loadZlib(path: []const u8, handle: u64, handler: BytesHandler) void {
-    loadFile(path, handle, handler, .zlib);
-}
-
-/// 加载文件，解压以 .zlib 结尾的数据，字节仅在回调期间有效。
-pub fn load(path: []const u8, handle: u64, handler: BytesHandler) void {
-    loadFile(path, handle, handler, fileKind(path));
-}
-
-/// 在主线程交付字节或错误，解压以 .zlib 结尾的数据。
-/// 独立于全局进度和重试队列，同路径有失败请求时也可使用。
-/// 字节仅在回调期间有效，失败后可以在回调中重试同一路径。
-pub fn tryLoad(path: []const u8, handle: u64, done: TryLoadHandler) void {
-    fetch.tryLoad(path, handle, struct {
-        fn callback(index: u64, _: [:0]const u8, result: fetch.Result) void {
-            const content = result catch |err| return done(index, err);
-            done(index, content.bytes);
-        }
-    }.callback, .{ .kind = fileKind(path) });
-}
-
-fn loadFile(path: []const u8, handle: u64, cb: BytesHandler, kind: fetch.Kind) void {
-    fetch.load(path, handle, struct {
-        fn done(index: u64, _: [:0]const u8, result: fetch.Result) void {
-            const content = result catch return;
-            cb(index, content.bytes);
-        }
-    }.done, .{ .kind = kind });
-}
-
-fn fileKind(path: []const u8) fetch.Kind {
-    return if (std.mem.endsWith(u8, path, ".zlib")) .zlib else .bytes;
-}
-
-// 图片索引、文件加载和分配器统计。
+// 图片索引与文件加载统计。
 pub const Stats = struct {
     image: usize,
     /// 累计成功加载次数，与 LoadStats.totalLoaded 一致，包含 tryLoad。
     file: usize,
-    memoryUsed: usize, // 当前分配的字节数。
-    memoryPeak: usize, // 初始化以来分配字节数的峰值。
 };
 
 // 返回统计值副本，各项独立读取，不保证来自同一时刻。
 pub fn queryStats() Stats {
-    const memory = &counter.?;
     return .{
         .image = imageCache.count(),
         .file = fetch.queryStats().totalLoaded,
-        .memoryUsed = memory.used.load(.monotonic),
-        .memoryPeak = memory.max.load(.monotonic),
     };
 }
 
-var counter: ?core.Counter = null;
-
-const ImageCache = std.AutoHashMapUnmanaged(Id, Image);
+const ImageCache = std.AutoHashMapUnmanaged(fetch.Id, Image);
 var imageCache: ImageCache = .empty;
 
-pub fn getOrPutImage(imageId: Id) ImageCache.GetOrPutResult {
+pub fn getOrPutImage(imageId: fetch.Id) ImageCache.GetOrPutResult {
     return imageCache.getOrPut(gpa, imageId) catch oom();
 }
 
 pub fn getImage(comptime path: []const u8) ?Image {
-    return getImageById(id(path));
+    return getImageById(comptime fetch.id(path));
 }
 
-pub fn getImageById(imageId: Id) ?Image {
+pub fn getImageByPath(path: []const u8) ?Image {
+    return getImageById(fetch.id(path));
+}
+
+pub fn getImageById(imageId: fetch.Id) ?Image {
     if (imageCache.get(imageId)) |image| return image;
     return if (builtin.is_test) .empty else null;
 }
@@ -206,15 +121,15 @@ pub const Image = struct {
     pub const Ref = if (hasNames) union(enum) {
         name: Name,
         path: []const u8,
-        id: Id,
-    } else union(enum) { path: []const u8, id: Id };
+        id: fetch.Id,
+    } else union(enum) { path: []const u8, id: fetch.Id };
 
     /// name 直接按索引取图，path 和 id 只查询已注册的资源。
     pub fn fromRef(value: ?Ref) ?Image {
         const ref = value orelse return null;
         if (hasNames and ref == .name) return atlas.get(ref.name);
 
-        const imageId = if (ref == .path) id(ref.path) else ref.id;
+        const imageId = if (ref == .path) fetch.id(ref.path) else ref.id;
         return getImageById(imageId);
     }
 
@@ -358,7 +273,7 @@ pub const atlas = struct {
         const len: u32 = @intCast(pageCount + source.images.len);
         imageCache.ensureUnusedCapacity(gpa, len) catch oom();
         for (source.imagePaths, 0..) |path, i| {
-            imageCache.putAssumeCapacity(id(path), .{
+            imageCache.putAssumeCapacity(fetch.id(path), .{
                 .view = atlasView,
                 .layer = @intCast(i),
                 .filter = source.filter,

@@ -45,18 +45,24 @@ pub const file = assetsMod.filePath;
 
 pub const assets = struct {
     pub const Pack = fetchMod.Pack;
-    pub const PackFormat = assetsMod.PackFormat;
+    pub const PackFormat = fetchMod.PackFormat;
     pub const Id = fetchMod.Id;
     pub const id = fetchMod.id;
-    pub const addPack = assetsMod.addPack;
+    pub const addPack = fetchMod.addPack;
 
-    pub const load = assetsMod.load;
-    pub const tryLoad = assetsMod.tryLoad;
-    pub const loadBytes = assetsMod.loadBytes;
-    pub const loadZlib = assetsMod.loadZlib;
+    pub const load = fetchMod.loadFile;
+    pub const tryLoad = fetchMod.tryLoadFile;
+    pub const loadBytes = fetchMod.loadBytes;
+    pub const loadZlib = fetchMod.loadZlib;
 
-    pub const Icon = assetsMod.Pixels;
-    pub const loadIcon = assetsMod.loadPixels;
+    pub const Icon = fetchMod.Pixels;
+    pub const loadIcon = fetchMod.loadPixels;
+    pub const ImageOption = graphicsMod.ImageOption;
+    pub const loadImage = graphicsMod.loadImage;
+    pub const loadAtlas = graphicsMod.atlas.load;
+    pub const staticAtlas = assetsMod.atlas.getStatic;
+    pub const getImageByPath = assetsMod.getImageByPath;
+    pub const getImageById = assetsMod.getImageById;
 
     pub const LoadStats = fetchMod.Stats;
     /// 主线程查询。游戏用 loading 和 failed 判断是否就绪，二者均为零即可。
@@ -186,7 +192,6 @@ pub const Image = graphicsMod.Image;
 pub const Vertex = graphicsMod.Vertex;
 pub const NineImage = graphicsMod.NineImage;
 pub const Atlas = graphicsMod.Atlas;
-pub const ImageOption = graphicsMod.ImageOption;
 pub const Color = graphicsMod.Color;
 pub const Frames = graphicsMod.Frames;
 pub const Sheet = graphicsMod.Sheet;
@@ -250,32 +255,20 @@ pub const android = struct {
 pub const epsilon = mathMod.epsilon;
 
 pub const ratio = mathMod.ratio;
-pub const loadImage = graphicsMod.loadImage;
 pub const image = assetsMod.atlas.get;
 pub const frames = assetsMod.atlas.getFrames;
-pub const staticAtlas = assetsMod.atlas.getStatic;
-pub const loadAtlas = graphicsMod.atlas.load;
 pub const getImage = assetsMod.getImage;
-pub const getImageById = assetsMod.getImageById;
 /// 绘制前设置已登记视图的流水线，传入 null 恢复默认值。
 pub const setViewPipeline = graphicsMod.setViewPipeline;
 pub const localTime = platform.localTime;
+pub const timestamp = platform.timestamp;
+pub const now = platform.now;
 pub const panic = std.debug.panic;
 pub const oom = core.oom;
 pub const format = core.format;
 pub const formatZ = core.formatZ;
 pub const toIndex = core.toIndex;
 pub const readInt = core.readInt;
-
-/// 获取当前 Unix 时间戳；需要先调用 zhu.setup。
-pub fn timestamp() std.Io.Timestamp {
-    return std.Io.Timestamp.now(assetsMod.io, .real);
-}
-
-/// 获取当前本地日期和时间；需要先调用 zhu.setup。
-pub fn now() DateTime {
-    return localTime(timestamp());
-}
 
 pub const SetupOption = struct {
     fetch: fetchMod.SetupOption = .{},
@@ -284,10 +277,11 @@ pub const SetupOption = struct {
 
 /// 配置引擎依赖；指定 storage 时同时初始化用户数据存储。
 pub fn setup(info: std.process.Init, option: SetupOption) void {
-    const gpa = assetsMod.setup(info.io, info.gpa, option.fetch);
+    const gpa = platform.setup(info, option.storage);
+    fetchMod.setup(info.io, gpa, option.fetch);
+    assetsMod.setup(gpa);
     audioMod.setup(info.io, gpa);
     textMod.setup(gpa);
-    platform.setup(info, gpa, option.storage);
     window.key.mayNotHave = platform.mayNotHaveKeyboard();
     if (window.key.mayNotHave) window.lastDevice = .touch;
 

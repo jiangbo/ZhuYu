@@ -2,6 +2,7 @@ const std = @import("std");
 const sk = @import("sokol");
 
 const math = @import("../internal/math.zig");
+const platform = @import("../internal/platform.zig");
 const assets = @import("../assets.zig");
 const audio = @import("../audio.zig");
 const batch = @import("../batch.zig");
@@ -335,9 +336,10 @@ fn drawStats(stats: graphics.FrameStats, commandStats: batch.Stats) void {
     drawStat(.commands, "命令",
         "使用", "{}/{}", .{ commandStats.used, commandStats.capacity },
         "最高", "{}", .{commandStats.peak});
+    const memory = platform.memoryStats();
     drawStat(.memory, "内存",
-        "使用", "{} KB", .{assetStats.memoryUsed / 1024},
-        "最高", "{} KB", .{assetStats.memoryPeak / 1024});
+        "使用", "{} KB", .{memory.used / 1024},
+        "最高", "{} KB", .{memory.peak / 1024});
     drawStat(.objects, "对象",
         "精灵", "{}", .{stats.vertex - stats.text},
         "文字", "{s}", .{textCount catch unreachable});

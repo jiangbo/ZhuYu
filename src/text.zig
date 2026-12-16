@@ -3,7 +3,7 @@ const options = @import("options");
 const sk = @import("sokol");
 
 const platform = @import("internal/platform.zig");
-const assets = @import("assets.zig");
+const fetch = @import("internal/fetch.zig");
 const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
 const graphics = @import("graphics.zig");
@@ -326,7 +326,7 @@ pub const static = if (options.font == .static) struct {
         std.debug.assert(!isReady());
         arena = .init(gpa);
         loadOption = opt;
-        assets.load(path, 0, loaded);
+        fetch.loadFile(path, 0, loaded);
     }
 
     fn loaded(_: u64, bytes: []const u8) void {
@@ -356,7 +356,7 @@ pub const static = if (options.font == .static) struct {
         static.size, static.lineHeight = .{ zon.size, zon.lineHeight };
         pages = zon.pages;
 
-        if (graphics.getImageById(assets.id(zon.images[0])) == null) {
+        if (graphics.getImageById(fetch.id(zon.images[0])) == null) {
             _ = graphics.atlas.load(.{
                 .imagePaths = zon.images,
                 .size = zon.imageSize,
@@ -366,7 +366,7 @@ pub const static = if (options.font == .static) struct {
         }
 
         for (zon.images, 0..) |path, i| {
-            const image = graphics.getImageById(assets.id(path)).?;
+            const image = graphics.getImageById(fetch.id(path)).?;
             images[i] = image.withFilter(option.filter);
             std.debug.assert(images[i].view.id == images[0].view.id);
         }
