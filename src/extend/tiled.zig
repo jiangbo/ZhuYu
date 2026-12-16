@@ -89,16 +89,19 @@ pub const Map = struct {
         return tileSet.getImage(localId);
     }
 
-    /// 单图瓦片集可直接调用 animator.image()。
-    /// 图片集合使用 tileSet.getImage(animator.frameIndex())。
+    /// 帧编号是瓦片集局部 ID，图片集合可用 tileSet.getImage 取图。
     pub fn getAnimator(self: Map, gid: u32) ?graphics.Animator {
+        const tile = self.getTile(gid) orelse return null;
+        return tile.getAnimator();
+    }
+
+    /// 仅单图瓦片集能绑定规则精灵表。
+    pub fn getSheetAnimator(self: Map, gid: u32) ?graphics.SheetAnimator {
         const set, const localId = self.findTileRef(gid);
         const tile = set.getTileByLocalId(localId) orelse return null;
-        const frames = tile.animation;
-        if (frames.len == 0) return null;
-        if (set.columns == 0) return .init(.empty, frames);
+        if (tile.animation.len == 0) return null;
         const sheet = set.getSheet() orelse return null;
-        return .init(sheet, frames);
+        return .init(sheet, tile.animation);
     }
 };
 
@@ -327,6 +330,11 @@ pub const Tile = struct {
     objectGroup: ?ObjectGroup = null,
     properties: []const Property,
     animation: graphics.Animation.Clip = &.{},
+
+    pub fn getAnimator(self: *const Tile) ?graphics.Animator {
+        if (self.animation.len == 0) return null;
+        return .init(self.animation);
+    }
 
     pub fn hasProperty(self: Tile, name: []const u8) bool {
         for (self.properties) |property| {

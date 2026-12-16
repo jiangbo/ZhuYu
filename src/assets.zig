@@ -394,12 +394,6 @@ pub const Sheet = struct {
     image: Image,
     grid: Grid,
 
-    /// 没有规则网格，不能调用 get 或 at。
-    pub const empty: Sheet = .{
-        .image = .empty,
-        .grid = .{ .size = .zero, .columns = 0 },
-    };
-
     pub const Grid = struct {
         size: Vector2,
         columns: u32,
@@ -423,6 +417,10 @@ pub const Sheet = struct {
     pub fn init(image: Image, size: Vector2) Sheet {
         const columns = countColumns(image.size, size, 0, 0);
         return .{ .image = image, .grid = .{ .size = size, .columns = columns } };
+    }
+
+    pub fn columnCount(self: *const Sheet) u32 {
+        return self.grid.columns;
     }
 
     pub fn get(self: *const Sheet, index: u32) Image {
@@ -481,6 +479,10 @@ pub const Frames = struct {
         return result;
     }
 
+    pub fn columnCount(self: Frames) u32 {
+        return self.columns;
+    }
+
     pub fn get(self: Frames, index: u32) Image {
         const f = self.items[index];
         var image = Image{
@@ -521,6 +523,22 @@ pub const Animation = struct {
     frames: Clip,
     loop: bool = true,
 
+    /// 图片引用必须有效，按路径或 ID 引用的图片须已注册。
+    pub fn animator(self: Animation) SheetAnimator {
+        const img = Image.fromRef(self.image).?;
+        const limit = countColumns(img.size, self.size, self.margin, self.spacing);
+        const cols = if (self.columns == 0) limit else self.columns;
+        std.debug.assert(cols <= limit);
+        const grid = Sheet.Grid{
+            .size = self.size,
+            .columns = cols,
+            .margin = self.margin,
+            .spacing = self.spacing,
+        };
+        const sheet = Sheet{ .image = img, .grid = grid };
+        return SheetAnimator.init(sheet, self.frames).withLoop(self.loop);
+    }
+
     // 仅在编译期生成不可变帧切片。有运行时修改帧的需求时再考虑可变接口。
 
     /// 从第 0 帧开始生成等时长的连续帧。
@@ -558,162 +576,161 @@ pub const Animation = struct {
     }
 };
 
-/// 播放器借用帧切片。使用 .empty 时由调用方根据 frameIndex 取图。
-pub const Animator = struct {
-    const State = packed struct(u8) {
-        started: bool = false,
-        paused: bool = false,
-        _: u6 = 0,
-    };
+/// 不绑定图片来源的播放器，可由多个图层共享。
+pub const Animator = AnimatorOf(void);
+pub const SheetAnimator = AnimatorOf(Sheet);
+pub const FrameAnimator = AnimatorOf(Frames);
 
-    /// 进入帧时携带该帧的 event，播放结束时不再进入新帧。
-    pub const Event = union(enum) {
-        start: u32,
-        next: u32,
-        loop: u32,
-        end,
-    };
-
-    sheet: Sheet,
-    frames: Animation.Clip,
-    loop: bool = true,
-    remaining: f32 = 0, // 当前帧剩余秒数，负值表示需要补进后续帧的时间。
-    index: u16 = 0, // 播放序号，等于帧数时已结束。
-    state: State = .{},
-
-    pub fn init(sheet: Sheet, frames: Animation.Clip) Animator {
-        std.debug.assert(frames.len > 0 and frames.len <= std.math.maxInt(u16));
-        for (frames) |f| std.debug.assert(f.duration > 0);
-        return .{ .sheet = sheet, .frames = frames };
-    }
-
-    /// 图片引用必须有效，按路径或 ID 引用的图片须已注册。
-    pub fn from(animation: Animation) Animator {
-        const img = Image.fromRef(animation.image).?;
-        const margin: f32 = animation.margin;
-        const spacing: f32 = animation.spacing;
-        const limit = countColumns(img.size, animation.size, margin, spacing);
-        const columns = if (animation.columns == 0) limit else animation.columns;
-        std.debug.assert(columns <= limit);
-        const grid = Sheet.Grid{
-            .size = animation.size,
-            .columns = columns,
-            .margin = animation.margin,
-            .spacing = animation.spacing,
-        };
-        const sheet = Sheet{ .image = img, .grid = grid };
-        return Animator.init(sheet, animation.frames).withLoop(animation.loop);
-    }
-
-    pub fn withLoop(self: Animator, loop: bool) Animator {
-        var result = self;
-        result.loop = loop;
-        return result;
-    }
-
-    pub fn withPaused(self: Animator, paused: bool) Animator {
-        var result = self;
-        if (paused) result.pause() else result.unpause();
-        return result;
-    }
-
-    pub fn withFinished(self: Animator) Animator {
-        var result = self;
-        result.stop();
-        return result;
-    }
-
-    /// 获取当前帧图片，播放结束后仍显示最后一帧。
-    pub fn image(self: *const Animator) Image {
-        return self.sheet.get(self.frameIndex());
-    }
-
-    /// 将当前帧向下偏移 row 行后取图。
-    pub fn imageRow(self: *const Animator, row: u32) Image {
-        const first = row * self.sheet.grid.columns;
-        return self.sheet.get(first + self.frameIndex());
-    }
-
-    /// 按从零开始的播放序号取图，不改变播放进度。
-    pub fn imageAt(self: *const Animator, index: usize) Image {
-        return self.sheet.get(self.frames[index].index);
-    }
-
-    /// 返回当前帧的编号，播放结束后仍返回最后一帧的编号。
-    pub fn frameIndex(self: *const Animator) u32 {
-        const frames = self.frames;
-        return frames[@min(frames.len - 1, self.index)].index;
-    }
-
-    pub fn play(self: *Animator, animation: Animation) void {
-        self.* = from(animation);
-    }
-
-    /// 暂停时间推进和事件消费，保留尚未取出的帧事件。
-    pub fn pause(self: *Animator) void {
-        if (!self.isFinished()) self.state.paused = true;
-    }
-
-    pub fn unpause(self: *Animator) void {
-        self.state.paused = false;
-    }
-
-    pub fn isPaused(self: *const Animator) bool {
-        return self.state.paused;
-    }
-
-    pub fn isRunning(self: *const Animator) bool {
-        return !self.isPaused() and !self.isFinished();
-    }
-
-    /// 推进到当前时间对应的帧，丢弃途中事件；有事件推进时返回 true。
-    pub fn update(self: *Animator, delta: f32) bool {
-        if (!self.advance(delta)) return false;
-        while (self.nextEvent() != null) {}
-        return true;
-    }
-
-    /// 扣除经过的时间，返回是否有事件待 nextEvent 取出。
-    pub fn advance(self: *Animator, delta: f32) bool {
-        std.debug.assert(delta >= 0);
-        if (!self.isRunning()) return false;
-        self.remaining -= delta;
-        return self.remaining <= 0;
-    }
-
-    /// 推进播放状态并返回下一事件，进入帧时累加时长，保留跨帧的时间差。
-    pub fn nextEvent(self: *Animator) ?Event {
-        if (self.remaining > 0 or !self.isRunning()) return null;
-        const frames = self.frames;
-        if (!self.state.started) {
-            self.state.started = true;
-            self.remaining += frames[0].duration;
-            return .{ .start = frames[0].event };
-        }
-
-        self.index += 1;
-        if (self.index < frames.len) {
-            const current = frames[self.index];
-            self.remaining += current.duration;
-            return .{ .next = current.event };
-        }
-
-        if (!self.loop) return .end;
-        self.index = 0;
-        self.remaining += frames[0].duration;
-        return .{ .loop = frames[0].event };
-    }
-
-    pub fn stop(self: *Animator) void {
-        self.state.paused = false;
-        self.index = @intCast(self.frames.len);
-    }
-
-    pub fn isFinished(self: *const Animator) bool {
-        return self.index == self.frames.len;
-    }
-
-    pub fn reset(self: *Animator) void {
-        self.index, self.remaining, self.state = .{ 0, 0, .{} };
-    }
+const PlaybackState = packed struct(u8) {
+    started: bool = false,
+    paused: bool = false,
+    _: u6 = 0,
 };
+
+/// 进入帧时携带该帧的 event，播放结束时不再进入新帧。
+const AnimationEvent = union(enum) {
+    start: u32,
+    next: u32,
+    loop: u32,
+    end,
+};
+
+fn AnimatorOf(comptime Source: type) type {
+    return struct {
+        const Self = @This();
+        pub const Event = AnimationEvent;
+
+        source: Source,
+        frames: Animation.Clip,
+        loop: bool = true,
+        remaining: f32 = 0, // 当前帧剩余秒数，负值表示需要补进后续帧的时间。
+        index: u16 = 0, // 播放序号，等于帧数时已结束。
+        state: PlaybackState = .{},
+
+        pub const init = if (Source == void) initClip else initSource;
+
+        fn initClip(frames: Animation.Clip) Self {
+            return initSource({}, frames);
+        }
+
+        fn initSource(source: Source, frames: Animation.Clip) Self {
+            std.debug.assert(frames.len > 0);
+            std.debug.assert(frames.len <= std.math.maxInt(u16));
+            for (frames) |f| std.debug.assert(f.duration > 0);
+            return .{ .source = source, .frames = frames };
+        }
+
+        /// SheetAnimator 按精灵表配置切换动画，从第一帧开始播放。
+        pub fn play(self: *Self, animation: Animation) void {
+            self.* = animation.animator();
+        }
+
+        pub fn withLoop(self: Self, loop: bool) Self {
+            var result = self;
+            result.loop = loop;
+            return result;
+        }
+
+        pub fn withPaused(self: Self, paused: bool) Self {
+            var result = self;
+            if (paused) result.pause() else result.unpause();
+            return result;
+        }
+
+        pub fn withFinished(self: Self) Self {
+            var result = self;
+            result.stop();
+            return result;
+        }
+
+        /// 返回当前帧的编号，播放结束后仍返回最后一帧的编号。
+        pub fn frameIndex(self: *const Self) u32 {
+            const frames = self.frames;
+            return frames[@min(frames.len - 1, self.index)].index;
+        }
+
+        /// 暂停时间推进和事件消费，保留尚未取出的帧事件。
+        pub fn pause(self: *Self) void {
+            if (!self.isFinished()) self.state.paused = true;
+        }
+
+        pub fn unpause(self: *Self) void {
+            self.state.paused = false;
+        }
+
+        pub fn isPaused(self: *const Self) bool {
+            return self.state.paused;
+        }
+
+        pub fn isRunning(self: *const Self) bool {
+            return !self.isPaused() and !self.isFinished();
+        }
+
+        /// 推进到当前时间对应的帧，丢弃途中事件；有事件推进时返回 true。
+        pub fn update(self: *Self, delta: f32) bool {
+            if (!self.advance(delta)) return false;
+            while (self.nextEvent() != null) {}
+            return true;
+        }
+
+        /// 扣除经过的时间，返回是否有事件待 nextEvent 取出。
+        pub fn advance(self: *Self, delta: f32) bool {
+            std.debug.assert(delta >= 0);
+            if (!self.isRunning()) return false;
+            self.remaining -= delta;
+            return self.remaining <= 0;
+        }
+
+        /// 推进播放状态并返回下一事件，进入帧时累加时长，保留跨帧的时间差。
+        pub fn nextEvent(self: *Self) ?Event {
+            if (self.remaining > 0 or !self.isRunning()) return null;
+            const frames = self.frames;
+            if (!self.state.started) {
+                self.state.started = true;
+                self.remaining += frames[0].duration;
+                return .{ .start = frames[0].event };
+            }
+
+            self.index += 1;
+            if (self.index < frames.len) {
+                const current = frames[self.index];
+                self.remaining += current.duration;
+                return .{ .next = current.event };
+            }
+
+            if (!self.loop) return .end;
+            self.index = 0;
+            self.remaining += frames[0].duration;
+            return .{ .loop = frames[0].event };
+        }
+
+        pub fn stop(self: *Self) void {
+            self.state.paused = false;
+            self.index = @intCast(self.frames.len);
+        }
+
+        pub fn isFinished(self: *const Self) bool {
+            return self.index == self.frames.len;
+        }
+
+        pub fn reset(self: *Self) void {
+            self.index, self.remaining, self.state = .{ 0, 0, .{} };
+        }
+
+        /// 播放结束后仍显示最后一帧。
+        pub fn image(self: *const Self) Image {
+            return self.source.get(self.frameIndex());
+        }
+
+        /// 在当前帧所在行的基础上向下偏移 row 行。
+        pub fn imageRow(self: *const Self, row: u32) Image {
+            const first = row * self.source.columnCount();
+            return self.source.get(first + self.frameIndex());
+        }
+
+        /// 按从零开始的播放序号取图，不改变播放进度。
+        pub fn imageAt(self: *const Self, index: usize) Image {
+            return self.source.get(self.frames[index].index);
+        }
+    };
+}

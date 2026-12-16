@@ -192,6 +192,8 @@ pub const Frames = graphicsMod.Frames;
 pub const Sheet = graphicsMod.Sheet;
 pub const Animation = graphicsMod.Animation;
 pub const Animator = graphicsMod.Animator;
+pub const SheetAnimator = graphicsMod.SheetAnimator;
+pub const FrameAnimator = graphicsMod.FrameAnimator;
 pub const Camera = cameraMod.Camera;
 
 pub const graphics = struct {
