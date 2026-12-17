@@ -46,7 +46,7 @@ pub const Options = struct {
 // 只声明要运行的工具。输入目录相对于项目，条目路径相对于工具的输入目录。
 const Config = struct {
     full: bool = false,
-    ext: bool = false, // 哈希文件名保留输出格式的后缀。
+    ext: bool = true, // 哈希文件名保留输出格式的后缀。
     actions: ?std.zig.Zoir.Node.Index = null,
     font: ?struct {
         font: String,
