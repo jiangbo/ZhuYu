@@ -1,35 +1,29 @@
 const std = @import("std");
+const zhu = @import("../zhu.zig");
 
-const core = @import("internal/core.zig");
-const math = @import("internal/math.zig");
-const platform = @import("internal/platform.zig");
-const window = @import("window.zig");
-const touch = @import("touch.zig");
-const camera = @import("camera.zig");
-const batch = @import("batch.zig");
-const graphics = @import("graphics.zig");
-const text = @import("text.zig");
-const audio = @import("audio.zig");
-
-const Vector2 = math.Vector2;
-const Rect = math.Rect;
-const Color = graphics.Color;
+const touch = zhu.touch;
+const camera = zhu.camera;
+const batch = zhu.batch;
+const text = zhu.text;
+const Vector2 = zhu.Vector2;
+const Rect = zhu.Rect;
+const Color = zhu.Color;
 
 /// 控件共用的视觉填充，支持纯色、图片、图集子区域和九宫格。
 pub const Paint = struct {
     color: ?Color = null,
-    image: ?graphics.Image.Ref = null,
+    image: ?zhu.Image.Ref = null,
     source: ?Rect = null,
-    patch: ?graphics.NineImage.Patch = null,
+    patch: ?zhu.NineImage.Patch = null,
 
     /// clip 与 shape 使用同一源坐标系。
-    pub fn draw(self: Paint, shape: math.Shape, clip: ?Rect) void {
+    pub fn draw(self: Paint, shape: zhu.Shape, clip: ?Rect) void {
         const rect = shape.toRect();
         if (rect.size.x <= 0 or rect.size.y <= 0) return;
         if (self.color) |color| {
             batch.drawShape(shape, .{ .color = color, .clip = clip });
         }
-        var image = graphics.Image.fromRef(self.image) orelse return;
+        var image = zhu.Image.fromRef(self.image) orelse return;
         if (self.source) |source| image = image.sub(source);
         if (self.patch) |patch| {
             return batch.drawNine(.init(image, patch), rect, .{ .clip = clip });
@@ -91,7 +85,7 @@ pub const Fade = struct {
     pub const Event = enum { covered, clear };
     const State = enum { clear, out, covered, in };
 
-    timer: core.Timer,
+    timer: zhu.Timer,
     state: State = .clear,
 
     pub fn init(duration: f32) Fade {
@@ -138,7 +132,7 @@ pub const Fade = struct {
         };
     }
 
-    pub fn draw(self: Fade, rect: Rect, color: graphics.Color) void {
+    pub fn draw(self: Fade, rect: Rect, color: Color) void {
         const opacity = self.alpha();
         if (opacity == 0) return;
         batch.drawShape(rect, .{ .color = color.scaleAlpha(opacity) });
@@ -153,7 +147,7 @@ pub const Button = struct {
         text: text.Option = .{},
     };
 
-    shape: math.Shape, // 命中和绘制共用的区域。
+    shape: zhu.Shape, // 命中和绘制共用的区域。
     event: u16,
     // 缺省时沿用菜单设置，独立按钮缺省在松开时触发。
     trigger: ?Click.Trigger = null,
@@ -215,7 +209,7 @@ pub const ClickButton = struct {
 
     /// 返回按钮本帧是否取得鼠标悬停。
     pub fn hovered(self: ClickButton) bool {
-        return self.hoverFrame == platform.frameCount();
+        return self.hoverFrame == zhu.frameCount();
     }
 
     pub fn draw(self: ClickButton) void {
@@ -248,7 +242,7 @@ fn clipped(area: anytype, clip: ?Rect) HitArea(@TypeOf(area)) {
 }
 
 fn takeHoverFrame(area: anytype) ?u64 {
-    return if (window.mouse.takeHover(area)) platform.frameCount() else null;
+    return if (zhu.mouse.takeHover(area)) zhu.frameCount() else null;
 }
 
 // 用按下时的位置命中，避免从区域外滑进来的触点触发按钮。
@@ -367,7 +361,7 @@ pub const Slider = struct {
     rect: Rect,
     value: f32 = 0, // 当前比例，位于 [0, 1] 之间。
     step: f32 = 0, // 比例步长，0 表示连续滑动，两个端点始终可选。
-    axis: math.Axis = .horizontal,
+    axis: zhu.Axis = .horizontal,
     knobSize: ?Vector2 = null, // 缺省按轨道短边生成正方形手柄。
     style: Style = Theme.default.slider,
     drag: Drag = .{},
@@ -410,7 +404,7 @@ pub const Slider = struct {
 
     /// 返回滑块本帧是否取得鼠标悬停。
     pub fn hovered(self: Slider) bool {
-        return self.hoverFrame == platform.frameCount();
+        return self.hoverFrame == zhu.frameCount();
     }
 
     /// 返回滑块手柄的绘制与命中矩形。
@@ -490,7 +484,7 @@ pub const Slider = struct {
     }
 };
 
-fn rectShape(rect: Rect, radius: f32) math.Shape {
+fn rectShape(rect: Rect, radius: f32) zhu.Shape {
     if (radius == 0) return .{ .rect = rect };
     const clamped = @min(radius, @min(rect.size.x, rect.size.y) * 0.5);
     return .{ .roundRect = .init(rect, clamped) };
@@ -528,7 +522,7 @@ pub const Scroll = struct {
     rect: Rect,
     content: f32 = 0, // 内容总长度，不超过可视长度时不可滚动。
     offset: f32 = 0, // 当前滚动偏移，位于 [0, maxOffset()]。
-    axis: math.Axis = .vertical,
+    axis: zhu.Axis = .vertical,
     bar: ?Bar = null, // 配置后支持拖动滑块与点击轨道跳转。
     wheelStep: f32 = 32, // 滚轮每格滚动的逻辑单位。
     threshold: f32 = 6, // 拖拽启动阈值，区分点击与滚动。
@@ -561,7 +555,7 @@ pub const Scroll = struct {
         self.offset = std.math.clamp(before, 0, max);
         self.updateDrag(self.dragTrack(), max, clip);
 
-        const mouse = window.mouse;
+        const mouse = zhu.mouse;
         if (max > 0 and !self.drag.active() and mouse.scrollY != 0) {
             const onBar = if (self.bar) |bar| mouse.hover(bar.track) else false;
             const onScroll = onBar or mouse.hover(self.rect);
@@ -574,7 +568,7 @@ pub const Scroll = struct {
         if (self.barRect()) |thumb| {
             const area = clipped(self.bar.?.track, clip);
             if (mouse.takeHover(area) and mouse.hover(thumb)) {
-                self.barHoverFrame = platform.frameCount();
+                self.barHoverFrame = zhu.frameCount();
             }
         }
         return self.offset != before;
@@ -673,7 +667,7 @@ pub const Scroll = struct {
         const thumb = self.barRect() orelse return;
         const style = bar.style;
         style.track.draw(rectShape(bar.track, style.radius), null);
-        const hovered = self.barHoverFrame == platform.frameCount();
+        const hovered = self.barHoverFrame == zhu.frameCount();
         const hoverPaint = style.thumbHover orelse style.thumb;
         const paint = if (self.dragBar) style.thumbPressed orelse hoverPaint //
         else if (hovered) hoverPaint else style.thumb;
@@ -724,8 +718,8 @@ pub const ButtonGroup = struct {
 
     items: []const Button = &.{},
     trigger: Click.Trigger = .release,
-    hoverSound: ?audio.Ref = null,
-    clickSound: ?audio.Ref = null,
+    hoverSound: ?zhu.audio.Ref = null,
+    clickSound: ?zhu.audio.Ref = null,
     /// 拦截指针输入，跳过选择与触发。
     disabled: []const usize = &.{},
     selected: ?usize = 0,
@@ -745,11 +739,11 @@ pub const ButtonGroup = struct {
         const previous = self.selected;
         const clicked = self.updateTouch(origin, option.clip);
         const touchBusy = self.touchPress != null or clicked != null;
-        const selectOnHover = window.mouse.moved and !touchBusy;
+        const selectOnHover = zhu.mouse.moved and !touchBusy;
 
         for (self.items, 0..) |button, index| {
             const area = clipped(button.shape.offset(origin), option.clip);
-            if (!window.mouse.takeHover(area)) continue;
+            if (!zhu.mouse.takeHover(area)) continue;
             if (self.isDisabled(index)) break;
             if (selectOnHover) self.selected = index;
             break;
@@ -760,19 +754,19 @@ pub const ButtonGroup = struct {
 
         if (nav.confirm) if (self.selected) |index| {
             if (!self.isDisabled(index)) {
-                if (self.clickSound) |sound| audio.playSound(sound.resolve());
+                if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
                 return self.items[index].event;
             }
         };
 
         if (self.selected) |index| {
             if (index != previous) if (self.hoverSound) |sound| {
-                audio.playSound(sound.resolve());
+                zhu.sound.playPath(sound.toPath());
             };
         }
 
         const index = clicked orelse return null;
-        if (self.clickSound) |sound| audio.playSound(sound.resolve());
+        if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
         return self.items[index].event;
     }
 
@@ -785,7 +779,7 @@ pub const ButtonGroup = struct {
             const area = clipped(self.items[index].shape.offset(origin), clip);
             const state = pressState(press, area) orelse break :active;
             busy = true;
-            if (window.anyMoved()) self.selected = index;
+            if (zhu.window.anyMoved()) self.selected = index;
             if (state == .held) break :active;
 
             self.pressed, self.touchPress = .{ null, null };
@@ -913,16 +907,16 @@ pub const Menu = struct {
     /// action 可选，未配置时也能直接绑定按键。
     pub const NavKeys = struct {
         // null 使用默认来源，空列表关闭对应的导航项。
-        left: ?[]const window.key.Code = null,
-        right: ?[]const window.key.Code = null,
-        up: ?[]const window.key.Code = null,
-        down: ?[]const window.key.Code = null,
-        confirm: ?[]const window.key.Code = null,
-        cancel: ?[]const window.key.Code = null,
+        left: ?[]const zhu.key.Code = null,
+        right: ?[]const zhu.key.Code = null,
+        up: ?[]const zhu.key.Code = null,
+        down: ?[]const zhu.key.Code = null,
+        confirm: ?[]const zhu.key.Code = null,
+        cancel: ?[]const zhu.key.Code = null,
     };
 
     position: Vector2 = .zero,
-    overlay: ?graphics.Color = null,
+    overlay: ?Color = null,
     panel: struct {
         size: Vector2 = .zero,
         paint: Paint = .{},
@@ -965,7 +959,7 @@ pub const Menu = struct {
     pub fn updateEnum(self: *Menu, E: type, option: ButtonGroup.Option) ?E {
         const event = self.update(option) orelse return null;
         const Tag = @typeInfo(E).@"enum".tag_type;
-        return @fromBackingInt(core.toIndex(Tag, event));
+        return @fromBackingInt(zhu.toIndex(Tag, event));
     }
 
     fn defaultNav(self: Menu) ButtonGroup.Nav {
@@ -977,14 +971,14 @@ pub const Menu = struct {
         };
     }
 
-    fn navTriggered(self: Menu, comptime nav: window.action.Nav) bool {
+    fn navTriggered(self: Menu, comptime nav: zhu.action.Nav) bool {
         if (@field(self.navKeys, @tagName(nav))) |codes| {
             return self.keysTriggered(codes);
         }
-        if (window.action.getNav(nav)) |id| {
+        if (zhu.action.getNav(nav)) |id| {
             return switch (self.buttons.trigger) {
-                .press => window.action.pressed(id),
-                .release => window.action.released(id),
+                .press => zhu.action.pressed(id),
+                .release => zhu.action.released(id),
             };
         }
         return self.keysTriggered(switch (nav) {
@@ -997,10 +991,10 @@ pub const Menu = struct {
         });
     }
 
-    fn keysTriggered(self: Menu, codes: []const window.key.Code) bool {
+    fn keysTriggered(self: Menu, codes: []const zhu.key.Code) bool {
         return switch (self.buttons.trigger) {
-            .press => window.key.anyPressed(codes),
-            .release => window.key.anyReleased(codes),
+            .press => zhu.key.anyPressed(codes),
+            .release => zhu.key.anyReleased(codes),
         };
     }
 
@@ -1036,7 +1030,7 @@ pub const Menu = struct {
 
     fn drawPanel(self: Menu) void {
         const rect = Rect.init(self.position, self.panel.size);
-        const shape: math.Shape = if (self.panel.radius == 0) .{ .rect = rect } //
+        const shape: zhu.Shape = if (self.panel.radius == 0) .{ .rect = rect } //
             else .{ .roundRect = .init(rect, self.panel.radius) };
         self.panel.paint.draw(shape, null);
     }

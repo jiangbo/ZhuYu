@@ -15,7 +15,7 @@ pub const Ref = if (core.enums.len(assets.AudioName) != 0) union(enum) {
     name: assets.AudioName,
     path: []const u8,
 
-    pub fn resolve(self: Ref) []const u8 {
+    pub fn toPath(self: Ref) []const u8 {
         return switch (self) {
             .name => |name| assets.audioPath(name),
             .path => |path| path,
@@ -24,7 +24,7 @@ pub const Ref = if (core.enums.len(assets.AudioName) != 0) union(enum) {
 } else union(enum) {
     path: []const u8,
 
-    pub fn resolve(self: Ref) []const u8 {
+    pub fn toPath(self: Ref) []const u8 {
         return self.path;
     }
 };

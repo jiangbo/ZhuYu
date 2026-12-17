@@ -4,7 +4,7 @@ const zhu = @import("../zhu.zig");
 
 const batch = zhu.batch;
 const text = zhu.text;
-const widget = zhu.widget;
+const widget = zhu.extend.widget;
 const Vector2 = zhu.Vector2;
 const Rect = zhu.Rect;
 

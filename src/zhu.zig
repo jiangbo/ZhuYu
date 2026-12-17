@@ -8,7 +8,6 @@ pub const batch = batchMod;
 pub const camera = cameraMod;
 pub const bin = @import("internal/bin.zig");
 pub const storage = platform.storage;
-pub const widget = @import("widget.zig");
 pub const window = windowMod;
 
 const assetsMod = @import("assets.zig");
@@ -208,6 +207,8 @@ pub const stats = struct {
     }
 };
 
+/// zhu.zig 与扩展模块有意相互导入。扩展和游戏一样只通过 zhu 的公开 API
+/// 使用引擎，不直接导入各实现文件，以检验这些接口是否够用、易用。
 pub const extend = struct {
     pub const debug = @import("extend/debug.zig");
     pub const midi = @import("extend/midi.zig");
@@ -215,6 +216,7 @@ pub const extend = struct {
     pub const particle = @import("extend/particle.zig");
     pub const spatial = @import("extend/spatial.zig");
     pub const tiled = @import("extend/tiled.zig");
+    pub const widget = @import("extend/widget.zig");
 };
 
 pub const Image = graphicsMod.Image;
@@ -327,7 +329,7 @@ test "compile zhu modules" {
     std.testing.refAllDecls(extend.slot);
     std.testing.refAllDecls(extend.spatial);
     std.testing.refAllDecls(extend.tiled);
-    std.testing.refAllDecls(widget);
+    std.testing.refAllDecls(extend.widget);
     std.testing.refAllDecls(graphicsMod);
     std.testing.refAllDecls(storage);
     std.testing.refAllDecls(text);
