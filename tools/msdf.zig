@@ -33,9 +33,11 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     var toolOptions = options;
     toolOptions.font = b.root.joinString(b.allocator, options.font) catch
         @panic("out of memory");
-    const config = b.addOptions();
-    config.addOption(Options, "config", toolOptions);
-    config.addOption([]const u21, "codes", codes);
+    const config = b.fmt("{f}", .{std.zon.fmt(Config{
+        .options = toolOptions,
+        .codes = codes,
+    }, .{ .whitespace = false })});
+    const configFile = b.addWriteFiles().add("msdf.zon", config);
     const tool = b.addExecutable(.{
         .name = "zhuyu-msdf",
         .root_module = b.createModule(.{
@@ -44,11 +46,11 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
             .optimize = .safe,
         }),
     });
-    tool.root_module.addOptions("options", config);
     tool.root_module.addImport("zhu", dep.module("zhu_tool"));
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
     run.addFileInput(b.path(options.font));
+    run.addFileArg(configFile);
     _ = run.addOutputDirectoryArg2("msdf", .{});
     run.has_side_effects = true;
     if (options.name) |name| {
@@ -64,12 +66,17 @@ const Source = struct {
     image: []const u8,
 };
 
+const Config = struct {
+    options: Options,
+    codes: []const u21,
+};
+
 // 运行期间共用的资源与配置，在 main 中初始化后只读传递。
 const Context = struct {
     io: std.Io,
     gpa: std.mem.Allocator,
     cwd: std.Io.Dir,
-    options: @TypeOf(@import("options").config),
+    options: Options,
     codes: []const u21,
     cacheDir: []const u8,
 };
@@ -105,15 +112,17 @@ pub fn main(init: std.process.Init) !void {
 
 // 初始化公共资源与配置，并准备构建缓存目录。
 fn createContext(init: std.process.Init) !Context {
-    const config = @import("options");
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const io = init.io;
+    const gpa = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(gpa);
+    const config = try core.readZon(Config, io, gpa, args[1], false);
     const ctx = Context{
-        .io = init.io,
-        .gpa = init.arena.allocator(),
+        .io = io,
+        .gpa = gpa,
         .cwd = std.Io.Dir.cwd(),
-        .options = config.config,
+        .options = config.options,
         .codes = config.codes,
-        .cacheDir = args[1],
+        .cacheDir = args[2],
     };
     try ctx.cwd.createDirPath(ctx.io, ctx.cacheDir);
     return ctx;

@@ -32,16 +32,18 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !*Build.Step
         try core.readFontChars(b, options.font)
     else
         try core.collectChars(b, dep, options);
-    const buildOptions = b.addOptions();
-    buildOptions.addOption([]const u21, "codes", codes);
-    buildOptions.addOption([]const u8, "font", options.font);
-    buildOptions.addOption(u16, "size", options.size);
-    buildOptions.addOption(u32, "maxSize", options.maxSize);
-    buildOptions.addOption(bool, "fixed", options.fixed);
-    buildOptions.addOption(bool, "antialias", options.antialias);
-    buildOptions.addOption(?[]const u8, "images", options.images);
-    buildOptions.addOption(bool, "ext", options.ext);
-    buildOptions.addOption([]const u8, "output", options.output);
+    const config = b.fmt("{f}", .{std.zon.fmt(Config{
+        .codes = codes,
+        .font = options.font,
+        .size = options.size,
+        .maxSize = options.maxSize,
+        .fixed = options.fixed,
+        .antialias = options.antialias,
+        .images = options.images,
+        .ext = options.ext,
+        .output = options.output,
+    }, .{ .whitespace = false })});
+    const configFile = b.addWriteFiles().add("font.zon", config);
 
     const tool = b.addExecutable(.{
         .name = "zhuyu-font",
@@ -51,11 +53,11 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !*Build.Step
             .optimize = .safe,
         }),
     });
-    tool.root_module.addOptions("options", buildOptions);
     tool.root_module.addImport("TrueType", truetype.module("TrueType"));
     tool.root_module.addImport("zhu", dep.module("zhu_tool"));
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
+    run.addFileArg(configFile);
     run.has_side_effects = true;
     if (options.name) |name| {
         b.step(name, "Generate bitmap font").dependOn(&run.step);
@@ -65,8 +67,19 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !*Build.Step
 
 const TrueType = @import("TrueType");
 const text = @import("zhu").text.static;
-const config = @import("options");
 const Dir = std.Io.Dir;
+
+const Config = struct {
+    codes: []const u21,
+    font: []const u8,
+    size: u16,
+    maxSize: u32,
+    fixed: bool,
+    antialias: bool,
+    images: ?[]const u8,
+    ext: bool,
+    output: []const u8,
+};
 
 const Glyph = struct {
     char: text.Char,
@@ -76,6 +89,8 @@ const Glyph = struct {
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(gpa);
+    const config = try core.readZon(Config, io, gpa, args[1], false);
     const bytes = try Dir.cwd().readFileAlloc(io, config.font, gpa, .unlimited);
     const face = TrueType.load(bytes) catch |err| {
         std.log.err("load font {s}: {s}", .{ config.font, @errorName(err) });
@@ -161,13 +176,14 @@ pub fn main(init: std.process.Init) !void {
         });
         return error.TooManyFontPages;
     }
-    try writeFont(io, init.gpa, gpa, layout, glyphs.items, lineHeight);
+    try writeFont(io, init.gpa, gpa, config, layout, glyphs.items, lineHeight);
 }
 
 fn writeFont(
     io: std.Io,
     scratch: std.mem.Allocator,
     gpa: std.mem.Allocator,
+    config: Config,
     layout: packing.Layout,
     glyphs: []Glyph,
     lineHeight: f32,
