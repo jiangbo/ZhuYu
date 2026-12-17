@@ -69,7 +69,7 @@ pub fn deinit() void {
 // 图片索引与文件加载统计。
 pub const Stats = struct {
     image: usize,
-    /// 累计成功加载次数，与 LoadStats.totalLoaded 一致，包含 tryLoad。
+    /// 累计成功加载次数，与 LoadStats.totalLoaded 一致，包含 tryLoadFile。
     file: usize,
 };
 

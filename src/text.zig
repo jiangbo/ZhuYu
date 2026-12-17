@@ -6,6 +6,7 @@ const platform = @import("internal/platform.zig");
 const fetch = @import("internal/fetch.zig");
 const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
+const assets = @import("assets.zig");
 const graphics = @import("graphics.zig");
 const batch = @import("batch.zig");
 const camera = @import("camera.zig");
@@ -33,10 +34,15 @@ pub const FontStats = struct {
     capacity: usize = 0, // 静态字库的字形总数，动态字库按图集面积估算。
 };
 
-pub var fontStats: FontStats = .{};
+var fontStats: FontStats = .{};
 var gpa: std.mem.Allocator = undefined;
 var fontScale: f32 = 1;
 var defaultSnap = false;
+
+/// 字体名借用当前字体的数据，动态字库的容量为估算值。
+pub fn queryStats() FontStats {
+    return fontStats;
+}
 
 pub fn setup(allocator: std.mem.Allocator) void {
     gpa = allocator;
@@ -368,7 +374,7 @@ pub const static = if (options.font == .static) struct {
         static.size, static.lineHeight = .{ zon.size, zon.lineHeight };
         pages = zon.pages;
 
-        if (graphics.getImageById(fetch.id(zon.images[0])) == null) {
+        if (assets.getImageById(fetch.id(zon.images[0])) == null) {
             _ = graphics.atlas.load(.{
                 .imagePaths = zon.images,
                 .size = zon.imageSize,
@@ -378,7 +384,7 @@ pub const static = if (options.font == .static) struct {
         }
 
         for (zon.images, 0..) |path, i| {
-            const image = graphics.getImageById(fetch.id(path)).?;
+            const image = assets.getImageById(fetch.id(path)).?;
             images[i] = image.withFilter(option.filter);
             std.debug.assert(images[i].view.id == images[0].view.id);
         }

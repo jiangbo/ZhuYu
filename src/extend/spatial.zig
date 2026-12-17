@@ -1,13 +1,12 @@
 //! 查询和移动体接受 Rect、Circle、RoundRect 或 Shape。
 const std = @import("std");
-
-const math = @import("../internal/math.zig");
+const zhu = @import("../zhu.zig");
 
 const Allocator = std.mem.Allocator;
 const BitSet = std.DynamicBitSetUnmanaged;
-const Vector2 = math.Vector2;
-const Rect = math.Rect;
-const Shape = math.Shape;
+const Vector2 = zhu.Vector2;
+const Rect = zhu.Rect;
+const Shape = zhu.Shape;
 
 pub const Cell = struct {
     x: i32,
@@ -226,7 +225,7 @@ pub fn Navigator(Agent: type, pass: fn (Agent, Vector2, Vector2) bool) type {
                 const target = self.route.items[self.route.items.len - 1];
                 const offset = target.sub(position);
                 const distance = offset.length();
-                if (distance > math.epsilon) {
+                if (distance > zhu.epsilon) {
                     const scale = @min(self.speed * delta / distance, 1);
                     return offset.scale(scale);
                 }
@@ -390,7 +389,7 @@ pub const Contact = struct {
 };
 
 /// 连续 2D 滑墙移动步进器，由调用方在每轮提供本步最近接触。
-/// 剩余位移不超过 math.epsilon 时结束；狭缝中连续微小推进视为阻挡，
+/// 剩余位移不超过 zhu.epsilon 时结束；狭缝中连续微小推进视为阻挡，
 /// 可能舍弃本帧仍较大的剩余位移，避免反复接触而无法结束。
 pub const Slide = struct {
     pub const Step = struct { body: Shape, move: Vector2 };
@@ -405,9 +404,9 @@ pub const Slide = struct {
         return .{ .body = Shape.from(body), .rem = move };
     }
 
-    /// 返回当前待扫掠的形状和剩余位移；剩余位移不超过 math.epsilon 时返回 null。
+    /// 返回当前待扫掠的形状和剩余位移；剩余位移不超过 zhu.epsilon 时返回 null。
     pub fn next(self: Slide) ?Step {
-        if (self.rem.length2() <= math.epsilon * math.epsilon) return null;
+        if (self.rem.length2() <= zhu.epsilon * zhu.epsilon) return null;
         return .{ .body = self.body.offset(self.moved), .move = self.rem };
     }
 
@@ -419,9 +418,9 @@ pub const Slide = struct {
             return;
         };
         const step = self.rem.scale(found.fraction);
-        const small = step.length2() <= math.epsilon * math.epsilon;
+        const small = step.length2() <= zhu.epsilon * zhu.epsilon;
         // 首次微小推进仍调整滑动方向并重查，保证贴墙时可以滑动。
-        // 连续两次推进都不超过 math.epsilon 时，结束本帧移动。
+        // 连续两次推进都不超过 zhu.epsilon 时，结束本帧移动。
         if (self.stalled and small) {
             self.rem = .zero;
             return;
@@ -439,7 +438,7 @@ pub const Slide = struct {
             self.rem = slideAlong(self.rem, found.normal);
             // 旧法线只约束同一位置上的连续接触。
             if (self.prev) |normal| {
-                const inward = self.rem.dot(normal) < -math.epsilon;
+                const inward = self.rem.dot(normal) < -zhu.epsilon;
                 if (found.fraction == 0 and inward) {
                     self.rem = .zero;
                     return;

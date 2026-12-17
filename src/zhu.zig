@@ -178,6 +178,36 @@ pub const sound = struct {
     }
 };
 
+/// 主线程按需查询，各项统计独立采样。内存和纹理大小均以字节为单位。
+pub const stats = struct {
+    /// 引擎统计分配器跟踪的当前用量和峰值，不含其他分配器的内存。
+    pub const memory = platform.memoryStats;
+    pub const Frame = graphicsMod.FrameStats;
+    /// 从本次 beginDraw 开始到查询时已记录的文字和顶点数量。
+    pub const frame = graphicsMod.frameStats;
+    /// 上一次图形提交完成时统计的绘制调用次数。
+    pub const drawCalls = graphicsMod.drawCalls;
+    pub const commands = batchMod.commandStats;
+    pub const texture = graphicsMod.textureStats;
+    pub const assets = assetsMod.queryStats;
+    pub const font = textMod.queryStats;
+    pub const audio = audioMod.queryStats;
+
+    pub const Timing = struct {
+        intervalMs: f64, // 窗口提供的帧间隔。
+        frameMs: f64, // 上一帧回调耗时。
+        beginPassMs: f64, // 最近一次开启窗口渲染通道的 CPU 耗时。
+    };
+
+    pub fn timing() Timing {
+        return .{
+            .intervalMs = sokol.app.frameDuration() * 1000,
+            .frameMs = time.ms(window.frameCost),
+            .beginPassMs = time.ms(batch.beginPassCost),
+        };
+    }
+};
+
 pub const extend = struct {
     pub const debug = @import("extend/debug.zig");
     pub const midi = @import("extend/midi.zig");
@@ -226,6 +256,7 @@ pub const Ease = core.Ease;
 pub const ease = core.ease;
 pub const applyEase = core.applyEase;
 pub const dampFactor = core.dampFactor;
+pub const sample = core.sample;
 pub const DateTime = platform.DateTime;
 pub const enums = core.enums;
 pub const Axis = mathMod.Axis;

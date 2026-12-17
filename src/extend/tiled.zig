@@ -1,14 +1,11 @@
 const std = @import("std");
+const zhu = @import("../zhu.zig");
 
-const bin = @import("../internal/bin.zig");
-const graphics = @import("../graphics.zig");
-const math = @import("../internal/math.zig");
-const Grid = @import("spatial.zig").Grid;
-
-const Vector2 = math.Vector2;
-const Rect = math.Rect;
-const Image = graphics.Image;
-const Vertex = graphics.Vertex;
+const Grid = zhu.extend.spatial.Grid;
+const Vector2 = zhu.Vector2;
+const Rect = zhu.Rect;
+const Image = zhu.Image;
+const Vertex = zhu.Vertex;
 
 /// firstGid 是本地图中的编号起点；id 是按资源路径计算的稳定瓦片集 ID。
 pub const TileSetRef = struct { firstGid: u32, id: u32 };
@@ -16,7 +13,7 @@ pub const TileSetRef = struct { firstGid: u32, id: u32 };
 pub const Map = struct {
     grid: Grid,
 
-    backgroundColor: ?graphics.Color = null,
+    backgroundColor: ?zhu.Color = null,
     properties: []const Property = &.{},
     layers: []const Layer = &.{},
     tileSetRefs: []const TileSetRef = &.{}, // 按 firstGid 严格升序。
@@ -90,13 +87,13 @@ pub const Map = struct {
     }
 
     /// 帧编号是瓦片集局部 ID，图片集合可用 tileSet.getImage 取图。
-    pub fn getAnimator(self: Map, gid: u32) ?graphics.Animator {
+    pub fn getAnimator(self: Map, gid: u32) ?zhu.Animator {
         const tile = self.getTile(gid) orelse return null;
         return tile.getAnimator();
     }
 
     /// 仅单图瓦片集能绑定规则精灵表。
-    pub fn getSheetAnimator(self: Map, gid: u32) ?graphics.SheetAnimator {
+    pub fn getSheetAnimator(self: Map, gid: u32) ?zhu.SheetAnimator {
         const set, const localId = self.findTileRef(gid);
         const tile = set.getTileByLocalId(localId) orelse return null;
         if (tile.animation.len == 0) return null;
@@ -120,17 +117,17 @@ pub fn bind(comptime ts: []const TileSet, comptime list: Maps) Maps {
 
 /// 解码单张地图的原始字节。建议用 arena 统一释放解码分配。
 pub fn decodeMap(bytes: []const u8, gpa: std.mem.Allocator) !Map {
-    return bin.decode(bytes, Map, gpa);
+    return zhu.bin.decode(bytes, Map, gpa);
 }
 
 /// 解码拆分输出的单个瓦片集。建议用 arena 统一释放解码分配。
 pub fn decodeTileSet(bytes: []const u8, gpa: std.mem.Allocator) !TileSet {
-    return bin.decode(bytes, TileSet, gpa);
+    return zhu.bin.decode(bytes, TileSet, gpa);
 }
 
 /// 解码合并输出的瓦片集。建议用 arena 统一释放解码分配。
 pub fn decodeTileSets(bytes: []const u8, gpa: std.mem.Allocator) ![]const TileSet {
-    return bin.decode(bytes, []const TileSet, gpa);
+    return zhu.bin.decode(bytes, []const TileSet, gpa);
 }
 
 pub const LayerEnum = enum { image, tile, object };
@@ -252,7 +249,7 @@ pub const TileSet = struct {
     tiles: []const Tile,
     wangSets: []const WangSet = &.{},
 
-    fn grid(self: *const TileSet) graphics.Sheet.Grid {
+    fn grid(self: *const TileSet) zhu.Sheet.Grid {
         std.debug.assert(self.columns != 0);
         return .{
             .size = self.tileSize,
@@ -267,9 +264,9 @@ pub const TileSet = struct {
     }
 
     /// 单图瓦片集可直接复用精灵表，图片集合没有统一网格。
-    pub fn getSheet(self: *const TileSet) ?graphics.Sheet {
+    pub fn getSheet(self: *const TileSet) ?zhu.Sheet {
         if (self.columns == 0 or self.image == 0) return null;
-        const image = graphics.getImageById(self.image) orelse return null;
+        const image = Image.fromRef(.{ .id = self.image }) orelse return null;
         return .{ .image = image, .grid = self.grid() };
     }
 
@@ -279,7 +276,7 @@ pub const TileSet = struct {
             return sheet.get(localId);
         }
         const tile = self.getTileByLocalId(localId) orelse return null;
-        const image = graphics.getImageById(tile.id) orelse return null;
+        const image = Image.fromRef(.{ .id = tile.id }) orelse return null;
         return if (tile.imageRect) |rect| image.sub(rect) else image;
     }
 
@@ -329,9 +326,9 @@ pub const Tile = struct {
     imageRect: ?Rect = null, // 图片集合瓦片在源图片中的裁剪区域。
     objectGroup: ?ObjectGroup = null,
     properties: []const Property,
-    animation: graphics.Animation.Clip = &.{},
+    animation: zhu.Animation.Clip = &.{},
 
-    pub fn getAnimator(self: *const Tile) ?graphics.Animator {
+    pub fn getAnimator(self: *const Tile) ?zhu.Animator {
         if (self.animation.len == 0) return null;
         return .init(self.animation);
     }
@@ -389,7 +386,7 @@ pub const TileExtend = struct {
         return .init(min, a.max(b).sub(min));
     }
 
-    pub fn uvRect(self: TileExtend, value: math.Vector4) math.Vector4 {
+    pub fn uvRect(self: TileExtend, value: zhu.Vector4) zhu.Vector4 {
         var uv = value;
         // 对角翻转由 vertex 的 90° 旋转配合 UV 翻转实现。
         // 因而需要交换翻转轴，再补一次 Y 翻转，组合成坐标轴交换。

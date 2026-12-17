@@ -98,12 +98,12 @@ pub fn deinit() void {
     musicCache.deinit(gpa);
 }
 
-pub fn soundCount() usize {
-    return if (sk.audio.isvalid()) soundCache.count() else 0;
-}
+pub const Stats = struct { music: usize, sound: usize };
 
-pub fn musicCount() usize {
-    return if (sk.audio.isvalid()) musicCache.count() else 0;
+/// 缓存条目包含正在加载和加载失败的请求。
+pub fn queryStats() Stats {
+    if (!sk.audio.isvalid()) return .{ .music = 0, .sound = 0 };
+    return .{ .music = musicCache.count(), .sound = soundCache.count() };
 }
 
 fn warnSampleRate(path: []const u8, rate: u32, outputRate: u32) void {

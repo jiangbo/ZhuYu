@@ -1,13 +1,10 @@
 //! 使用调用方缓冲的 2D 粒子发射器。
 const std = @import("std");
-const batch = @import("../batch.zig");
-const core = @import("../internal/core.zig");
-const graphics = @import("../graphics.zig");
-const math = @import("../internal/math.zig");
+const zhu = @import("../zhu.zig");
 
-const Color = graphics.Color;
-const Image = graphics.Image;
-const Vector2 = math.Vector2;
+const Color = zhu.Color;
+const Image = zhu.Image;
+const Vector2 = zhu.Vector2;
 
 pub const Range = struct {
     min: f32,
@@ -27,15 +24,15 @@ pub const Range = struct {
 /// 发射区域使用相对于发射位置的坐标。
 pub const Area = union(enum) {
     point,
-    rect: math.Rect,
-    circle: math.Circle,
-    ring: struct { circle: math.Circle, innerRadius: f32 },
+    rect: zhu.Rect,
+    circle: zhu.Circle,
+    ring: struct { circle: zhu.Circle, innerRadius: f32 },
 };
 
 pub const Visual = union(enum) {
-    /// 使用 batch.getWhiteImage()。
+    /// 使用 zhu.batch.getWhiteImage()。
     white,
-    /// 使用 batch.getCircleImage()，绘制前需提供圆形贴图。
+    /// 使用 zhu.batch.getCircleImage()，绘制前需提供圆形贴图。
     circle,
     image: Image,
     /// 在生命周期内依次播放一次。帧必须使用同一图集和采样方式。
@@ -331,8 +328,8 @@ pub const Emitter = struct {
         for (self.buffer[0..self.count]) |particle| {
             const t = particle.age / particle.life;
             const image = switch (options.visual) {
-                .white => batch.getWhiteImage(),
-                .circle => batch.getCircleImage(),
+                .white => zhu.batch.getWhiteImage(),
+                .circle => zhu.batch.getCircleImage(),
                 .image => |image| image,
                 .frames => |frames| frames[frameIndex(t, frames.len)],
             };
@@ -341,13 +338,13 @@ pub const Emitter = struct {
                 .white, .circle => Vector2.all(8),
                 .image, .frames => image.size,
             };
-            const scale = core.sample(f32, options.scales, t);
-            const color = core.sample(Color, options.colors, t);
+            const scale = zhu.sample(f32, options.scales, t);
+            const color = zhu.sample(Color, options.colors, t);
             var rotation = particle.rotation;
             if (options.relativeRotation and !particle.velocity.equal(.zero)) {
                 rotation += particle.velocity.atan2();
             }
-            batch.drawImage(image, particle.position, .{
+            zhu.batch.drawImage(image, particle.position, .{
                 .size = size,
                 .scale = .all(scale),
                 .anchor = .center,

@@ -1,17 +1,12 @@
 //! 固定槽位容器、带快捷栏的背包数据与统一交互控制器。
 const std = @import("std");
+const zhu = @import("../zhu.zig");
 
-const math = @import("../internal/math.zig");
-const platform = @import("../internal/platform.zig");
-const batch = @import("../batch.zig");
-const graphics = @import("../graphics.zig");
-const text = @import("../text.zig");
-const touch = @import("../touch.zig");
-const window = @import("../window.zig");
-const widget = @import("../widget.zig");
-
-const Vector2 = math.Vector2;
-const Rect = math.Rect;
+const batch = zhu.batch;
+const text = zhu.text;
+const widget = zhu.widget;
+const Vector2 = zhu.Vector2;
+const Rect = zhu.Rect;
 
 /// 物品及其数量堆叠。
 pub fn StackT(T: type) type {
@@ -485,7 +480,7 @@ pub const Panel = struct {
         }
     }
 
-    fn drawIcon(self: Panel, index: usize, image: graphics.Image) void {
+    fn drawIcon(self: Panel, index: usize, image: zhu.Image) void {
         batch.drawImage(image, self.localRect(index).center(), .{
             .size = self.iconSize,
             .anchor = .center,
@@ -546,7 +541,7 @@ pub fn BagView(Bag: type) type {
         bagVisible: bool = false,
         barVisible: bool = true,
         focus: ?usize = null,
-        dragColor: graphics.Color = graphics.Color.white.withAlpha(0.6),
+        dragColor: zhu.Color = zhu.Color.white.withAlpha(0.6),
         dragThreshold: f32 = 4,
         drag: widget.Drag = .{},
         dragState: ?DragState = null,
@@ -630,14 +625,14 @@ pub fn BagView(Bag: type) type {
 
         /// 每帧更新面板按钮、拖动、槽位拖放与点击；直接更新 bag 并返回点击结果。
         pub fn update(self: *Self, bag: *Bag) ?Click {
-            self.updatedFrame = platform.frameCount();
+            self.updatedFrame = zhu.frameCount();
             self.hoveredSlot = null;
             const useButtons = self.bagVisible and !self.drag.active();
             const origin = self.bag.position;
             const event = if (useButtons) self.buttons.update(origin, .{}) else null;
             self.capturePanelPresses();
             if (useButtons and (event != null or self.buttons.pressed != null)) {
-                window.mouse.block();
+                zhu.mouse.block();
                 return if (event) |id| .{ .button = id } else null;
             }
 
@@ -667,7 +662,7 @@ pub fn BagView(Bag: type) type {
                     } },
                     .ui => unreachable,
                 };
-                window.mouse.block();
+                zhu.mouse.block();
                 const state = self.dragState.?;
                 switch (dragEvent) {
                     .held, .move => return null,
@@ -698,26 +693,26 @@ pub fn BagView(Bag: type) type {
             }
             self.dragState = null;
 
-            const target = self.hitAt(window.mouse.pos) orelse return null;
-            const right = window.key.pressed(.MOUSE_RIGHT);
-            defer window.mouse.block();
+            const target = self.hitAt(zhu.mouse.pos) orelse return null;
+            const right = zhu.key.pressed(.MOUSE_RIGHT);
+            defer zhu.mouse.block();
 
             const slot: Slot, const bounds: Rect = switch (target) {
                 .bag => |index| .{ .{ .bag = index }, self.bag.bounds() },
                 .bar => |index| .{ .{ .bar = index }, self.bar.bounds() },
                 else => return null,
             };
-            if (window.mouse.takeHover(bounds)) self.hoveredSlot = slot;
+            if (zhu.mouse.takeHover(bounds)) self.hoveredSlot = slot;
             return if (right) .{ .right = slot } else null;
         }
 
         // 捕获由面板本身拦截的按下，触点归属保留到松开。
         fn capturePanelPresses(self: *const Self) void {
-            for (touch.points(), 0..) |slot, index| {
+            for (zhu.touch.points(), 0..) |slot, index| {
                 const point = slot orelse continue;
                 if (!point.canCapture()) continue;
                 const hit = self.hitAt(point.startPosition()) orelse continue;
-                if (hit == .ui) _ = touch.capture(index);
+                if (hit == .ui) _ = zhu.touch.capture(index);
             }
         }
 
@@ -821,12 +816,12 @@ pub fn BagView(Bag: type) type {
 
         /// 本帧已更新且未处于拖拽或按住状态（适合显示 Tooltip 等悬停反馈）。
         pub fn idle(self: Self) bool {
-            return !self.busy() and self.updatedFrame == platform.frameCount();
+            return !self.busy() and self.updatedFrame == zhu.frameCount();
         }
 
         /// 返回本帧取得鼠标悬停的槽位。交互期间返回 null。
         pub fn hover(self: Self) ?Slot {
-            if (!self.idle() or window.lastDevice != .mouse) return null;
+            if (!self.idle() or zhu.window.lastDevice != .mouse) return null;
             const slot = self.hoveredSlot orelse return null;
             switch (slot) {
                 .bag => |index| {
@@ -930,7 +925,7 @@ pub fn BagView(Bag: type) type {
         fn cancelOwner(self: *Self, owner: Owner) void {
             const state = self.dragState orelse return;
             if (state.owner() != owner) return;
-            if (state != .panel and self.drag.active()) window.mouse.block();
+            if (state != .panel and self.drag.active()) zhu.mouse.block();
             self.drag.reset();
             self.dragState = null;
         }

@@ -84,7 +84,6 @@ pub const FrameAnimator = assets.FrameAnimator;
 pub const Filter = assets.Filter;
 pub const Flip = assets.Flip;
 pub const Clipped = assets.Clipped;
-pub const getImageById = assets.getImageById;
 
 pub const View = sk.gfx.View;
 pub const Pipeline = sk.gfx.Pipeline;
@@ -125,15 +124,14 @@ pub const Blend = enum {
     }
 };
 
-pub const queryBackend = sk.gfx.queryBackend;
-
 var quadShader: sk.gfx.Shader = .{};
 
 // 使用默认 quad 着色器和指定混合模式创建流水线。
 // 纹理只采样视图的第 0 级 mip。
 pub fn createQuadPipeline(blend: Blend) Pipeline {
     if (quadShader.id == 0) {
-        quadShader = sk.gfx.makeShader(shader.quadShaderDesc(queryBackend()));
+        const desc = shader.quadShaderDesc(sk.gfx.queryBackend());
+        quadShader = sk.gfx.makeShader(desc);
         addShader(quadShader);
     }
     return createShaderPipeline(quadShader, blend.state());
@@ -534,8 +532,18 @@ pub const upload = struct {
     }
 };
 
-pub fn totalTextureBytes() usize {
-    return textureBytes;
+pub const TextureStats = struct {
+    count: u32, // Sokol 当前存活的图像数量。
+    bytes: usize, // 引擎管理的纹理存储估算值。
+};
+
+pub fn textureStats() TextureStats {
+    const imageAlive = sk.gfx.queryStats().total.images.alive;
+    return .{ .count = imageAlive, .bytes = textureBytes };
+}
+
+pub fn drawCalls() u32 {
+    return sk.gfx.queryStats().prev_frame.num_draw;
 }
 
 fn makeImage(desc: sk.gfx.ImageDesc) sk.gfx.Image {
@@ -726,7 +734,7 @@ pub const atlas = struct {
         std.debug.assert(source.imagePaths.len > 0);
         const atlasId = fetch.id(source.imagePaths[0]);
         if (remainingPages.contains(atlasId)) {
-            const image = getImageById(atlasId).?;
+            const image = assets.getImageById(atlasId).?;
             std.debug.assert(image.filter == source.filter);
             const texture = sk.gfx.queryViewImage(image.view);
             const layers = source.imagePaths.len + source.pages;
@@ -773,7 +781,7 @@ pub const atlas = struct {
 
     fn handler(index: u64, decoded: Pixels) void {
         const pageIndex: PageIndex = @bitCast(index);
-        const atlasView = getImageById(pageIndex.atlasId).?.view;
+        const atlasView = assets.getImageById(pageIndex.atlasId).?.view;
         const atlasImage = sk.gfx.queryViewImage(atlasView);
         const width = sk.gfx.queryImageWidth(atlasImage);
         const height = sk.gfx.queryImageHeight(atlasImage);

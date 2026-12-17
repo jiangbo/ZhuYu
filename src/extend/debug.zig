@@ -1,18 +1,12 @@
 const std = @import("std");
-const sk = @import("sokol");
+const zhu = @import("../zhu.zig");
 
-const math = @import("../internal/math.zig");
-const platform = @import("../internal/platform.zig");
-const assets = @import("../assets.zig");
-const audio = @import("../audio.zig");
-const batch = @import("../batch.zig");
-const camera = @import("../camera.zig");
-const graphics = @import("../graphics.zig");
-const text = @import("../text.zig");
-const window = @import("../window.zig");
-
-const Color = graphics.Color;
-const Vector2 = math.Vector2;
+const batch = zhu.batch;
+const text = zhu.text;
+const window = zhu.window;
+const camera = zhu.camera;
+const Color = zhu.Color;
+const Vector2 = zhu.Vector2;
 
 // 是否启用调试面板绘制。
 pub var enabled: bool = false;
@@ -65,7 +59,7 @@ const Stat = enum {
 //         std.debug.panic("zon load failed: {s}", .{path});
 //     }
 //     const result = zonMap.getOrPut(allocator, path) //
-//         catch core.oom();
+//         catch zhu.oom();
 //     if (!result.found_existing) {
 //         result.value_ptr.* = .{
 //             .path = path,
@@ -163,7 +157,6 @@ var last: u64 = 0;
 var fps: u64 = 0;
 var fpsFrame: u64 = 0;
 var start: u64 = 0;
-var frameTime: f64 = 0;
 
 const textOption = text.Option{ .color = .rgba(219, 227, 230, 245) };
 var cache: struct {
@@ -173,8 +166,8 @@ var cache: struct {
     leftX: f32 = undefined,
     rightX: f32 = undefined,
     valueOffset: f32 = undefined,
-    image: graphics.Image = undefined,
-    vertices: [512]graphics.Vertex = undefined,
+    image: zhu.Image = undefined,
+    vertices: [512]zhu.Vertex = undefined,
     count: usize = 0,
     textCount: ?struct { content: usize, panel: usize } = null,
     panelDraws: usize = 0,
@@ -189,9 +182,9 @@ pub const Option = struct {
 // 在当前游戏视口内横向铺满并留边，高度按文字内容计算。
 pub fn draw(option: Option) void {
     if (!enabled) return;
-    const time = sk.time.now();
-    defer cache.panelCost = sk.time.since(time);
-    const frame = platform.frameCount();
+    const time = zhu.time.now();
+    defer cache.panelCost = zhu.time.since(time);
+    const frame = zhu.frameCount();
 
     var statsChanged = frame != last + 1;
     if (statsChanged) {
@@ -199,11 +192,10 @@ pub fn draw(option: Option) void {
         cache.textCount = null;
         cache.panelDraws = 0;
         cache.panelCost = 0;
-    } else if (sk.time.diff(time, start) >= std.time.ns_per_s) {
+    } else if (zhu.time.diff(time, start) >= std.time.ns_per_s) {
         statsChanged = true;
         fps = frame - fpsFrame;
         start, fpsFrame = .{ time, frame };
-        frameTime = sk.app.frameDuration() * 1000;
     }
     last = frame;
 
@@ -231,9 +223,9 @@ pub fn draw(option: Option) void {
     const statsRows = @typeInfo(Stat).@"enum".field_names.len;
     const rows: f32 = @floatFromInt(statsRows + option.extra.len);
     const size = Vector2.xy(cache.width, rows * cache.lineHeight + padding.y * 2);
-    const stats = graphics.frameStats();
-    const commandStats = batch.commandStats();
-    const rect = math.Rect.init(option.position, size);
+    const stats = zhu.stats.frame();
+    const commandStats = zhu.stats.commands();
+    const rect = zhu.Rect.init(option.position, size);
     batch.drawShape(rect, .{ .color = .rgba(18, 23, 28, 140) });
 
     if (refresh) {
@@ -245,7 +237,7 @@ pub fn draw(option: Option) void {
             cache.image = batch.captureVertices(first, cache.vertices[0..count]);
             cache.count = count;
         }
-        graphics.vertex.transformFrom(first, 1, origin);
+        batch.offsetVertices(first, origin);
     } else {
         const vertices = cache.vertices[0..cache.count];
         text.drawVertices(cache.image, vertices, .{ .offset = origin });
@@ -270,29 +262,27 @@ pub fn draw(option: Option) void {
         text.draw(row.right, rowOrigin.addX(cache.rightX), textOption);
     }
     // 绘制结束后，两项字形数来自同一帧，供下次刷新使用。
-    const panel = graphics.frameTextCount - stats.text;
+    const panel = zhu.stats.frame().text - stats.text;
     cache.textCount = .{ .content = stats.text, .panel = panel };
     // 面板只提交背景和文字，新增命令都是绘制批次。
-    cache.panelDraws = batch.commandStats().used - commandStats.used;
+    cache.panelDraws = zhu.stats.commands().used - commandStats.used;
 }
 
 fn statY(stat: Stat) f32 {
     return @as(f32, @floatFromInt(@backingInt(stat))) * cache.lineHeight;
 }
 
-fn drawStats(stats: graphics.FrameStats, commandStats: batch.Stats) void {
-    const gfxStats = sk.gfx.queryStats();
-    const frameStats = gfxStats.prev_frame;
-    const textureCount = gfxStats.total.images.alive;
-    const textureBytes = graphics.totalTextureBytes();
-    const assetStats = assets.queryStats();
+fn drawStats(stats: zhu.stats.Frame, commandStats: batch.Stats) void {
+    const texture = zhu.stats.texture();
+    const assetStats = zhu.stats.assets();
+    const timing = zhu.stats.timing();
     var textBuffer: [64]u8 = undefined;
     const textCount = if (cache.textCount) |count|
         std.fmt.bufPrint(&textBuffer, "{} (+{})", .{ count.content, count.panel })
     else
         std.fmt.bufPrint(&textBuffer, "{}", .{stats.text});
     var drawBuffer: [64]u8 = undefined;
-    const totalDraws: usize = frameStats.num_draw;
+    const totalDraws: usize = zhu.stats.drawCalls();
     const panelDraws = cache.panelDraws;
     const contentDraws = totalDraws -| panelDraws;
     const drawCount = if (panelDraws > 0 and panelDraws <= totalDraws)
@@ -300,9 +290,8 @@ fn drawStats(stats: graphics.FrameStats, commandStats: batch.Stats) void {
     else
         std.fmt.bufPrint(&drawBuffer, "{}", .{totalDraws});
     var timeBuffer: [64]u8 = undefined;
-    const frameCost = window.frameCost -| batch.beginPassCost;
-    const usedTime = sk.time.ms(frameCost -| cache.panelCost);
-    const panelTime = sk.time.ms(cache.panelCost);
+    const panelTime = zhu.time.ms(cache.panelCost);
+    const usedTime = @max(0, timing.frameMs - timing.beginPassMs - panelTime);
     const timeLabel = if (cache.panelCost > 0)
         std.fmt.bufPrint(&timeBuffer, "{d:.2} (+{d:.2}) ms", .{ usedTime, panelTime })
     else
@@ -310,10 +299,10 @@ fn drawStats(stats: graphics.FrameStats, commandStats: batch.Stats) void {
     // 左右列的格式串与参数成对排列，便于对应面板内容。
     // zig fmt: off
     drawStat(.backend, "渲染",
-        "后端", "{s}", .{@tagName(graphics.queryBackend())},
+        "后端", "{s}", .{@tagName(zhu.sokol.gfx.queryBackend())},
         "帧率", "{}", .{fps});
     drawStat(.timing, "帧时",
-        "间隔", "{d:.2} ms", .{frameTime},
+        "间隔", "{d:.2} ms", .{timing.intervalMs},
         "用时", "{s}", .{timeLabel catch unreachable});
     const pixelSize = window.size();
     const logicSize = camera.size();
@@ -325,17 +314,17 @@ fn drawStats(stats: graphics.FrameStats, commandStats: batch.Stats) void {
         "界面", "{d:.0}%", .{window.dpi() * 100},
         "画面", "{d:.0}%", .{camera.pixel.scale().x * 100});
     // 按有效顶点数统计本帧上传的数据量。
-    const vertexBytes = stats.vertex * @sizeOf(graphics.Vertex);
+    const vertexBytes = stats.vertex * @sizeOf(zhu.Vertex);
     drawStat(.texture, "纹理",
-        "数量", "{}", .{textureCount},
-        "显存", "≈{} KB", .{textureBytes / 1024});
+        "数量", "{}", .{texture.count},
+        "显存", "≈{} KB", .{texture.bytes / 1024});
     drawStat(.draw, "绘制",
         "批次", "{s}", .{drawCount catch unreachable},
         "顶点", "{} KB", .{vertexBytes / 1024});
     drawStat(.commands, "命令",
         "使用", "{}/{}", .{ commandStats.used, commandStats.capacity },
         "最高", "{}", .{commandStats.peak});
-    const memory = platform.memoryStats();
+    const memory = zhu.stats.memory();
     drawStat(.memory, "内存",
         "使用", "{} KB", .{memory.used / 1024},
         "最高", "{} KB", .{memory.peak / 1024});
@@ -352,7 +341,7 @@ fn drawStats(stats: graphics.FrameStats, commandStats: batch.Stats) void {
         "文件", "{}", .{assetStats.file},
         "图片", "{}", .{assetStats.image});
     // 字号按字体类型显示，字库容量包含已经缓存的字形。
-    const fontStats = text.fontStats;
+    const fontStats = zhu.stats.font();
     // 字体名最多显示 18 字节，截断时避开 UTF-8 后续字节。
     var nameLen = @min(fontStats.name.len, 18);
     if (nameLen < fontStats.name.len) {
@@ -365,13 +354,13 @@ fn drawStats(stats: graphics.FrameStats, commandStats: batch.Stats) void {
     drawStat(.glyphs, "字库",
         "数量", "{}", .{fontStats.count},
         "容量", "≈{}", .{fontStats.capacity});
-    // 音频缓存条目包含加载中和失败的请求。
+    const audio = zhu.stats.audio();
     drawStat(.audio, "音频",
-        "音乐", "{}", .{audio.musicCount()},
-        "音效", "{}", .{audio.soundCount()});
+        "音乐", "{}", .{audio.music},
+        "音效", "{}", .{audio.sound});
     drawStat(.volume, "音量",
-        "音乐", "{d:.0}%", .{audio.getMusicVolume() * 100},
-        "音效", "{d:.0}%", .{audio.getSoundVolume() * 100});
+        "音乐", "{d:.0}%", .{zhu.music.getVolume() * 100},
+        "音效", "{d:.0}%", .{zhu.sound.getVolume() * 100});
     // zig fmt: on
 }
 

@@ -4,10 +4,10 @@
 //! FM 包络、波形参考 Opal，Win9x 音高和音量模型参考 libADLMIDI。
 //! 来源、版权和 MIT 许可见 src/licenses/midi.txt。
 const std = @import("std");
-const audio = @import("../audio.zig");
+const zhu = @import("../zhu.zig");
 const Allocator = std.mem.Allocator;
 
-pub const decoder: audio.MusicDecoder = .{
+pub const decoder: zhu.music.Decoder = .{
     .detect = detect,
     .open = open,
 };
@@ -16,7 +16,7 @@ fn detect(data: []const u8) bool {
     return std.mem.startsWith(u8, data, "MThd");
 }
 
-fn open(gpa: Allocator, data: []const u8, rate: u32) !audio.MusicSource.Custom {
+fn open(gpa: Allocator, data: []const u8, rate: u32) !zhu.music.CustomSource {
     const player = try gpa.create(Player);
     errdefer gpa.destroy(player);
     player.* = try Player.init(gpa, data, rate);
