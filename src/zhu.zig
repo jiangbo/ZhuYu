@@ -152,6 +152,8 @@ pub const music = struct {
     }
 };
 
+/// 播放时按需加载，只有循环音效会等待加载完成后播放。
+/// 一次性音效若需首次触发就能播放，须提前预加载并等到资源就绪。
 pub const sound = struct {
     pub const Handle = audioMod.SoundHandle;
     pub const Option = audioMod.Sound.Option;

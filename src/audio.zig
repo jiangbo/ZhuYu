@@ -488,16 +488,19 @@ pub fn playSound(path: []const u8) void {
     _ = playSoundOption(path, .{});
 }
 
-/// 音频未启用、资源等待重试或没有空闲音效槽位时返回 null。
+/// 加载中只有循环音效会预留槽位，一次性音效跳过本次播放并返回 null。
+/// 音频未启用、资源等待重试或没有空闲音效槽位时也返回 null。
 pub fn playSoundOption(path: []const u8, option: Sound.Option) ?SoundHandle {
     if (!sk.audio.isvalid()) return null;
     std.debug.assert(std.math.isFinite(option.pitch) and option.pitch > 0);
 
+    const id = fetch.id(path);
+    const source = loadSound(path, id) catch return null;
+    if (source == null and !option.loop) return null;
+
     var opt = option;
     opt.left = std.math.clamp(opt.left, 0.0, 1.0);
     opt.right = std.math.clamp(opt.right, 0.0, 1.0);
-    const id = fetch.id(path);
-    const source = loadSound(path, id) catch return null;
 
     soundMutex.lockUncancelable(io);
     defer soundMutex.unlock(io);
@@ -513,7 +516,7 @@ pub fn playSoundOption(path: []const u8, option: Sound.Option) ?SoundHandle {
     return .{ .index = index, .version = soundVersion };
 }
 
-/// 在主线程启动或取消等待同一资源的全部音效。
+/// 在主线程启动或取消等待同一资源的循环音效。
 fn soundLoaded(index: u64, path: [:0]const u8, result: fetch.Result) void {
     const assetId: fetch.Id = @intCast(index);
     const source = if (result) |content| content.sound else |_| null;
