@@ -50,7 +50,7 @@ const Config = struct {
     actions: ?std.zig.Zoir.Node.Index = null,
     font: ?struct {
         font: String,
-        input: ?String = null,
+        inputs: []const String = &.{},
         all: bool = false,
         size: u16,
         // 合入图集时固定使用 atlas.maxSize，忽略下面的 maxSize 和 fixed。
@@ -62,7 +62,7 @@ const Config = struct {
     // MSDF 流水线作用于整个纹理视图，字体页始终独立加载。
     msdf: ?struct {
         font: String,
-        input: ?String = null,
+        inputs: []const String = &.{},
         exe: String = "msdf-atlas-gen",
         size: u16,
         maxSize: u32 = 1024,
@@ -160,7 +160,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) !void {
         const shared = if (f.inAtlas) config.atlas else null;
         fontStep = try font.addStep(b, dep, .{
             .font = f.font,
-            .input = f.input,
+            .inputs = f.inputs,
             .all = f.all,
             .size = f.size,
             .maxSize = if (shared) |a| a.maxSize else f.maxSize,
@@ -175,7 +175,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) !void {
     if (config.msdf) |f| {
         fontStep = msdf.addStep(b, dep, .{
             .font = f.font,
-            .input = f.input,
+            .inputs = f.inputs,
             .exe = f.exe,
             .size = f.size,
             .maxSize = f.maxSize,

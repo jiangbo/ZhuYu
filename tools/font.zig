@@ -7,7 +7,7 @@ const Build = std.Build;
 
 pub const Options = struct {
     font: []const u8,
-    input: ?[]const u8 = null,
+    inputs: []const []const u8 = &.{},
     all: bool = false,
     size: u16, // 每 em 的像素数。
     maxSize: u32 = 1024,

@@ -9,7 +9,7 @@ const Dependency = Build.Dependency;
 // 游戏配置字体生成，路径以游戏项目为起点。
 pub const Options = struct {
     font: []const u8,
-    input: ?[]const u8 = null, // 原文文件或目录，额外包含 ASCII 和引擎统计文字。
+    inputs: []const []const u8 = &.{}, // 原文文件或目录，额外包含 ASCII 和引擎统计文字。
     exe: []const u8 = "msdf-atlas-gen",
     size: u16,
     maxSize: u32 = 1024, // 单页自动取尺寸，分页后每页使用此宽高。

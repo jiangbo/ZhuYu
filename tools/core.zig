@@ -615,7 +615,7 @@ pub fn collectChars(b: *Build, dep: *Dependency, options: anytype) ![]const u21 
     // 默认包含引擎统计界面的文字，不维护重复字表。
     try collectFileChars(dep.builder, &chars, "src/extend/debug.zig");
 
-    if (options.input) |path| {
+    for (options.inputs) |path| {
         const absolute = try b.root.joinString(gpa, path);
         const stat = try cwd.statFile(io, absolute, .{});
         if (stat.kind == .directory) {
