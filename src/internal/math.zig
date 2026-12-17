@@ -67,6 +67,16 @@ pub const Vector2 = extern struct {
         return .{ .x = value, .y = value };
     }
 
+    /// 按角度构造单位方向向量。
+    pub fn fromDegrees(degrees: f32) Vector2 {
+        return fromRadians(std.math.degreesToRadians(degrees));
+    }
+
+    /// 按弧度构造单位方向向量。
+    pub fn fromRadians(radians: f32) Vector2 {
+        return .xy(@cos(radians), @sin(radians));
+    }
+
     pub fn add(self: Vector2, other: Vector2) Vector2 {
         return .{ .x = self.x + other.x, .y = self.y + other.y };
     }
@@ -130,8 +140,11 @@ pub const Vector2 = extern struct {
         return .{ .x = @abs(self.x), .y = @abs(self.y) };
     }
 
+    /// 返回单位方向，长度为零时返回零向量。
     pub fn normalize(self: Vector2) Vector2 {
-        return self.scale(1 / self.length());
+        const len = self.length();
+        if (len == 0) return .zero;
+        return self.scale(1 / len);
     }
 
     pub fn sign(self: Vector2) Vector2 {

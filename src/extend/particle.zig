@@ -379,7 +379,7 @@ pub const Emitter = struct {
         const particle = &self.buffer[self.count];
         particle.* = .{
             .position = origin.add(offset),
-            .velocity = unit(angle).scale(options.speed.pick(random)),
+            .velocity = Vector2.fromRadians(angle).scale(options.speed.pick(random)),
             .origin = origin,
             .life = life,
             .rotation = options.rotation.pick(random),
@@ -394,12 +394,10 @@ pub const Emitter = struct {
         var acceleration = options.acceleration;
         if (options.radial != 0 or options.tangent != 0) {
             const offset = particle.position.sub(particle.origin);
-            if (offset.length2() > 0) {
-                const normal = offset.normalize();
-                const tangent = Vector2.xy(-normal.y, normal.x);
-                acceleration = acceleration.add(normal.scale(options.radial));
-                acceleration = acceleration.add(tangent.scale(options.tangent));
-            }
+            const normal = offset.normalize();
+            const tangent = Vector2.xy(-normal.y, normal.x);
+            acceleration = acceleration.add(normal.scale(options.radial));
+            acceleration = acceleration.add(tangent.scale(options.tangent));
         }
         const damping = options.damping;
         const drag = damping * delta;
@@ -414,14 +412,11 @@ pub const Emitter = struct {
     }
 };
 
-fn unit(angle: f32) Vector2 {
-    return .xy(@cos(angle), @sin(angle));
-}
-
 fn diskOffset(random: std.Random, inner: f32, outer: f32) Vector2 {
     const area = random.float(f32);
     const radius = @sqrt(std.math.lerp(inner * inner, outer * outer, area));
-    return unit(random.float(f32) * (2 * std.math.pi)).scale(radius);
+    const angle = random.float(f32) * (2 * std.math.pi);
+    return Vector2.fromRadians(angle).scale(radius);
 }
 
 fn frameIndex(t: f32, count: usize) usize {
