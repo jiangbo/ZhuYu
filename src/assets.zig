@@ -92,10 +92,6 @@ pub fn getImage(comptime path: []const u8) ?Image {
     return getImageById(comptime fetch.id(path));
 }
 
-pub fn getImageByPath(path: []const u8) ?Image {
-    return getImageById(fetch.id(path));
-}
-
 pub fn getImageById(imageId: fetch.Id) ?Image {
     if (imageCache.get(imageId)) |image| return image;
     return if (builtin.is_test) .empty else null;
@@ -556,7 +552,7 @@ fn AnimatorOf(comptime Source: type) type {
 
         pub fn withPaused(self: Self, paused: bool) Self {
             var result = self;
-            if (paused) result.pause() else result.unpause();
+            result.setPaused(paused);
             return result;
         }
 
@@ -572,13 +568,9 @@ fn AnimatorOf(comptime Source: type) type {
             return frames[@min(frames.len - 1, self.index)].index;
         }
 
-        /// 暂停时间推进和事件消费，保留尚未取出的帧事件。
-        pub fn pause(self: *Self) void {
-            if (!self.isFinished()) self.state.paused = true;
-        }
-
-        pub fn unpause(self: *Self) void {
-            self.state.paused = false;
+        /// 暂停时保留尚未取出的帧事件，已结束的动画不受影响。
+        pub fn setPaused(self: *Self, paused: bool) void {
+            self.state.paused = paused and !self.isFinished();
         }
 
         pub fn isPaused(self: *const Self) bool {

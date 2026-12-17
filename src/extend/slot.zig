@@ -2,6 +2,7 @@
 const std = @import("std");
 
 const math = @import("../internal/math.zig");
+const platform = @import("../internal/platform.zig");
 const batch = @import("../batch.zig");
 const graphics = @import("../graphics.zig");
 const text = @import("../text.zig");
@@ -629,7 +630,7 @@ pub fn BagView(Bag: type) type {
 
         /// 每帧更新面板按钮、拖动、槽位拖放与点击；直接更新 bag 并返回点击结果。
         pub fn update(self: *Self, bag: *Bag) ?Click {
-            self.updatedFrame = window.frameCount;
+            self.updatedFrame = platform.frameCount();
             self.hoveredSlot = null;
             const useButtons = self.bagVisible and !self.drag.active();
             const origin = self.bag.position;
@@ -820,7 +821,7 @@ pub fn BagView(Bag: type) type {
 
         /// 本帧已更新且未处于拖拽或按住状态（适合显示 Tooltip 等悬停反馈）。
         pub fn idle(self: Self) bool {
-            return !self.busy() and self.updatedFrame == window.frameCount;
+            return !self.busy() and self.updatedFrame == platform.frameCount();
         }
 
         /// 返回本帧取得鼠标悬停的槽位。交互期间返回 null。

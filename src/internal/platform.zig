@@ -1,4 +1,4 @@
-//! 平台实现选择与共用的适配逻辑。
+//! 平台适配与引擎共用的运行环境。
 const std = @import("std");
 const builtin = @import("builtin");
 const sk = @import("sokol");
@@ -17,6 +17,7 @@ const print = core.format;
 var io: Io = undefined;
 var gpa: Allocator = undefined;
 var counter: ?core.Counter = null;
+var frame: u64 = 0;
 
 pub const isMobile = builtin.os.tag == .ios or builtin.abi.isAndroid();
 pub const isWeb = builtin.os.tag == .emscripten;
@@ -434,12 +435,14 @@ pub const DateTime = extern struct {
     }
 };
 
-// POSIX 平台在启动时读取时区设置。
-/// 保存平台共用的 IO 和统计分配器，按需初始化用户数据存储。
+/// 初始化公共运行环境和随机数生成器，按需设置用户数据目录。
 pub fn setup(info: Init, dir: ?[]const u8) Allocator {
     assert(counter == null);
     counter = core.Counter.init(info.gpa);
     io, gpa = .{ info.io, counter.?.allocator() };
+    var seed: u64 = undefined;
+    io.random(std.mem.asBytes(&seed));
+    random.init(seed);
     if (dir) |name| {
         storage.dataPath = backend.dataPath(info, name, &storage.pathBuffer);
     }
@@ -449,6 +452,57 @@ pub fn setup(info: Init, dir: ?[]const u8) Allocator {
     }
     return gpa;
 }
+
+/// 当前帧号，首帧开始前为 0。
+pub fn frameCount() u64 {
+    return frame;
+}
+
+pub fn advanceFrame() void {
+    frame +%= 1;
+}
+
+pub const random = struct {
+    var prng: std.Random.DefaultPrng = undefined;
+
+    pub fn init(seed: u64) void {
+        prng = .init(seed);
+    }
+
+    fn get() std.Random {
+        return prng.random();
+    }
+
+    pub fn float(min: f32, max: f32) f32 {
+        return get().float(f32) * (max - min) + min;
+    }
+
+    pub fn int(T: type, min: T, max: T) T {
+        return get().intRangeLessThan(T, min, max);
+    }
+
+    /// 只采样一次，返回 [min, max) 内的整数，分布可能有偏。
+    pub fn intBiased(T: type, min: T, max: T) T {
+        return get().intRangeLessThanBiased(T, min, max);
+    }
+
+    pub fn intMost(T: type, min: T, max: T) T {
+        return get().intRangeAtMost(T, min, max);
+    }
+
+    /// 只采样一次，返回 [min, max] 内的整数，分布可能有偏。
+    pub fn intMostBiased(T: type, min: T, max: T) T {
+        return get().intRangeAtMostBiased(T, min, max);
+    }
+
+    pub fn enumValue(comptime EnumType: type) EnumType {
+        return get().enumValue(EnumType);
+    }
+
+    pub fn boolean() bool {
+        return get().boolean();
+    }
+};
 
 pub const MemoryStats = struct {
     used: usize, // 当前分配的字节数。

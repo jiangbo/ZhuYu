@@ -49,25 +49,23 @@ pub const assets = struct {
     pub const id = fetchMod.id;
     pub const addPack = fetchMod.addPack;
 
-    pub const load = fetchMod.loadFile;
-    pub const tryLoad = fetchMod.tryLoadFile;
+    pub const loadFile = fetchMod.loadFile;
+    pub const tryLoadFile = fetchMod.tryLoadFile;
 
     pub const ImageOption = graphicsMod.ImageOption;
-    pub const loadImage = graphicsMod.loadImage;
+    pub const loadImagePath = graphicsMod.loadImage;
     /// 按清单名称加载独立 PNG，使用构建时记录的像素尺寸。
-    pub fn loadImageByName(comptime name: FileName, option: ImageOption) Image {
+    pub fn loadImage(comptime name: FileName, option: ImageOption) Image {
         const size = comptime assetsMod.imageSize(name);
-        return loadImage(path(name), size, option);
+        return loadImagePath(path(name), size, option);
     }
 
     pub const loadAtlas = graphicsMod.atlas.load;
     pub const staticAtlas = assetsMod.atlas.getStatic;
-    pub const getImageByPath = assetsMod.getImageByPath;
-    pub const getImageById = assetsMod.getImageById;
 
     pub const LoadStats = fetchMod.Stats;
     /// 主线程查询。游戏用 loading 和 failed 判断是否就绪，二者均为零即可。
-    /// 外置包计入普通加载进度。tryLoad 只计入调试用的 totalLoaded。
+    /// 外置包计入普通加载进度。tryLoadFile 只计入调试用的 totalLoaded。
     pub const queryLoadStats = fetchMod.queryStats;
     /// 主线程按失败顺序取路径，索引小于 queryLoadStats().failed。
     /// 返回值借用到下一次 retry() 或引擎销毁为止。
@@ -96,6 +94,7 @@ pub const touch = struct {
 
 pub const text = struct {
     pub const setDefaultSnap = textMod.setDefaultSnap;
+    pub const cacheVersion = textMod.cacheVersion;
     pub const String = textMod.String;
     pub const Option = textMod.Option;
     pub const Line = textMod.Line;
@@ -138,8 +137,7 @@ pub const music = struct {
     pub const CustomSource = audioMod.MusicSource.Custom;
     pub const fetchPath = audioMod.fetchMusic;
     pub const playPath = audioMod.playMusic;
-    pub const pause = audioMod.pauseMusic;
-    pub const unpause = audioMod.unpauseMusic;
+    pub const setPaused = audioMod.setMusicPaused;
     pub const stop = audioMod.stopMusic;
     pub const getState = audioMod.getMusicState;
     pub const getVolume = audioMod.getMusicVolume;
@@ -240,7 +238,7 @@ pub const Rect = mathMod.Rect;
 pub const Circle = mathMod.Circle;
 pub const RoundRect = mathMod.RoundRect;
 pub const Shape = mathMod.Shape;
-pub const random = core.random;
+pub const random = platform.random;
 pub const dateTimeBufferSize = platform.dateTimeBufferSize;
 
 pub const isMobile = platform.isMobile;
@@ -262,6 +260,7 @@ pub const getImage = assetsMod.getImage;
 /// 绘制前设置已登记视图的流水线，传入 null 恢复默认值。
 pub const setViewPipeline = graphicsMod.setViewPipeline;
 pub const localTime = platform.localTime;
+pub const frameCount = platform.frameCount;
 pub const timestamp = platform.timestamp;
 pub const now = platform.now;
 pub const panic = std.debug.panic;
@@ -285,10 +284,6 @@ pub fn setup(info: std.process.Init, option: SetupOption) void {
     textMod.setup(gpa);
     window.key.mayNotHave = platform.mayNotHaveKeyboard();
     if (window.key.mayNotHave) window.lastDevice = .touch;
-
-    var seed: u64 = undefined;
-    info.io.random(std.mem.asBytes(&seed));
-    core.random.init(seed);
 }
 
 test "compile zhu modules" {

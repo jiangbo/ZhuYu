@@ -167,7 +167,7 @@ var frameTime: f64 = 0;
 
 const textOption = text.Option{ .color = .rgba(219, 227, 230, 245) };
 var cache: struct {
-    fontSize: f32 = 0,
+    cacheVersion: u64 = 0,
     width: f32 = undefined,
     lineHeight: f32 = undefined,
     leftX: f32 = undefined,
@@ -191,7 +191,7 @@ pub fn draw(option: Option) void {
     if (!enabled) return;
     const time = sk.time.now();
     defer cache.panelCost = sk.time.since(time);
-    const frame = window.frameCount;
+    const frame = platform.frameCount();
 
     var statsChanged = frame != last + 1;
     if (statsChanged) {
@@ -214,11 +214,10 @@ pub fn draw(option: Option) void {
 
     const padding = Vector2.xy(10, 9);
     const origin = option.position.add(padding);
-    const fontChanged = cache.fontSize != text.fontStats.size;
-    const cacheInvalid = cache.count == 0 or fontChanged;
-    const refresh = statsChanged or cacheInvalid;
+    const version = text.cacheVersion();
+    const refresh = statsChanged or cache.count == 0 or cache.cacheVersion != version;
     if (refresh) {
-        cache.fontSize = text.fontStats.size;
+        cache.cacheVersion = version;
         const labelWidth = text.measure("窗口", textOption).x;
         const gap = 12;
         cache.width = batch.queryViewState().size.x - option.position.x * 2;

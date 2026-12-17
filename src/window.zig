@@ -9,6 +9,7 @@ const graphics = @import("graphics.zig");
 const assets = @import("assets.zig");
 const fetch = @import("internal/fetch.zig");
 const audio = @import("audio.zig");
+const text = @import("text.zig");
 const camera = @import("camera.zig");
 const Camera = camera.Camera;
 const touch = @import("touch.zig");
@@ -164,10 +165,12 @@ fn beginFrame() f32 {
         const current = camera.pixel.viewRect();
         viewChanged = resized or !std.meta.eql(previous, current);
     }
-    frameCount +%= 1;
+    platform.advanceFrame();
+    const delta: f32 = @floatCast(sk.app.frameDuration());
+    text.update(delta);
     fetch.update();
     updateInput(viewChanged);
-    return @floatCast(sk.app.frameDuration());
+    return delta;
 }
 
 fn endFrame(start: u64) void {
@@ -177,7 +180,7 @@ fn endFrame(start: u64) void {
 }
 
 fn windowDeinit() void {
-    @import("text.zig").deinit();
+    text.deinit();
     fetch.deinit();
     assets.deinit();
     graphics.deinit();
@@ -251,7 +254,6 @@ pub fn handleEvent(ev: *const Event) void {
     }
 }
 
-pub var frameCount: u64 = 0; // 当前帧号，从 1 开始。
 pub var frameCost: u64 = 0; // 上一帧回调耗时，单位为计时器 tick。
 
 // 返回界面单位到渲染像素的倍率。
@@ -419,7 +421,7 @@ pub const testing = if (builtin.is_test) struct {
     pub const setAction = action.setHeld;
 
     pub fn beginInput() void {
-        frameCount +%= 1;
+        platform.advanceFrame();
         updateInput(resized);
     }
 

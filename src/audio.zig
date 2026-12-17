@@ -385,15 +385,7 @@ fn startPendingMusic() void {
     music.pending = null;
 }
 
-pub fn pauseMusic() void {
-    setMusicPaused(true);
-}
-
-pub fn unpauseMusic() void {
-    setMusicPaused(false);
-}
-
-fn setMusicPaused(value: bool) void {
+pub fn setMusicPaused(value: bool) void {
     if (!sk.audio.isvalid()) return;
     musicMutex.lockUncancelable(io);
     defer musicMutex.unlock(io);

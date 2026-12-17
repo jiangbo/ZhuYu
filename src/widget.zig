@@ -2,6 +2,7 @@ const std = @import("std");
 
 const core = @import("internal/core.zig");
 const math = @import("internal/math.zig");
+const platform = @import("internal/platform.zig");
 const window = @import("window.zig");
 const touch = @import("touch.zig");
 const camera = @import("camera.zig");
@@ -214,7 +215,7 @@ pub const ClickButton = struct {
 
     /// 返回按钮本帧是否取得鼠标悬停。
     pub fn hovered(self: ClickButton) bool {
-        return self.hoverFrame == window.frameCount;
+        return self.hoverFrame == platform.frameCount();
     }
 
     pub fn draw(self: ClickButton) void {
@@ -247,7 +248,7 @@ fn clipped(area: anytype, clip: ?Rect) HitArea(@TypeOf(area)) {
 }
 
 fn takeHoverFrame(area: anytype) ?u64 {
-    return if (window.mouse.takeHover(area)) window.frameCount else null;
+    return if (window.mouse.takeHover(area)) platform.frameCount() else null;
 }
 
 // 用按下时的位置命中，避免从区域外滑进来的触点触发按钮。
@@ -409,7 +410,7 @@ pub const Slider = struct {
 
     /// 返回滑块本帧是否取得鼠标悬停。
     pub fn hovered(self: Slider) bool {
-        return self.hoverFrame == window.frameCount;
+        return self.hoverFrame == platform.frameCount();
     }
 
     /// 返回滑块手柄的绘制与命中矩形。
@@ -573,7 +574,7 @@ pub const Scroll = struct {
         if (self.barRect()) |thumb| {
             const area = clipped(self.bar.?.track, clip);
             if (mouse.takeHover(area) and mouse.hover(thumb)) {
-                self.barHoverFrame = window.frameCount;
+                self.barHoverFrame = platform.frameCount();
             }
         }
         return self.offset != before;
@@ -672,7 +673,7 @@ pub const Scroll = struct {
         const thumb = self.barRect() orelse return;
         const style = bar.style;
         style.track.draw(rectShape(bar.track, style.radius), null);
-        const hovered = self.barHoverFrame == window.frameCount;
+        const hovered = self.barHoverFrame == platform.frameCount();
         const hoverPaint = style.thumbHover orelse style.thumb;
         const paint = if (self.dragBar) style.thumbPressed orelse hoverPaint //
         else if (hovered) hoverPaint else style.thumb;

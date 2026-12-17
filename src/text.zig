@@ -42,6 +42,18 @@ pub fn setup(allocator: std.mem.Allocator) void {
     gpa = allocator;
 }
 
+// 窗口应用画面缩放后、交付资源和游戏帧回调前统一更新。
+pub fn update(delta: f32) void {
+    if (options.font == .static or !DynamicFont.atlasImage.isValid()) return;
+    DynamicFont.updateSize(delta);
+    if (DynamicFont.full) DynamicFont.clearCache();
+}
+
+/// 复用文字顶点前比较版本号，版本变化时重新生成顶点。静态字体始终返回 0。
+pub fn cacheVersion() u64 {
+    return if (options.font == .static) 0 else DynamicFont.version;
+}
+
 // 释放字体描述和动态字形缓存，图集纹理由 assets 管理。
 pub fn deinit() void {
     if (options.font == .static) {
@@ -450,10 +462,6 @@ pub const system = if (options.font == .system) struct {
         fontStats.name = if (len > 0) nameBuffer[0..len] else config.family;
         DynamicFont.init(atlas, config);
     }
-
-    /// 在本帧首次测量或绘制前更新字号，delta 为本帧经过的秒数。
-    /// 跳过更新后再次调用时，按当前缩放重新计算目标字号。
-    pub const update = DynamicFont.update;
 } else struct {};
 
 pub const custom = if (options.font == .custom) struct {
@@ -488,7 +496,7 @@ pub const custom = if (options.font == .custom) struct {
 
     var source: Source = undefined;
 
-    /// 借用字体实例和名称，游戏在最后一次使用文字后自行释放。
+    /// 借用字体实例和名称，窗口在每帧开始时自动更新字号，游戏在清理回调中释放。
     /// 回调只在主线程执行。共享图集时传入 graphics.writableImage(image) 指定首个可写层。
     pub fn init(atlas: Image, src: Source, config: custom.Option) void {
         std.debug.assert(!DynamicFont.atlasImage.isValid());
@@ -496,10 +504,6 @@ pub const custom = if (options.font == .custom) struct {
         fontStats.name = config.name;
         DynamicFont.init(atlas, config);
     }
-
-    /// 在本帧首次测量或绘制前更新字号，delta 为本帧经过的秒数。
-    /// 跳过更新后再次调用时，按当前缩放重新计算目标字号。
-    pub const update = DynamicFont.update;
 
     fn resize(pixelSize: f32) Metrics {
         return source.vtable.resize(source.ptr, pixelSize);
@@ -527,6 +531,9 @@ const DynamicFont = struct {
     var lineHeight: f32 = 18;
     var atlasImage: Image = .empty;
     var cache: std.AutoHashMapUnmanaged(u32, Glyph) = .empty;
+    var cacheFrame: u64 = 0;
+    var full: bool = false;
+    var version: u64 = 0;
     var buffer: platform.font.Buffer = .{ .allocator = undefined };
     var layer: i32 = 0;
     var x: i32 = 1;
@@ -544,8 +551,8 @@ const DynamicFont = struct {
         resize(targetSize());
     }
 
-    fn update(delta: f32) void {
-        std.debug.assert(atlasImage.isValid() and delta >= 0);
+    fn updateSize(delta: f32) void {
+        std.debug.assert(delta >= 0);
         const target = targetSize();
         if (target != fontStats.size) {
             if (pending == null or pending.?.size != target) {
@@ -571,12 +578,19 @@ const DynamicFont = struct {
         // 按字号和两侧边框预留像素缓冲，遇到更大的字形时再扩容。
         const cell: usize = @intFromFloat(@ceil(pixelSize) + 2);
         _ = buffer.reserve(cell * cell * 4);
+        fontStats.size = pixelSize;
+        fontStats.capacity = estimateGlyphCount(cell);
+        clearCache();
+    }
+
+    fn clearCache() void {
+        cacheFrame = platform.frameCount();
+        full = false;
+        version +%= 1;
         layer = atlasImage.layer;
         x, y, rowHeight = .{ 1, 1, 0 };
         cache.clearRetainingCapacity();
-        fontStats.size = pixelSize;
         fontStats.count = 0;
-        fontStats.capacity = estimateGlyphCount(cell);
     }
 
     fn findGlyph(code: u32) Glyph {
@@ -588,13 +602,16 @@ const DynamicFont = struct {
         const char = backend.pixels(code, &buffer);
         // 图集保留实际像素，排版用的偏移、尺寸和前进距离换算为逻辑单位。
         const factor = size / fontStats.size;
+        const advance = char.advance * factor;
+        const image = packImage(buffer.data, char.rect.size) orelse
+            return .{ .image = .empty, .rect = .zero, .advance = advance };
         const item = Glyph{
-            .image = packImage(buffer.data, char.rect.size),
+            .image = image,
             .rect = .{
                 .min = char.rect.min.addY(metrics.ascent).scale(factor),
                 .size = char.rect.size.scale(factor),
             },
-            .advance = char.advance * factor,
+            .advance = advance,
         };
         cache.put(gpa, code, item) catch core.oom();
         fontStats.count = cache.count();
@@ -612,7 +629,7 @@ const DynamicFont = struct {
     }
 
     // 每个字形包含一像素透明边框，当前层装满后使用下一层。
-    fn packImage(pixels: []const u8, imageSize: Vector2) Image {
+    fn packImage(pixels: []const u8, imageSize: Vector2) ?Image {
         // 空字形只参与排版，不占用图集和上传缓冲。
         if (imageSize.x == 0 or imageSize.y == 0) return .empty;
         std.debug.assert(atlasImage.isValid());
@@ -625,14 +642,20 @@ const DynamicFont = struct {
         const w = width + 2;
         const h = height + 2;
         if (w > atlasWidth or h > atlasHeight) @panic("glyph exceeds atlas size");
+        if (full) return null;
         if (x + width + 1 > atlasWidth) {
             x = 1;
             y += rowHeight + 2;
             rowHeight = 0;
         }
         if (y + height + 1 > atlasHeight) {
-            if (layer + 1 == sk.gfx.queryImageNumSlices(texture))
-                @panic("font atlas layer limit exceeded");
+            if (layer + 1 == sk.gfx.queryImageNumSlices(texture)) {
+                if (cacheFrame == platform.frameCount())
+                    @panic("font atlas cannot hold all glyphs in one frame");
+                // 本帧已提交的顶点仍引用旧字形，下一帧再复用图集。
+                full = true;
+                return null;
+            }
             layer += 1;
             x, y = .{ 1, 1 };
             rowHeight = 0;

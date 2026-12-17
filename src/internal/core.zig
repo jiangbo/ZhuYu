@@ -1,4 +1,4 @@
-//! 引擎共用的内存、计时、枚举与随机数工具。
+//! 引擎共用的内存、计时、枚举与噪声工具。
 const std = @import("std");
 
 pub fn oom() noreturn {
@@ -113,7 +113,8 @@ pub const Timer = struct {
     }
 
     pub fn update(self: *Timer, delta: f32) void {
-        if (self.elapsed < self.duration) self.elapsed += delta;
+        std.debug.assert(delta >= 0);
+        self.elapsed = @min(self.elapsed + delta, self.duration);
     }
 
     pub fn updateRunning(self: *Timer, delta: f32) bool {
@@ -121,10 +122,12 @@ pub const Timer = struct {
         return self.isRunning();
     }
 
+    /// 跨过一个或多个周期时返回 true，保留最后一个周期内的余时。
     pub fn updateLooped(self: *Timer, delta: f32) bool {
+        std.debug.assert(self.duration > 0 and delta >= 0);
         self.elapsed += delta;
         if (self.elapsed < self.duration) return false;
-        self.elapsed -= self.duration;
+        self.elapsed = @mod(self.elapsed, self.duration);
         return true;
     }
 
@@ -132,13 +135,19 @@ pub const Timer = struct {
         return self.elapsed < self.duration;
     }
 
+    /// 返回已完整经过的步数，计时结束时也计入最后一个完整步长。
     pub fn stepIndex(self: *const Timer, step: f32) usize {
         std.debug.assert(step > 0);
         return @intFromFloat(self.elapsed / step);
     }
 
+    pub fn isEvenStep(self: *const Timer, step: f32) bool {
+        return self.stepIndex(step) & 1 == 0;
+    }
+
     pub fn progress(self: *const Timer) f32 {
-        return @min(self.elapsed / self.duration, 1);
+        if (!self.isRunning()) return 1;
+        return self.elapsed / self.duration;
     }
 
     /// 返回当前缓动进度，不推进计时器。部分曲线的结果可超出 0～1。
@@ -480,48 +489,6 @@ pub const enums = struct {
             if (keys.next()) |tag| @compileError(print("missing key {any}", .{tag}));
             break :blk result;
         };
-    }
-};
-
-pub const random = struct {
-    var prng: std.Random.DefaultPrng = undefined;
-
-    pub fn init(seed: u64) void {
-        prng = .init(seed);
-    }
-
-    fn get() std.Random {
-        return prng.random();
-    }
-
-    pub fn float(min: f32, max: f32) f32 {
-        return get().float(f32) * (max - min) + min;
-    }
-
-    pub fn int(T: type, min: T, max: T) T {
-        return get().intRangeLessThan(T, min, max);
-    }
-
-    /// 只采样一次，返回 [min, max) 内的整数，分布可能有偏。
-    pub fn intBiased(T: type, min: T, max: T) T {
-        return get().intRangeLessThanBiased(T, min, max);
-    }
-
-    pub fn intMost(T: type, min: T, max: T) T {
-        return get().intRangeAtMost(T, min, max);
-    }
-
-    /// 只采样一次，返回 [min, max] 内的整数，分布可能有偏。
-    pub fn intMostBiased(T: type, min: T, max: T) T {
-        return get().intRangeAtMostBiased(T, min, max);
-    }
-
-    pub fn enumValue(comptime EnumType: type) EnumType {
-        return get().enumValue(EnumType);
-    }
-
-    pub fn boolean() bool {
-        return get().boolean();
     }
 };
 

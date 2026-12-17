@@ -58,8 +58,8 @@ pub const Capture = struct {
     fn get(self: Capture) ?*const Point {
         const point = &(slots[self.index] orelse return null);
         // 跳过更新可能漏掉新触点的 began，旧跟踪无法确认槽位归属。
-        if (!point.captured or window.frameCount -% self.frame > 1) return null;
-        if (point.began and window.frameCount != self.frame) return null;
+        if (!point.captured or platform.frameCount() -% self.frame > 1) return null;
+        if (point.began and platform.frameCount() != self.frame) return null;
         return point;
     }
 
@@ -76,7 +76,7 @@ pub const Capture = struct {
     /// 每帧读取同一次按压，松开和取消的触点仍可读取到帧末。
     pub fn update(self: *Capture) ?*const Point {
         const point = self.get() orelse return null;
-        self.frame = window.frameCount;
+        self.frame = platform.frameCount();
         return point;
     }
 };
@@ -154,7 +154,7 @@ pub const gesture = struct {
     fn capturePinch() void {
         switch (pinchTrack) {
             .active => return,
-            .idle => |frame| if (frame == window.frameCount) return,
+            .idle => |frame| if (frame == platform.frameCount()) return,
         }
 
         var first: ?usize = null;
@@ -304,7 +304,7 @@ pub fn capture(index: usize) ?Capture {
 fn claim(index: usize) Capture {
     slots[index].?.captured = true;
     if (index == mouseIndex) window.key.block(&.{.MOUSE_LEFT});
-    return .{ .index = index, .frame = window.frameCount };
+    return .{ .index = index, .frame = platform.frameCount() };
 }
 
 // 根据系统触点 ID 查找真实触点，不搜索鼠标槽位。
@@ -457,7 +457,7 @@ pub fn resetInput() void {
     moved = false;
     gesture.clearSingle();
     gesture.track, gesture.lastTap = .{ null, null };
-    if (hasTouch) gesture.resetPinch(window.frameCount);
+    if (hasTouch) gesture.resetPinch(platform.frameCount());
 }
 
 /// 可在方向按钮和摇杆之间切换的触屏手柄。配置和交互状态由实例持有。
@@ -541,7 +541,7 @@ pub const Gamepad = struct {
         previous: ButtonSet = .empty,
 
         fn update(self: *ButtonState, next: ButtonSet) void {
-            const frame = window.frameCount;
+            const frame = platform.frameCount();
             if (self.frame != frame) {
                 self.previous = if (self.frame == frame -% 1) self.held else .empty;
             }
@@ -576,20 +576,20 @@ pub const Gamepad = struct {
     /// 查询当帧状态。摇杆方向由 updateStick 更新。
     pub fn held(self: *const Gamepad, role: Button) bool {
         const state = self.stateFor(role);
-        return state.frame == window.frameCount and
+        return state.frame == platform.frameCount() and
             state.held.contains(role);
     }
 
     pub fn pressed(self: *const Gamepad, role: Button) bool {
         const state = self.stateFor(role);
-        return state.frame == window.frameCount and
+        return state.frame == platform.frameCount() and
             state.held.contains(role) and
             !state.previous.contains(role);
     }
 
     pub fn released(self: *const Gamepad, role: Button) bool {
         const state = self.stateFor(role);
-        return state.frame == window.frameCount and
+        return state.frame == platform.frameCount() and
             state.previous.contains(role) and
             !state.held.contains(role);
     }
@@ -648,7 +648,7 @@ pub const Gamepad = struct {
 
     /// 读取当帧的摇杆方向和力度，死区内返回零。
     pub fn stickValue(self: *const Gamepad) Vector2 {
-        if (self.stickState.frame != window.frameCount) return .zero;
+        if (self.stickState.frame != platform.frameCount()) return .zero;
         const shift = self.stickOffset() orelse return .zero;
         const deadZone = self.stick.deadZone;
         const range = self.stick.radius - deadZone;
@@ -788,7 +788,7 @@ pub const Gamepad = struct {
 
     /// 切换到手柄视口，返回的旧状态可用 batch.useViewState 恢复。
     pub fn begin(self: *const Gamepad) ?batch.ViewState {
-        const frame = window.frameCount;
+        const frame = platform.frameCount();
         const buttonsUpdated = self.buttonState.frame == frame;
         if (!buttonsUpdated and self.stickState.frame != frame) return null;
         const size = window.size();
@@ -807,7 +807,7 @@ pub const Gamepad = struct {
     }
 
     pub fn drawImage(self: *const Gamepad) void {
-        if (self.buttonState.frame == window.frameCount) {
+        if (self.buttonState.frame == platform.frameCount()) {
             for (std.enums.values(Button)) |role| {
                 const option = self.buttons.get(role);
                 if (!self.visible(role, option)) continue;
@@ -820,7 +820,7 @@ pub const Gamepad = struct {
                 } else self.drawShape(shape, down);
             }
         }
-        if (self.stickState.frame != window.frameCount) return;
+        if (self.stickState.frame != platform.frameCount()) return;
         const active = self.stick.active orelse return;
         var shift = active.offset;
         const radius = self.stick.radius;
@@ -835,7 +835,7 @@ pub const Gamepad = struct {
 
     /// 绘制按钮文字，文字流水线由调用方设置。
     pub fn drawText(self: *const Gamepad) void {
-        if (self.buttonState.frame != window.frameCount) return;
+        if (self.buttonState.frame != platform.frameCount()) return;
         for (std.enums.values(Button)) |role| {
             const option = self.buttons.get(role);
             if (!self.visible(role, option)) continue;
