@@ -185,6 +185,7 @@ pub fn draw(option: Option) void {
     const time = zhu.time.now();
     defer cache.panelCost = zhu.time.since(time);
     const frame = zhu.frameCount();
+    const elapsed = zhu.time.diff(time, start);
 
     var statsChanged = frame != last + 1;
     if (statsChanged) {
@@ -192,9 +193,10 @@ pub fn draw(option: Option) void {
         cache.textCount = null;
         cache.panelDraws = 0;
         cache.panelCost = 0;
-    } else if (zhu.time.diff(time, start) >= std.time.ns_per_s) {
+    } else if (elapsed >= std.time.ns_per_s) {
         statsChanged = true;
-        fps = frame - fpsFrame;
+        const frames: f64 = @floatFromInt(frame - fpsFrame);
+        fps = @intFromFloat(@round(frames / zhu.time.sec(elapsed)));
         start, fpsFrame = .{ time, frame };
     }
     last = frame;

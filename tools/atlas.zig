@@ -202,7 +202,7 @@ const Scan = struct {
     gpa: std.mem.Allocator,
     maxSize: u32,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
-    ids: core.AssetIds = .{},
+    ids: core.HashNames = .{},
 
     fn file(self: *Scan, dir: std.Io.Dir, entry: core.ImageEntry) !void {
         const path = entry.path;
@@ -323,7 +323,7 @@ pub fn convert(
     options: Options,
     listed: ?core.Manifest,
     serializer: *std.zon.Serializer,
-) !core.AssetIds {
+) !core.HashNames {
     if (options.pngquant) |q| try q.validate();
     const cwd = std.Io.Dir.cwd();
     var input = try cwd.openDir(io, options.input, .{ .iterate = true });
@@ -426,7 +426,7 @@ fn scanFiles(
 
 // 两种输出共用本次装箱结果。
 const AtlasOutput = struct {
-    ids: *core.AssetIds,
+    ids: *core.HashNames,
     serializer: *std.zon.Serializer,
     options: Options,
     entries: []const Entry,

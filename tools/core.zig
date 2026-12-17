@@ -131,30 +131,30 @@ pub fn validPath(path: []const u8) bool {
     return true;
 }
 
-// 用运行时的资源 ID 检查路径。借用路径直到本次构建结束。
-pub const AssetIds = struct {
-    const assets = @import("zhu").assets;
-    const Id = assets.Id;
+// 同一张表内不同名称不能共用哈希。名称借用到本次构建结束。
+pub const HashNames = struct {
+    const zhu = @import("zhu");
+    const Hash = zhu.Hash;
     const Mode = enum { unique, shared };
 
-    paths: std.AutoHashMapUnmanaged(Id, []const u8) = .empty,
+    names: std.AutoHashMapUnmanaged(Hash, []const u8) = .empty,
 
-    pub fn add(self: *AssetIds, gpa: Allocator, path: []const u8, mode: Mode) !Id {
-        const id = assets.id(path);
-        const entry = try self.paths.getOrPut(gpa, id);
+    pub fn add(self: *HashNames, gpa: Allocator, name: []const u8, mode: Mode) !Hash {
+        const hash = zhu.hash(name);
+        const entry = try self.names.getOrPut(gpa, hash);
         if (!entry.found_existing) {
-            entry.value_ptr.* = path;
-            return id;
+            entry.value_ptr.* = name;
+            return hash;
         }
 
         const previous = entry.value_ptr.*;
-        if (std.mem.eql(u8, previous, path)) {
-            if (mode == .shared) return id;
-            std.log.err("duplicate asset key: {s}", .{path});
-            return error.DuplicateAssetPath;
+        if (std.mem.eql(u8, previous, name)) {
+            if (mode == .shared) return hash;
+            std.log.err("duplicate name: {s}", .{name});
+            return error.DuplicateName;
         }
-        std.log.err("asset ID collision ({x}): {s}, {s}", .{ id, previous, path });
-        return error.AssetHashConflict;
+        std.log.err("hash collision ({x}): '{s}', '{s}'", .{ hash, previous, name });
+        return error.NameHashConflict;
     }
 };
 

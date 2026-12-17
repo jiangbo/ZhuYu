@@ -14,16 +14,15 @@ const image = @import("image.zig");
 const bin = @import("bin.zig");
 const vorbis = @import("vorbis.zig");
 const Allocator = std.mem.Allocator;
-const oom = @import("core.zig").oom;
+const core = @import("core.zig");
+const oom = core.oom;
 
 const packFooterSize = 12;
 const packTailSize = packFooterSize + @sizeOf(u32);
 const minPackSize = Pack.magic.len + packTailSize;
 
-pub const Id = u32;
-pub fn id(path: []const u8) Id {
-    return std.hash.Fnv1a_32.hash(path);
-}
+pub const Id = core.Hash;
+pub const id = core.hash;
 
 const BytesHandler = fn (u64, []const u8) void;
 const TryLoadHandler = fn (u64, anyerror![]const u8) void;

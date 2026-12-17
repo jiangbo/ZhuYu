@@ -1,6 +1,9 @@
 //! 引擎共用的内存、计时、枚举与噪声工具。
 const std = @import("std");
 
+pub const Hash = u32;
+pub const hash = std.hash.Fnv1a_32.hash;
+
 pub fn oom() noreturn {
     @panic("out of memory");
 }
@@ -508,8 +511,8 @@ pub const noise = struct {
     fn valueAt(index: u32, seed: u32) f32 {
         var bytes: [4]u8 = undefined;
         std.mem.writeInt(u32, &bytes, index, .little);
-        const hash = std.hash.Wyhash.hash(seed, &bytes);
-        const value: f32 = @floatFromInt(hash >> 40);
+        const bits = std.hash.Wyhash.hash(seed, &bytes);
+        const value: f32 = @floatFromInt(bits >> 40);
         return value / 0x1p23 - 1;
     }
 };

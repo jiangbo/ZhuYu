@@ -97,6 +97,7 @@ const Config = struct {
         format: @FieldType(tiled.Options, "format") = .zlib,
         terrain: bool = false,
         includeHiddenLayers: bool = false,
+        stripNames: bool = false,
         mergeTileSets: bool = true,
         tileSetDir: String = "",
     } = null,
@@ -371,6 +372,7 @@ pub fn main(init: std.process.Init) !void {
             .format = t.format,
             .terrain = t.terrain,
             .includeHiddenLayers = t.includeHiddenLayers,
+            .stripNames = t.stripNames,
             .mergeTileSets = t.mergeTileSets,
             .tileSetDir = t.tileSetDir,
         };
@@ -474,7 +476,7 @@ const Output = struct {
     io: std.Io,
     gpa: Allocator,
     files: std.ArrayList(File) = .empty,
-    ids: core.AssetIds = .{},
+    ids: core.HashNames = .{},
 
     // 改名完成后按运行时路径检查，包含未命名文件和多个名称共用的文件。
     fn checkFiles(self: *Output, root: String) !void {

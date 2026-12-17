@@ -135,6 +135,7 @@ pub const LayerEnum = enum { image, tile, object };
 pub const Layer = struct {
     id: u32,
     name: []const u8,
+    hash: zhu.Hash = 0, // 导出时根据原始名称计算，手动构造时可省略。
     image: u32,
     type: LayerEnum,
     visible: bool = true,
@@ -158,6 +159,14 @@ pub const Layer = struct {
 
     pub fn isNamed(self: Layer, name: []const u8) bool {
         return std.mem.eql(u8, self.name, name);
+    }
+
+    pub fn isHash(self: Layer, value: anytype) bool {
+        return self.hash == zhu.toIndex(zhu.Hash, value);
+    }
+
+    pub fn isHashName(self: Layer, comptime name: []const u8) bool {
+        return self.hash == comptime zhu.hash(name);
     }
 
     /// 根据地图瓦片尺寸返回当前 tile 层的网格。
@@ -421,6 +430,7 @@ pub const Object = struct {
     id: u32,
     gid: u32,
     name: []const u8,
+    hash: zhu.Hash = 0, // 导出时根据原始名称计算，手动构造时可省略。
     type: []const u8,
     position: Vector2, // 像素坐标
     size: Vector2, // 像素宽高
@@ -458,6 +468,14 @@ pub const Object = struct {
 
     pub fn isNamed(self: Object, name: []const u8) bool {
         return std.mem.eql(u8, self.name, name);
+    }
+
+    pub fn isHash(self: Object, value: anytype) bool {
+        return self.hash == zhu.toIndex(zhu.Hash, value);
+    }
+
+    pub fn isHashName(self: Object, comptime name: []const u8) bool {
+        return self.hash == comptime zhu.hash(name);
     }
 
     pub fn isType(self: Object, typeName: []const u8) bool {

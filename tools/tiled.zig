@@ -16,6 +16,7 @@ pub const Options = struct {
     format: enum { zon, bin, zlib } = .zon,
     terrain: bool = false, // 是否导出 Wang 地形规则。
     includeHiddenLayers: bool = false, // 是否导出隐藏层。
+    stripNames: bool = false, // 清空图层和对象的名称，保留 hash。
     mergeTileSets: bool = true, // 合并为 tileSet；关闭时保留 TSJ 相对路径。
     tileSetDir: []const u8 = "", // 合并瓦片集相对于 output 的目录。
     name: ?[]const u8 = "tiled", // null 时不注册独立命令。
@@ -82,6 +83,8 @@ pub fn convert(
     var walker = try dir.walk(gpa);
     defer walker.deinit();
 
+    var layerNames: core.HashNames = .{};
+    var objectNames: core.HashNames = .{};
     var tileSets: std.ArrayList(tiled.TileSet) = .empty;
     var maps: std.ArrayList([]const u8) = .empty;
     while (try walker.next(io)) |entry| {
@@ -97,6 +100,9 @@ pub fn convert(
                 .directory = std.fs.path.dirname(path).?,
                 .source = entry.path,
                 .terrain = options.terrain,
+                .stripNames = options.stripNames,
+                .layerNames = &layerNames,
+                .objectNames = &objectNames,
             };
             const content = try dir.readFileAlloc(
                 io,
@@ -138,6 +144,9 @@ pub fn convert(
             .directory = std.fs.path.dirname(path).?,
             .source = relative,
             .includeHiddenLayers = options.includeHiddenLayers,
+            .stripNames = options.stripNames,
+            .layerNames = &layerNames,
+            .objectNames = &objectNames,
         };
         const content = try dir.readFileAlloc(io, relative, gpa, .unlimited);
         const value = try core.parseJson(JsonMap, gpa, relative, content);
@@ -316,8 +325,11 @@ const Convert = struct {
     root: []const u8,
     directory: []const u8,
     source: []const u8,
+    layerNames: *core.HashNames,
+    objectNames: *core.HashNames,
     terrain: bool = false,
     includeHiddenLayers: bool = false,
+    stripNames: bool = false,
 
     // 图片和瓦片集统一使用根目录相对路径，图片 ID 与 atlas 保持一致。
     fn fileId(self: Convert, file: []const u8) !AssetId {
@@ -480,7 +492,8 @@ const Convert = struct {
             if (!old.visible and !self.includeHiddenLayers) continue;
             var layer: tiled.Layer = .{
                 .id = old.id,
-                .name = old.name,
+                .name = if (self.stripNames) "" else old.name,
+                .hash = try self.layerNames.add(self.gpa, old.name, .shared),
                 .image = 0,
                 .type = .tile,
                 .visible = old.visible,
@@ -526,7 +539,8 @@ const Convert = struct {
                 .id = old.id,
                 .gid = old.gid orelse 0,
                 .extend = tiled.TileExtend.fromGid(old.gid orelse 0),
-                .name = old.name,
+                .name = if (self.stripNames) "" else old.name,
+                .hash = try self.objectNames.add(self.gpa, old.name, .shared),
                 .type = old.type,
                 .position = .{ .x = old.x, .y = old.y },
                 .size = .{ .x = old.width, .y = old.height },

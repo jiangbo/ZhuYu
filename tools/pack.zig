@@ -109,7 +109,7 @@ pub fn main(init: std.process.Init) !void {
 
     var entries: std.ArrayList(Entry) = .empty;
     // 写入产物前检查路径哈希，发生冲突时指出两个文件。
-    var ids: core.AssetIds = .{};
+    var ids: core.HashNames = .{};
     files: while (try walker.next(io)) |file| {
         for (options.excludeExtensions) |suffix| {
             if (std.mem.endsWith(u8, file.path, suffix)) continue :files;
