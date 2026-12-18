@@ -41,6 +41,7 @@ pub const decode = struct {
 
 pub const FileName = assetsMod.FileName;
 pub const path = assetsMod.filePath;
+pub const i18n = assetsMod.i18n;
 
 pub const assets = struct {
     pub const Pack = fetchMod.Pack;
@@ -95,6 +96,7 @@ pub const text = struct {
     pub const setDefaultSnap = textMod.setDefaultSnap;
     pub const cacheVersion = textMod.cacheVersion;
     pub const String = textMod.String;
+    pub const Ref = textMod.Ref;
     pub const Shadow = textMod.Shadow;
     pub const Option = textMod.Option;
     pub const Line = textMod.Line;
@@ -102,6 +104,8 @@ pub const text = struct {
     pub const Layout = textMod.Layout;
     pub const drawNumber = textMod.drawNumber;
     pub const drawFmt = textMod.drawFmt;
+    pub const drawNamed = textMod.drawNamed;
+    pub const drawI18n = textMod.drawI18n;
     pub const draw = textMod.draw;
     pub const drawVertices = textMod.drawVertices;
     pub const drawIn = textMod.drawIn;
@@ -305,6 +309,7 @@ pub const Hash = core.Hash;
 pub const hash = core.hash;
 pub const format = core.format;
 pub const formatZ = core.formatZ;
+pub const formatNamed = core.formatNamed;
 pub const toIndex = core.toIndex;
 pub const readInt = core.readInt;
 

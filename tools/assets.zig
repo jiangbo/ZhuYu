@@ -4,6 +4,7 @@
 const std = @import("std");
 const core = @import("core.zig");
 const atlas = @import("atlas.zig");
+const i18n = @import("i18n.zig");
 const audio = @import("audio.zig");
 const copy = @import("copy.zig");
 const tiled = @import("tiled.zig");
@@ -48,6 +49,7 @@ const Config = struct {
     full: bool = false,
     ext: bool = true, // 哈希文件名保留输出格式的后缀。
     actions: ?std.zig.Zoir.Node.Index = null,
+    i18n: ?i18n.Config = null,
     font: ?struct {
         font: String,
         inputs: []const String = &.{},
@@ -296,6 +298,10 @@ pub fn main(init: std.process.Init) !void {
         // 动作名由游戏定义，保留原始字段和按键字面量，编译时由引擎校验。
         try index.fieldPrefix("actions");
         try writer.writer.writeAll(ast.getNodeSource(node.getAstNode(&tree)));
+    }
+    if (config.i18n) |translations| {
+        try index.fieldPrefix("i18n");
+        try i18n.convert(io, gpa, translations, &serializer);
     }
 
     var output = Output{

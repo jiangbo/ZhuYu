@@ -47,12 +47,12 @@ pub const Panel = struct {
 
 /// 文字位置相对调用方提供的原点，独立绘制时传入 .zero。
 pub const Label = struct {
-    text: []const u8 = "",
+    text: text.Ref = .{ .text = "" },
     position: Vector2 = .zero,
     option: text.Option = .{ .anchor = .center },
 
     pub fn draw(self: Label, origin: Vector2) void {
-        self.drawText(origin, self.text);
+        self.drawText(origin, self.text.toText());
     }
 
     /// 仅本次绘制使用传入的文字。
@@ -194,7 +194,7 @@ pub const Button = struct {
     event: u16,
     // 缺省时沿用菜单设置，独立按钮缺省在松开时触发。
     trigger: ?Click.Trigger = null,
-    label: []const u8 = "",
+    label: text.Ref = .{ .text = "" },
     normal: Style = .{},
     hover: Style = .{},
     selected: ?Style = null, // 未配置时沿用 hover 样式。
@@ -220,11 +220,15 @@ pub const Button = struct {
 
     // 在区域中心绘制按钮文字，不切换文字流水线。
     pub fn drawText(self: Button, state: State, offset: Vector2) void {
-        if (self.label.len == 0) return;
+        self.drawLabel(state, offset, self.label.toText());
+    }
+
+    fn drawLabel(self: Button, state: State, offset: Vector2, value: []const u8) void {
+        if (value.len == 0) return;
         var option = self.style(state).text;
         const position = self.shape.center().add(offset);
         if (option.anchor == null) option.anchor = .center;
-        text.draw(self.label, position, option);
+        text.draw(value, position, option);
     }
 };
 
@@ -980,9 +984,7 @@ pub const ButtonGroup = struct {
     }
 
     pub fn drawLabel(self: @This(), origin: Vector2, i: usize, value: []const u8) void {
-        var button = self.items[i];
-        button.label = value;
-        button.drawText(self.buttonState(i), origin);
+        self.items[i].drawLabel(self.buttonState(i), origin, value);
     }
 
     /// 返回本帧取得鼠标悬停的按钮索引。

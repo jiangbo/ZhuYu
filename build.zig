@@ -26,9 +26,11 @@ pub fn build(b: *std.Build) !void {
     const action = b.option(std.Build.LazyPath, "action", "Action bindings zon");
     const assetsFile = b.option(std.Build.LazyPath, "assets", "Generated assets zon");
     const atlasFile = b.option(std.Build.LazyPath, "atlas", "Static atlas zon");
+    const i18nFile = b.option(std.Build.LazyPath, "i18n", "Translation table zon");
     const options = b.addOptions();
     options.addOption(bool, "hasAction", action != null);
     options.addOption(bool, "hasAtlas", atlasFile != null);
+    options.addOption(bool, "hasI18n", i18nFile != null);
     options.addOption(FontMode, "font", fontMode);
     options.addOption(bool, "samplers", samplers);
     options.addOption(bool, "trim", trim);
@@ -75,7 +77,12 @@ pub fn build(b: *std.Build) !void {
     // 生成清单的宿主工具不能依赖尚未生成的清单。
     const empty = b.addWriteFiles().add("empty.zon", ".{}");
     zhu.addAnonymousImport("assets", .{ .root_source_file = assetsFile orelse empty });
-    tool.addAnonymousImport("assets", .{ .root_source_file = empty });
+    const emptyModule = b.createModule(.{ .root_source_file = empty });
+    tool.addImport("assets", emptyModule);
+    if (i18nFile) |file| {
+        zhu.addAnonymousImport("i18n", .{ .root_source_file = file });
+        tool.addImport("i18n", emptyModule);
+    }
     for ([_]*std.Build.Module{ zhu, tool }) |module| {
         module.addImport("options", zhuOptions);
         if (action) |file| module.addAnonymousImport("action", .{
@@ -254,6 +261,7 @@ pub const audio = @import("tools/audio.zig");
 pub const assets = @import("tools/assets.zig");
 pub const atlas = @import("tools/atlas.zig");
 pub const copy = @import("tools/copy.zig");
+pub const i18n = @import("tools/i18n.zig");
 pub const icon = struct {
     const iconTool = @import("tools/icon.zig");
     pub const Options = iconTool.Options;

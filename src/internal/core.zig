@@ -18,6 +18,38 @@ pub fn formatZ(buf: []u8, comptime fmt: []const u8, args: anytype) [:0]u8 {
     return std.mem.printSentinel(buf, fmt, args, 0) catch @panic("buffer too small");
 }
 
+/// 按模板中的 {字段名} 插入整数或字符串，返回值借用调用方的缓冲区。
+/// 模板中的大括号只能用于非空占位符。
+pub fn formatNamed(buf: []u8, template: []const u8, args: anytype) []const u8 {
+    var out = std.Io.Writer.fixed(buf);
+    var rest = template;
+    const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
+    next: while (std.mem.findAny(u8, rest, "{}")) |start| {
+        const tail = rest[start + 1 ..];
+        const end = std.mem.findAny(u8, tail, "{}") orelse tail.len;
+        const closed = end < tail.len and tail[end] == '}';
+        std.debug.assert(rest[start] == '{' and end != 0 and closed);
+        const prefix = rest[0..start];
+        const key = tail[0..end];
+        const suffix = tail[end + 1 ..];
+        inline for (fields) |field| {
+            if (std.mem.eql(u8, key, field)) {
+                const value = @field(args, field);
+                const fmt = switch (@typeInfo(@TypeOf(value))) {
+                    .int, .comptime_int => "{s}{d}",
+                    else => "{s}{s}",
+                };
+                out.print(fmt, .{ prefix, value }) catch @panic("buffer too small");
+                rest = suffix;
+                continue :next;
+            }
+        }
+        std.debug.panic("missing argument {s} in {s}", .{ key, template });
+    }
+    out.writeAll(rest) catch @panic("buffer too small");
+    return out.buffered();
+}
+
 pub fn toIndex(T: type, value: anytype) T {
     return switch (@typeInfo(@TypeOf(value))) {
         .@"enum" => @intCast(@backingInt(value)),

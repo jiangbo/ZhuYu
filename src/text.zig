@@ -16,7 +16,28 @@ const Vertex = graphics.Vertex;
 const Vector2 = math.Vector2;
 const Rect = math.Rect;
 const Color = graphics.Color;
+const I18nName = assets.i18n.Name;
 pub const String = []const u8;
+
+/// 清单有翻译键时自动支持 name；直接文本始终由调用方管理生命周期。
+pub const Ref = if (core.enums.len(I18nName) != 0) union(enum) {
+    name: I18nName,
+    text: String,
+
+    /// 使用时解析，name 跟随当前语言。
+    pub fn toText(self: Ref) String {
+        return switch (self) {
+            .name => |name| assets.i18n.get(name),
+            .text => |value| value,
+        };
+    }
+} else union(enum) {
+    text: String,
+
+    pub fn toText(self: Ref) String {
+        return self.text;
+    }
+};
 
 // 图集取样使用纹理像素，绘制区域使用相对排版起点的逻辑单位。
 const Glyph = struct { image: Image, rect: Rect, advance: f32 };
@@ -115,6 +136,15 @@ pub fn drawNumber(number: anytype, pos: Vector2, option: Option) void {
 pub fn drawFmt(comptime fmt: String, args: anytype, pos: Vector2, o: Option) void {
     var buffer: [1024]u8 = undefined;
     draw(core.format(&buffer, fmt, args), pos, o);
+}
+
+pub fn drawNamed(template: String, args: anytype, pos: Vector2, o: Option) void {
+    var buffer: [1024]u8 = undefined;
+    draw(core.formatNamed(&buffer, template, args), pos, o);
+}
+
+pub fn drawI18n(name: I18nName, args: anytype, pos: Vector2, o: Option) void {
+    drawNamed(assets.i18n.get(name), args, pos, o);
 }
 
 const Utf8View = std.unicode.Utf8View;

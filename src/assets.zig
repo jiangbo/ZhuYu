@@ -20,12 +20,19 @@ const File = struct {
     path: []const u8,
     size: ?Vector2 = null,
 };
-
+const I18n = struct {
+    names: []const []const u8 = &.{},
+    languages: []const struct {
+        name: []const u8,
+        texts: []const []const u8,
+    } = &.{},
+};
 const catalog: struct {
     actions: @TypeOf(actions) = actions,
     atlas: ?Atlas = null,
     files: []const File = &.{},
     audio: []const File = &.{},
+    i18n: I18n = .{},
 } = @import("assets");
 
 // 名称只生成枚举，运行时按枚举值索引路径。
@@ -54,6 +61,31 @@ pub const AudioName = core.enums.fromField(catalog.audio, "name");
 pub fn audioPath(name: AudioName) []const u8 {
     return audioPaths[@backingInt(name)];
 }
+
+/// 资源工具校验各语言的键集合一致，第一项是初始语言。
+pub const i18n = struct {
+    // 独立翻译表整体覆盖清单中的翻译表。
+    const table: I18n = if (options.hasI18n) @import("i18n") else catalog.i18n;
+    pub const Name = core.enums.fromNames(table.names);
+    pub const Language = core.enums.fromField(table.languages, "name");
+
+    pub var language: Language = if (core.enums.len(Language) != 0)
+        @fromBackingInt(0)
+    else
+        undefined;
+
+    /// 按当前语言查询；返回的字符串借用静态清单，不因语言切换失效。
+    pub fn get(name: Name) []const u8 {
+        if (core.enums.len(Name) == 0) unreachable;
+        const texts = table.languages[@backingInt(language)].texts;
+        return texts[@backingInt(name)];
+    }
+
+    /// 按译文中的 {字段名} 插入整数或字符串，返回值借用调用方的缓冲区。
+    pub fn format(buffer: []u8, name: Name, args: anytype) []const u8 {
+        return core.formatNamed(buffer, get(name), args);
+    }
+};
 
 var gpa: Allocator = undefined;
 
