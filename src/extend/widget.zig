@@ -52,8 +52,21 @@ pub const Label = struct {
     option: text.Option = .{ .anchor = .center },
 
     pub fn draw(self: Label, origin: Vector2) void {
-        if (self.text.len == 0) return;
-        text.draw(self.text, origin.add(self.position), self.option);
+        self.drawText(origin, self.text);
+    }
+
+    /// 仅本次绘制使用传入的文字。
+    pub fn drawText(self: Label, origin: Vector2, value: []const u8) void {
+        text.draw(value, origin.add(self.position), self.option);
+    }
+
+    pub fn drawFmt(
+        self: Label,
+        origin: Vector2,
+        comptime fmt: []const u8,
+        args: anytype,
+    ) void {
+        text.drawFmt(fmt, args, origin.add(self.position), self.option);
     }
 };
 
@@ -65,6 +78,7 @@ pub const Theme = struct {
     button: struct {
         normal: Button.Style,
         hover: Button.Style,
+        selected: Button.Style,
         pressed: Button.Style,
         disabled: Button.Style,
     } = .{
@@ -74,6 +88,10 @@ pub const Theme = struct {
         },
         .hover = .{
             .paint = .{ .color = .rgb(72, 80, 96) },
+            .text = .{ .color = .white },
+        },
+        .selected = .{
+            .paint = .{ .color = .rgb(56, 88, 136) },
             .text = .{ .color = .white },
         },
         .pressed = .{
@@ -166,7 +184,7 @@ pub const Fade = struct {
 
 /// 独立按钮和菜单共用的按钮数据与绘制。
 pub const Button = struct {
-    pub const State = enum { normal, hover, pressed, disabled };
+    pub const State = enum { normal, hover, selected, pressed, disabled };
     pub const Style = struct {
         paint: Paint = .{},
         text: text.Option = .{},
@@ -179,6 +197,7 @@ pub const Button = struct {
     label: []const u8 = "",
     normal: Style = .{},
     hover: Style = .{},
+    selected: ?Style = null, // 未配置时沿用 hover 样式。
     pressed: Style = .{},
     disabled: Style = .{},
 
@@ -187,6 +206,7 @@ pub const Button = struct {
         return switch (state) {
             .normal => self.normal,
             .hover => self.hover,
+            .selected => self.selected orelse self.hover,
             .pressed => self.pressed,
             .disabled => self.disabled,
         };
@@ -745,6 +765,8 @@ pub const ButtonGroup = struct {
     pub const Nav = struct {
         pub const none: Nav = .{};
 
+        left: bool = false,
+        right: bool = false,
         up: bool = false,
         down: bool = false,
         confirm: bool = false,
@@ -753,45 +775,55 @@ pub const ButtonGroup = struct {
 
     pub const Option = struct {
         nav: ?Nav = null, // 由接收方决定默认导航。
-        wrap: bool = true,
+        // 悬停选中，ButtonGroup 默认关闭，Menu 默认开启。
+        selectOnHover: ?bool = null,
         clip: ?Rect = null, // 窗口逻辑坐标中的鼠标和触摸裁剪区。
     };
 
     items: []const Button = &.{},
+    /// 0 表示顺序导航并首尾回绕，指定列数后不回绕。
+    /// 单行或单列按顺序导航，网格中左右按行、上下按列遍历。
+    columns: usize = 0,
     trigger: Click.Trigger = .release,
-    hoverSound: ?zhu.audio.Ref = null,
+    selectSound: ?zhu.audio.Ref = null,
     clickSound: ?zhu.audio.Ref = null,
     /// 拦截指针输入，跳过选择与触发。
     disabled: []const usize = &.{},
     selected: ?usize = 0,
+    hover: ?struct { index: usize, frame: u64 } = null,
     pressed: ?usize = null,
     touchPress: ?touch.Capture = null,
 
     // 选择第一个可用项，并清除点击交互状态。
     pub fn reset(self: *ButtonGroup) void {
+        self.hover = null;
         self.selected = null;
-        self.down();
+        self.move(1, false);
         self.pressed, self.touchPress = .{ null, null };
     }
 
     /// 处理点击、悬停与导航；组内靠前的按钮优先命中。
     pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) ?u16 {
+        self.hover = null;
         if (self.items.len == 0) return null;
         const previous = self.selected;
         const clicked = self.updateTouch(origin, option.clip);
         const touchBusy = self.touchPress != null or clicked != null;
-        const selectOnHover = zhu.mouse.moved and !touchBusy;
+        const selectOnHover = option.selectOnHover orelse false;
 
         for (self.items, 0..) |button, index| {
             const area = clipped(button.shape, origin, option.clip);
             if (!zhu.mouse.takeHover(area)) continue;
-            if (self.isDisabled(index)) break;
-            if (selectOnHover) self.selected = index;
+            if (zhu.window.lastDevice != .mouse or self.isDisabled(index)) break;
+            self.hover = .{ .index = index, .frame = zhu.frameCount() };
+            if (selectOnHover and zhu.mouse.moved and !touchBusy) {
+                self.selected = index;
+            }
             break;
         }
 
         const nav = option.nav orelse Nav.none;
-        self.selectByNav(nav, option.wrap);
+        self.selectByNav(nav);
 
         if (nav.confirm) if (self.selected) |index| {
             if (!self.isDisabled(index)) {
@@ -801,12 +833,13 @@ pub const ButtonGroup = struct {
         };
 
         if (self.selected) |index| {
-            if (index != previous) if (self.hoverSound) |sound| {
+            if (index != previous) if (self.selectSound) |sound| {
                 zhu.sound.playPath(sound.toPath());
             };
         }
 
         const index = clicked orelse return null;
+        self.selected = index;
         if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
         return self.items[index].event;
     }
@@ -820,7 +853,6 @@ pub const ButtonGroup = struct {
             const area = clipped(self.items[index].shape, origin, clip);
             const state = pressState(press, area) orelse break :active;
             busy = true;
-            if (zhu.window.anyMoved()) self.selected = index;
             if (state == .held) break :active;
 
             self.pressed, self.touchPress = .{ null, null };
@@ -843,7 +875,6 @@ pub const ButtonGroup = struct {
                 if (disabled) break;
 
                 busy = true;
-                self.selected = index;
                 const state = pressState(&press, area);
                 if (state == .held) self.pressed, self.touchPress = .{ index, press };
                 const trigger = button.trigger orelse self.trigger;
@@ -877,14 +908,21 @@ pub const ButtonGroup = struct {
         button.drawText(self.buttonState(i), origin);
     }
 
+    /// 返回本帧取得鼠标悬停的按钮索引。
+    pub fn hovered(self: ButtonGroup) ?usize {
+        const hover = self.hover orelse return null;
+        if (hover.frame != zhu.frameCount()) return null;
+        return hover.index;
+    }
+
     pub fn buttonState(self: ButtonGroup, index: usize) Button.State {
         if (self.isDisabled(index)) return .disabled;
-        if (self.selected != index) return .normal;
-
         if (self.touchPress) |press| {
             if (self.pressed == index and press.held()) return .pressed;
         }
-        return .hover;
+        if (self.selected == index) return .selected;
+        if (self.hovered() == index) return .hover;
+        return .normal;
     }
 
     fn isDisabled(self: ButtonGroup, index: usize) bool {
@@ -892,54 +930,51 @@ pub const ButtonGroup = struct {
         return false;
     }
 
-    fn selectByNav(self: *ButtonGroup, nav: Nav, wrap: bool) void {
-        if (self.items.len == 0 or nav.up == nav.down) return;
-        if (wrap) {
-            if (nav.down) self.downWrap() else self.upWrap();
-            return;
-        }
-        if (nav.down) self.down() else self.up();
+    fn selectByNav(self: *ButtonGroup, nav: Nav) void {
+        const count = self.items.len;
+        const linear = self.columns <= 1 or self.columns >= count;
+        const byRow = !linear and nav.left != nav.right;
+        const back = if (byRow) nav.left else nav.up or (linear and nav.left);
+        const next = if (byRow) nav.right else nav.down or (linear and nav.right);
+        if (back == next) return;
+
+        const step = if (linear or byRow) 1 else self.columns;
+        self.move(step, back);
     }
 
-    fn up(self: *ButtonGroup) void {
-        var index = self.selected orelse self.items.len;
-        while (index > 0) {
-            index -= 1;
-            if (self.isDisabled(index)) continue;
-            self.selected = index;
-            return;
-        }
-    }
-
-    fn down(self: *ButtonGroup) void {
-        const start = if (self.selected) |v| v + 1 else 0;
-        for (start..self.items.len) |index| {
-            if (self.isDisabled(index)) continue;
-            self.selected = index;
-            return;
-        }
-    }
-
-    fn upWrap(self: *ButtonGroup) void {
-        var index = self.selected orelse 0;
+    // step 为 1 时按行遍历，为列数时按列遍历。
+    fn move(self: *ButtonGroup, step: usize, back: bool) void {
+        var from = self.selected;
         for (0..self.items.len) |_| {
-            if (index == 0) index = self.items.len;
-            index -= 1;
+            const index = self.nextIndex(from, step, back) orelse return;
+            from = index;
             if (self.isDisabled(index)) continue;
             self.selected = index;
             return;
         }
     }
 
-    fn downWrap(self: *ButtonGroup) void {
-        var index = self.selected orelse self.items.len - 1;
-        for (0..self.items.len) |_| {
-            index += 1;
-            if (index == self.items.len) index = 0;
-            if (self.isDisabled(index)) continue;
-            self.selected = index;
-            return;
+    fn nextIndex(self: ButtonGroup, from: ?usize, step: usize, back: bool) ?usize {
+        const count = self.items.len;
+        // 按列遍历时，最后一项位于最后一个完整行的末尾。
+        const last = count - count % step - 1;
+        const start = if (back) last else 0;
+        const index = from orelse return start;
+        std.debug.assert(index < count);
+
+        const edge = if (back) 0 else last;
+        if (index == edge) return if (self.columns == 0) start else null;
+
+        if (!back) {
+            if (index + step < count) return index + step;
+            return index % step + 1;
         }
+        if (index >= step) return index - step;
+
+        // 从列顶退到前一列的末项，末行可能不满。
+        const col = index - 1;
+        const row = (count - 1 - col) / step;
+        return row * step + col;
     }
 };
 
@@ -985,6 +1020,7 @@ pub const Menu = struct {
         const nav = opts.nav orelse self.defaultNav();
         if (nav.cancel) if (self.cancelEvent) |event| return event;
         opts.nav = nav;
+        opts.selectOnHover = option.selectOnHover orelse true;
         return self.buttons.update(self.position, opts);
     }
 
@@ -997,8 +1033,10 @@ pub const Menu = struct {
 
     fn defaultNav(self: Menu) ButtonGroup.Nav {
         return .{
-            .up = self.navTriggered(.up) or self.navTriggered(.left),
-            .down = self.navTriggered(.down) or self.navTriggered(.right),
+            .left = self.navTriggered(.left),
+            .right = self.navTriggered(.right),
+            .up = self.navTriggered(.up),
+            .down = self.navTriggered(.down),
             .confirm = self.navTriggered(.confirm),
             .cancel = self.navTriggered(.cancel),
         };
