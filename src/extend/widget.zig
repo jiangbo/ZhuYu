@@ -304,6 +304,29 @@ fn capturePress(area: anytype) ?touch.Capture {
     return null;
 }
 
+/// 外部控件提供的本帧按压，坐标为窗口逻辑坐标。
+pub const Press = struct {
+    pub const Phase = enum { none, began, held, released, tap };
+
+    phase: Phase = .none,
+    start: Vector2 = .zero,
+    pos: Vector2 = .zero,
+
+    fn fromPoint(point: *const touch.Point) Press {
+        if (point.state == .cancelled) return .{};
+        return .{
+            .phase = phaseOf(point.began, point.state == .ended),
+            .start = point.startPosition(),
+            .pos = point.pos,
+        };
+    }
+
+    fn phaseOf(began: bool, ended: bool) Phase {
+        if (began) return if (ended) .tap else .began;
+        return if (ended) .released else .held;
+    }
+};
+
 const PressState = enum { held, released };
 
 fn pressState(press: *touch.Capture, area: anytype) ?PressState {
@@ -541,7 +564,7 @@ fn rectShape(rect: Rect, radius: f32) zhu.Shape {
 }
 
 /// 单轴滚动区域，支持鼠标滚轮、鼠标与触摸拖拽及嵌套裁剪。
-/// rect 和 bar.track 共用原点，clickPos 和裁剪区使用窗口坐标。
+/// rect 和 bar.track 共用原点，按压位置和裁剪区使用窗口坐标。
 pub const Scroll = struct {
     pub const Clip = struct {
         previous: ?Rect,
@@ -580,7 +603,17 @@ pub const Scroll = struct {
     dragOrigin: f32 = 0, // 按下时的初始滚动偏移。
     dragBar: bool = false, // 当前拖拽是否作用于滚动条。
     barHoverFrame: ?u64 = null,
-    clickPos: ?Vector2 = null, // 本帧未触发滚动的点击松开位置。
+    pressFrame: u64 = 0,
+    pressPhase: Press.Phase = .none,
+
+    /// 返回内容区本帧的按压。未更新、拖动、操作滚动条或取消时返回 .none。
+    pub fn press(self: *const Scroll) Press {
+        if (self.pressPhase == .none) return .{};
+        if (self.pressFrame != zhu.frameCount()) return .{};
+        const pos = self.drag.position;
+        const start = pos.sub(self.drag.offset);
+        return .{ .phase = self.pressPhase, .start = start, .pos = pos };
+    }
 
     pub fn maxOffset(self: Scroll) f32 {
         std.debug.assert(self.content >= 0);
@@ -588,7 +621,7 @@ pub const Scroll = struct {
     }
 
     /// 处理拖拽、点击和滚轮，返回滚动偏移是否变化。
-    /// 子控件先更新。
+    /// 独立认领触点的子控件先更新，使用 press() 的子控件后更新。
     pub fn update(self: *Scroll, origin: Vector2) bool {
         return self.updateWithClip(origin, null);
     }
@@ -599,7 +632,8 @@ pub const Scroll = struct {
     }
 
     fn updateWithClip(self: *Scroll, origin: Vector2, clip: ?Rect) bool {
-        self.clickPos = null;
+        self.pressFrame = zhu.frameCount();
+        self.pressPhase = .none;
         const before = self.offset;
         const max = self.maxOffset();
         self.offset = std.math.clamp(before, 0, max);
@@ -639,12 +673,12 @@ pub const Scroll = struct {
         if (starting) {
             self.drag.reset();
             // 有可拖动的轨道时，先让它认领按下的触点。
-            const press = if (bar) |b|
+            const barPress = if (bar) |b|
                 capturePress(clipped(b.track, origin, clip))
             else
                 null;
-            self.drag.press = press;
-            self.dragBar = press != null;
+            self.drag.press = barPress;
+            self.dragBar = barPress != null;
             self.dragOrigin = self.offset;
         }
 
@@ -655,10 +689,13 @@ pub const Scroll = struct {
         const event = self.drag.update(area, threshold) orelse return;
         self.dragBar = onBar and self.drag.active();
 
-        if (event == .release and !onBar and area.contains(self.drag.position)) {
-            self.clickPos = self.drag.position;
+        if (event == .held or event == .release) {
+            if (area.contains(self.drag.position)) {
+                self.pressPhase = Press.phaseOf(starting, event == .release);
+            }
+            return;
         }
-        if (event != .move and event != .drop) return;
+        if (event == .cancelled) return;
 
         const delta = self.drag.offset.axis(self.axis);
         if (!onBar) {
@@ -777,6 +814,8 @@ pub const ButtonGroup = struct {
         nav: ?Nav = null, // 由接收方决定默认导航。
         // 悬停选中，ButtonGroup 默认关闭，Menu 默认开启。
         selectOnHover: ?bool = null,
+        // null 自行认领触点，外部传入 .none 时取消按压。
+        press: ?Press = null,
         clip: ?Rect = null, // 窗口逻辑坐标中的鼠标和触摸裁剪区。
     };
 
@@ -790,9 +829,11 @@ pub const ButtonGroup = struct {
     /// 拦截指针输入，跳过选择与触发。
     disabled: []const usize = &.{},
     selected: ?usize = 0,
-    hover: ?struct { index: usize, frame: u64 } = null,
-    pressed: ?usize = null,
+    hover: ?Mark = null,
+    pressed: ?Mark = null,
     touchPress: ?touch.Capture = null,
+
+    const Mark = struct { index: usize, frame: u64 };
 
     // 选择第一个可用项，并清除点击交互状态。
     pub fn reset(self: *ButtonGroup) void {
@@ -805,10 +846,13 @@ pub const ButtonGroup = struct {
     /// 处理点击、悬停与导航；组内靠前的按钮优先命中。
     pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) ?u16 {
         self.hover = null;
-        if (self.items.len == 0) return null;
+        if (self.items.len == 0) {
+            self.pressed, self.touchPress = .{ null, null };
+            return null;
+        }
         const previous = self.selected;
-        const clicked = self.updateTouch(origin, option.clip);
-        const touchBusy = self.touchPress != null or clicked != null;
+        const clicked = self.updateTouch(origin, option);
+        const touchBusy = self.pressed != null or clicked != null;
         const selectOnHover = option.selectOnHover orelse false;
 
         for (self.items, 0..) |button, index| {
@@ -844,45 +888,78 @@ pub const ButtonGroup = struct {
         return self.items[index].event;
     }
 
-    fn updateTouch(self: *ButtonGroup, origin: Vector2, clip: ?Rect) ?usize {
-        var clicked: ?usize = null;
-        var busy = false;
-        if (self.pressed) |index| active: {
-            if (index >= self.items.len or self.isDisabled(index)) break :active;
-            const press = &(self.touchPress orelse break :active);
-            const area = clipped(self.items[index].shape, origin, clip);
-            const state = pressState(press, area) orelse break :active;
-            busy = true;
-            if (state == .held) break :active;
-
-            self.pressed, self.touchPress = .{ null, null };
-            const trigger = self.items[index].trigger orelse self.trigger;
-            if (trigger == .release) clicked = index;
+    fn hit(self: ButtonGroup, origin: Vector2, clip: ?Rect, pos: Vector2) ?usize {
+        for (self.items, 0..) |button, i| {
+            if (clipped(button.shape, origin, clip).contains(pos)) return i;
         }
-        if (!busy) self.pressed, self.touchPress = .{ null, null };
+        return null;
+    }
+
+    fn updateTouch(self: *ButtonGroup, origin: Vector2, option: Option) ?usize {
+        const previous = self.pressed;
+        self.pressed = null;
+        const clip = option.clip;
+        if (option.press) |input| {
+            self.touchPress = null;
+            const index = switch (input.phase) {
+                .none => return null,
+                .began, .tap => self.hit(origin, clip, input.start) orelse return null,
+                .held, .released => blk: {
+                    const mark = previous orelse return null;
+                    if (mark.frame +% 1 != zhu.frameCount()) return null;
+                    break :blk mark.index;
+                },
+            };
+            return self.applyPress(index, origin, clip, input);
+        }
+
+        var clicked: ?usize = null;
+        if (self.touchPress) |*capture| {
+            if (capture.update()) |point| {
+                const input = Press.fromPoint(point);
+                clicked = self.applyPress(previous.?.index, origin, clip, input);
+            }
+            if (self.pressed == null) self.touchPress = null;
+        }
 
         // 每帧只处理一个可用按钮，禁用项仍拦截其余触点。
+        var busy = self.pressed != null or clicked != null;
         for (touch.points(), 0..) |slot, slotIndex| {
             const point = slot orelse continue;
             if (!point.canCapture()) continue;
-            const start = point.startPosition();
-            for (self.items, 0..) |button, index| {
-                const area = clipped(button.shape, origin, clip);
-                if (!area.contains(start)) continue;
-                const disabled = self.isDisabled(index);
-                if (busy and !disabled) break;
-                var press = touch.capture(slotIndex) orelse break;
-                if (disabled) break;
+            const input = Press.fromPoint(&point);
+            const index = self.hit(origin, clip, input.start) orelse continue;
+            const disabled = self.isDisabled(index);
+            if (busy and !disabled) continue;
+            const capture = touch.capture(slotIndex) orelse continue;
+            if (disabled) continue;
 
-                busy = true;
-                const state = pressState(&press, area);
-                if (state == .held) self.pressed, self.touchPress = .{ index, press };
-                const trigger = button.trigger orelse self.trigger;
-                if (trigger == .press or state == .released) clicked = index;
-                break;
-            }
+            busy = true;
+            clicked = self.applyPress(index, origin, clip, input);
+            if (self.pressed != null) self.touchPress = capture;
         }
         return clicked;
+    }
+
+    fn applyPress(
+        self: *ButtonGroup,
+        index: usize,
+        origin: Vector2,
+        clip: ?Rect,
+        input: Press,
+    ) ?usize {
+        if (index >= self.items.len or self.isDisabled(index)) return null;
+        const button = self.items[index];
+        const trigger = button.trigger orelse self.trigger;
+        const inside = clipped(button.shape, origin, clip).contains(input.pos);
+        if (inside and (input.phase == .began or input.phase == .held)) {
+            self.pressed = .{ .index = index, .frame = zhu.frameCount() };
+        }
+        const fire = switch (trigger) {
+            .press => input.phase == .began or input.phase == .tap,
+            .release => inside and (input.phase == .released or input.phase == .tap),
+        };
+        return if (fire) index else null;
     }
 
     pub fn draw(self: ButtonGroup, origin: Vector2) void {
@@ -917,8 +994,9 @@ pub const ButtonGroup = struct {
 
     pub fn buttonState(self: ButtonGroup, index: usize) Button.State {
         if (self.isDisabled(index)) return .disabled;
-        if (self.touchPress) |press| {
-            if (self.pressed == index and press.held()) return .pressed;
+        if (self.pressed) |mark| {
+            const current = mark.frame == zhu.frameCount();
+            if (current and mark.index == index) return .pressed;
         }
         if (self.selected == index) return .selected;
         if (self.hovered() == index) return .hover;
