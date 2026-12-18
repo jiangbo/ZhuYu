@@ -7,6 +7,13 @@ const platform = @import("platform.zig");
 const DateTime = platform.DateTime;
 const Allocator = std.mem.Allocator;
 
+extern "env" fn zhu_system_language([*]u8, usize) usize;
+
+pub fn readLanguage(_: std.process.Init, buf: []u8) ?[]const u8 {
+    const len = zhu_system_language(buf.ptr, buf.len);
+    return if (len == 0) null else buf[0..len];
+}
+
 pub const gamepad = struct {
     extern "env" fn zhu_gamepad_poll(*platform.gamepad.State) void;
 

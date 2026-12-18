@@ -6,7 +6,9 @@ current-version: 2048.1.101
 compatibility-version: 150
 exports:
   - targets: ["arm64-ios"]
-    symbols: ["_CFAttributedStringCreate", "_CFDictionaryCreate", "_CFRelease",
+    symbols: ["_CFArrayGetCount", "_CFArrayGetValueAtIndex",
+                     "_CFLocaleCopyPreferredLanguages", "_CFStringGetCString",
+                     "_CFAttributedStringCreate", "_CFDictionaryCreate", "_CFRelease",
                      "_CFStringCreateWithBytes", "_NSRunLoopCommonModes",
                      "___CFConstantStringClassReference"]
     objc-classes: ["NSMutableArray", "NSNull", "NSRunLoop"]

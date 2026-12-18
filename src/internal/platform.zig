@@ -435,11 +435,29 @@ pub const DateTime = extern struct {
     }
 };
 
+var languageBuffer: [256]u8 = undefined;
+var language: ?[]const u8 = null;
+
+/// 启动时的首选界面语言，如 zh-Hans 或 en-US。无法确定时返回 null。
+pub fn systemLanguage() ?[]const u8 {
+    return language;
+}
+
+pub fn languageFromUtf16(tag: []const u16, buf: []u8) ?[]const u8 {
+    if (tag.len == 0 or tag.len > buf.len) return null;
+    for (tag, 0..) |c, i| {
+        if (c > 0x7f) return null;
+        buf[i] = @intCast(c);
+    }
+    return buf[0..tag.len];
+}
+
 /// 初始化公共运行环境和随机数生成器，按需设置用户数据目录。
 pub fn setup(info: Init, dir: ?[]const u8) Allocator {
     assert(counter == null);
     counter = core.Counter.init(info.gpa);
     io, gpa = .{ info.io, counter.?.allocator() };
+    language = backend.readLanguage(info, &languageBuffer);
     var seed: u64 = undefined;
     io.random(std.mem.asBytes(&seed));
     random.init(seed);

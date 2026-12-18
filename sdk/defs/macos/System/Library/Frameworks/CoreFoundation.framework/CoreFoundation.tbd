@@ -6,8 +6,10 @@ current-version: 2048.1.255
 compatibility-version: 150
 exports:
   - targets: ["arm64-macos"]
-    symbols: ["_CFAttributedStringCreate", "_CFDataCreate", "_CFDictionaryCreate",
-                     "_CFRelease", "_CFStringCreateWithBytes",
+    symbols: ["_CFArrayGetCount", "_CFArrayGetValueAtIndex",
+                     "_CFLocaleCopyPreferredLanguages", "_CFStringGetCString",
+                     "_CFAttributedStringCreate", "_CFDataCreate",
+                     "_CFDictionaryCreate", "_CFRelease", "_CFStringCreateWithBytes",
                      "_NSRunLoopCommonModes", "___CFConstantStringClassReference",
                      "__objc_empty_cache", "_kCFAllocatorDefault", "_objc_alloc",
                      "_objc_alloc_init", "_objc_autoreleasePoolPop",
@@ -16,8 +18,10 @@ exports:
     objc-classes: ["NSArray", "NSMutableArray", "NSNull", "NSObject", "NSRunLoop",
                      "NSTimer", "NSURL"]
   - targets: ["x86_64-macos"]
-    symbols: ["_CFAttributedStringCreate", "_CFDataCreate", "_CFDictionaryCreate",
-                     "_CFRelease", "_CFStringCreateWithBytes",
+    symbols: ["_CFArrayGetCount", "_CFArrayGetValueAtIndex",
+                     "_CFLocaleCopyPreferredLanguages", "_CFStringGetCString",
+                     "_CFAttributedStringCreate", "_CFDataCreate",
+                     "_CFDictionaryCreate", "_CFRelease", "_CFStringCreateWithBytes",
                      "_NSRunLoopCommonModes", "___CFConstantStringClassReference",
                      "__objc_empty_cache", "_kCFAllocatorDefault", "_objc_alloc",
                      "_objc_alloc_init", "_objc_autoreleasePoolPop",

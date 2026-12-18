@@ -9,6 +9,27 @@ const DateTime = platform.DateTime;
 const Init = std.process.Init;
 const assert = std.debug.assert;
 
+extern "kernel32" fn GetUserPreferredUILanguages(
+    flags: u32,
+    count: *u32,
+    names: ?[*]u16,
+    size: *u32,
+) callconv(.winapi) Win.BOOL;
+
+pub fn readLanguage(info: Init, buf: []u8) ?[]const u8 {
+    const get = GetUserPreferredUILanguages;
+    const muiLanguageName = 8;
+    var count: u32 = 0;
+    var size: u32 = 0;
+    if (get(muiLanguageName, &count, null, &size) == .FALSE) return null;
+    if (size == 0) return null;
+    const names = info.gpa.alloc(u16, size) catch return null;
+    defer info.gpa.free(names);
+    if (get(muiLanguageName, &count, names.ptr, &size) == .FALSE) return null;
+    if (count == 0) return null;
+    return platform.languageFromUtf16(std.mem.sliceTo(names, 0), buf);
+}
+
 pub const gamepad = struct {
     const State = platform.gamepad.State;
     const Vector2 = platform.gamepad.Vector2;

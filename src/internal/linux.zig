@@ -7,6 +7,33 @@ const platform = @import("platform.zig");
 
 const Init = std.process.Init;
 
+pub fn readLanguage(info: Init, buf: []u8) ?[]const u8 {
+    const tag = preferredTag(info.environ_map, buf.len) orelse return null;
+    if (std.mem.eql(u8, tag, "C") or std.mem.eql(u8, tag, "POSIX")) return null;
+    for (tag, 0..) |c, i| buf[i] = if (c == '_') '-' else c;
+    return buf[0..tag.len];
+}
+
+fn preferredTag(env: *const std.process.Environ.Map, limit: usize) ?[]const u8 {
+    if (env.get("LANGUAGE")) |value| {
+        var parts = std.mem.tokenizeScalar(u8, value, ':');
+        while (parts.next()) |locale| {
+            if (localeTag(locale, limit)) |tag| return tag;
+        }
+    }
+    for ([_][]const u8{ "LC_ALL", "LC_MESSAGES", "LANG" }) |key| {
+        const locale = env.get(key) orelse continue;
+        if (localeTag(locale, limit)) |tag| return tag;
+    }
+    return null;
+}
+
+fn localeTag(locale: []const u8, limit: usize) ?[]const u8 {
+    const end = std.mem.findAny(u8, locale, ".@") orelse locale.len;
+    if (end == 0 or end > limit) return null;
+    return locale[0..end];
+}
+
 pub const gamepad = struct {
     const State = platform.gamepad.State;
     const GamepadButton = platform.gamepad.Button;

@@ -62,17 +62,27 @@ pub fn audioPath(name: AudioName) []const u8 {
     return audioPaths[@backingInt(name)];
 }
 
-/// 资源工具校验各语言的键集合一致，第一项是初始语言。
+/// 启动时优先匹配系统语言的完整标识，再匹配主语言，最后回退到第一项。
 pub const i18n = struct {
     // 独立翻译表整体覆盖清单中的翻译表。
     const table: I18n = if (options.hasI18n) @import("i18n") else catalog.i18n;
     pub const Name = core.enums.fromNames(table.names);
     pub const Language = core.enums.fromField(table.languages, "name");
 
-    pub var language: Language = if (core.enums.len(Language) != 0)
-        @fromBackingInt(0)
-    else
-        undefined;
+    pub var language: Language = undefined;
+
+    fn initialLanguage(system: ?[]const u8) Language {
+        const languages = std.enums.values(Language);
+        var fallback = languages[0];
+        const tag = system orelse return fallback;
+        const primary = std.mem.sliceTo(tag, '-');
+        for (languages) |item| {
+            const name = @tagName(item);
+            if (std.ascii.eqlIgnoreCase(name, tag)) return item;
+            if (std.ascii.eqlIgnoreCase(name, primary)) fallback = item;
+        }
+        return fallback;
+    }
 
     /// 按当前语言查询；返回的字符串借用静态清单，不因语言切换失效。
     pub fn get(name: Name) []const u8 {
@@ -90,8 +100,11 @@ pub const i18n = struct {
 var gpa: Allocator = undefined;
 
 // 配置资产模块使用的分配器，不创建图形资源。
-pub fn setup(gpa_: Allocator) void {
+pub fn setup(gpa_: Allocator, systemLanguage: ?[]const u8) void {
     gpa = gpa_;
+    if (comptime core.enums.len(i18n.Language) != 0) {
+        i18n.language = i18n.initialLanguage(systemLanguage);
+    }
 }
 
 pub fn deinit() void {

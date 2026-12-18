@@ -142,20 +142,11 @@ pub const gamepad = struct {
     }
 
     fn connected(id: c_int, requireGamepad: bool) bool {
-        const activity: *const Activity =
-            @ptrCast(@alignCast(sk.app.androidGetNativeActivity() orelse return false));
-        const vm: *font.Vm = @ptrCast(@alignCast(activity.vm orelse return false));
-        var env: ?*Env = null;
-        const status = vm.*.GetEnv(vm, &env, 0x00010006);
-        const attach = status == -2;
-        if (attach) {
-            if (vm.*.AttachCurrentThread(vm, &env, null) != 0) return false;
-        } else if (status != 0) return false;
-        defer {
-            if (attach) _ = vm.*.DetachCurrentThread(vm);
-        }
-
-        const e = env.?;
+        var attached: ?*Vm = null;
+        const e = threadEnv(&attached) orelse return false;
+        defer if (attached) |vm| {
+            _ = vm.*.DetachCurrentThread(vm);
+        };
         const jni = e.*;
         defer if (jni.ExceptionCheck(e) != 0) jni.ExceptionClear(e);
         const class = jni.FindClass(e, "android/view/InputDevice") orelse return false;
@@ -296,6 +287,14 @@ const Jni = extern struct {
     NewDirectByteBuffer: *const fn (*Env, [*]u8, i64) callconv(.c) ?*anyopaque,
 };
 
+// JavaVM 可以跨线程使用，JNIEnv 只在所属线程内使用。
+const Vm = *const extern struct {
+    beforeAttach: [4]?*anyopaque,
+    AttachCurrentThread: *const fn (*Vm, *?*Env, ?*anyopaque) callconv(.c) c_int,
+    DetachCurrentThread: *const fn (*Vm) callconv(.c) c_int,
+    GetEnv: *const fn (*Vm, *?*Env, c_int) callconv(.c) c_int,
+};
+
 // JNIEnv 是函数表指针，NDK 向应用提供它的地址。
 const Env = *const Jni;
 
@@ -399,6 +398,49 @@ pub fn readAsset(path: [:0]const u8, allocator: std.mem.Allocator) ![]u8 {
     return data;
 }
 
+// 只在当前线程尚未关联时附加，调用方负责在使用后解除关联。
+fn threadEnv(attached: *?*Vm) ?*Env {
+    const raw = sk.app.androidGetNativeActivity() orelse return null;
+    const activity: *const Activity = @ptrCast(@alignCast(raw));
+    const vm: *Vm = @ptrCast(@alignCast(activity.vm orelse return null));
+    var env: ?*Env = null;
+    switch (vm.*.GetEnv(vm, &env, 0x00010006)) {
+        0 => return env,
+        -2 => {
+            if (vm.*.AttachCurrentThread(vm, &env, null) != 0) return null;
+            attached.* = vm;
+            return env;
+        },
+        else => return null,
+    }
+}
+
+pub fn readLanguage(_: Init, buf: []u8) ?[]const u8 {
+    var attached: ?*Vm = null;
+    const e = threadEnv(&attached) orelse return null;
+    defer if (attached) |vm| {
+        _ = vm.*.DetachCurrentThread(vm);
+    };
+    const jni = e.*;
+    defer if (jni.ExceptionCheck(e) != 0) jni.ExceptionClear(e);
+    if (jni.PushLocalFrame(e, 4) != 0) return null;
+    defer _ = jni.PopLocalFrame(e, null);
+
+    const class = jni.FindClass(e, "java/util/Locale") orelse return null;
+    const localeSig = "()Ljava/util/Locale;";
+    const find = jni.GetStaticMethodID;
+    const get = find(e, class, "getDefault", localeSig) orelse return null;
+    const locale = jni.CallStaticObjectMethodA(e, class, get, null) orelse return null;
+    const textSig = "()Ljava/lang/String;";
+    const lookup = jni.GetMethodID;
+    const tag = lookup(e, class, "toLanguageTag", textSig) orelse return null;
+    const name = jni.CallObjectMethodA(e, locale, tag, null) orelse return null;
+    const len: usize = @intCast(jni.GetStringLength(e, name));
+    const chars = jni.GetStringChars(e, name, null) orelse return null;
+    defer jni.ReleaseStringChars(e, name, chars);
+    return platform.languageFromUtf16(chars[0..len], buf);
+}
+
 // 返回系统给出的私有目录绝对路径，路径在进程内一直有效。
 pub fn dataPath(_: Init, _: []const u8, _: []u8) []const u8 {
     const activity: *const Activity =
@@ -493,14 +535,6 @@ pub const font = struct {
     const Buffer = platform.font.Buffer;
     const Metrics = platform.font.Metrics;
     const Option = platform.font.Option;
-
-    // JavaVM 可以跨线程使用，JNIEnv 只在所属线程内使用。
-    const Vm = *const extern struct {
-        beforeAttach: [4]?*anyopaque,
-        AttachCurrentThread: *const fn (*Vm, *?*Env, ?*anyopaque) callconv(.c) c_int,
-        DetachCurrentThread: *const fn (*Vm) callconv(.c) c_int,
-        GetEnv: *const fn (*Vm, *?*Env, c_int) callconv(.c) c_int,
-    };
 
     var vm: *Vm = undefined; // 当前 NativeActivity 所属的 JavaVM。
     var attached: bool = false; // 只解除本后端建立的线程关联。

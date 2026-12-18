@@ -15,7 +15,7 @@ pub const Item = struct { name: String, path: String };
 
 pub const Config = struct {
     input: String = defaultInput,
-    /// 第一项是初始语言，path 相对于 input。
+    /// 系统语言未匹配时使用第一项，path 相对于 input。
     items: []const Item,
 };
 

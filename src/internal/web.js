@@ -1,5 +1,14 @@
 // 浏览器宿主接口，通过 Emscripten --js-library 注入。
 mergeInto(LibraryManager.library, {
+    zhu_system_language: function(out, size) {
+        if (typeof navigator === "undefined") return 0;
+        const languages = navigator.languages;
+        const tag = (languages && languages[0]) || navigator.language;
+        if (!tag || tag.length > size) return 0;
+        for (let i = 0; i < tag.length; ++i) HEAPU8[out + i] = tag.charCodeAt(i);
+        return tag.length;
+    },
+
     // DateTime 按声明顺序保存七个 i32，偏移秒数采用东区为正的约定。
     zhu_local_time: function(seconds, out) {
         const date = new Date(seconds * 1000);

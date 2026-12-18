@@ -299,6 +299,7 @@ pub const frames = assetsMod.atlas.getFrames;
 pub const getImage = assetsMod.getImage;
 /// 绘制前设置已登记视图的流水线，传入 null 恢复默认值。
 pub const setViewPipeline = graphicsMod.setViewPipeline;
+pub const systemLanguage = platform.systemLanguage;
 pub const localTime = platform.localTime;
 pub const frameCount = platform.frameCount;
 pub const timestamp = platform.timestamp;
@@ -322,7 +323,7 @@ pub const SetupOption = struct {
 pub fn setup(info: std.process.Init, option: SetupOption) void {
     const gpa = platform.setup(info, option.storage);
     fetchMod.setup(info.io, gpa, option.fetch);
-    assetsMod.setup(gpa);
+    assetsMod.setup(gpa, systemLanguage());
     audioMod.setup(info.io, gpa);
     textMod.setup(gpa);
     window.key.mayNotHave = platform.mayNotHaveKeyboard();

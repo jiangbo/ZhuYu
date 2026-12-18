@@ -6,6 +6,21 @@ const platform = @import("platform.zig");
 
 const Init = std.process.Init;
 
+extern fn CFLocaleCopyPreferredLanguages() ?*const anyopaque;
+extern fn CFArrayGetCount(*const anyopaque) isize;
+extern fn CFArrayGetValueAtIndex(*const anyopaque, isize) *const anyopaque;
+
+pub fn readLanguage(_: Init, buf: []u8) ?[]const u8 {
+    const list = CFLocaleCopyPreferredLanguages() orelse return null;
+    defer CFRelease(list);
+    if (CFArrayGetCount(list) == 0) return null;
+    const tag = CFArrayGetValueAtIndex(list, 0);
+    const size: isize = @intCast(buf.len);
+    if (!CFStringGetCString(tag, buf.ptr, size, 0x08000100)) return null;
+    const name = std.mem.sliceTo(buf, 0);
+    return if (name.len == 0) null else name;
+}
+
 pub const gamepad = struct {
     const State = platform.gamepad.State;
     const Button = platform.gamepad.Button;
