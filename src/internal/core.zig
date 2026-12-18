@@ -413,14 +413,14 @@ pub fn Tween(comptime T: type) type {
 }
 
 pub const enums = struct {
-    const Array = std.EnumArray;
+    fn fieldDefault(V: type) ?V {
+        // 外层 null 表示必填，内层 null 是可选字段的默认值。
+        return if (@typeInfo(V) == .optional) @as(V, null) else null;
+    }
 
     /// 以枚举名作为字段名，可选类型默认值为 null，其余字段必填。
     pub fn FieldStruct(E: type, V: type) type {
-        if (@typeInfo(V) == .optional) {
-            return std.enums.EnumFieldStruct(E, V, @as(V, null));
-        }
-        return std.enums.EnumFieldStruct(E, V, null);
+        return std.enums.EnumFieldStruct(E, V, fieldDefault(V));
     }
 
     /// 按名称顺序生成从零开始的连续枚举，空列表生成空枚举。
@@ -470,29 +470,43 @@ pub const enums = struct {
         return std.meta.stringToEnum(E, value).?;
     }
 
-    /// 按 V 的枚举字段 key 构造数组。每个键必须配置一次。
-    pub fn array(
-        V: type,
-        comptime key: []const u8,
-        comptime list: []const V,
-    ) Array(@FieldType(V, key), V) {
-        const E = @FieldType(V, key);
-        return comptime blk: {
-            const print = std.fmt.comptimePrint;
-            var result: Array(E, V) = .initUndefined();
-            var missing: std.EnumSet(E) = .full;
-            for (list) |value| {
-                const tag = @field(value, key);
-                if (!missing.contains(tag))
-                    @compileError(print("duplicate key {any}", .{tag}));
-                missing.remove(tag);
-                result.set(tag, value);
-            }
-            var keys = missing.iterator();
-            if (keys.next()) |tag| @compileError(print("missing key {any}", .{tag}));
-            break :blk result;
-        };
-    }
+    pub const array = struct {
+        const Array = std.EnumArray;
+
+        /// 按枚举字段名构造数组，缺省规则与 FieldStruct 一致。
+        pub fn fromFields(
+            E: type,
+            V: type,
+            comptime fields: FieldStruct(E, V),
+        ) Array(E, V) {
+            return comptime Array(E, V).initDefault(fieldDefault(V), fields);
+        }
+
+        /// 按 V 的枚举字段 key 构造数组。每个键必须配置一次。
+        pub fn fromList(
+            V: type,
+            comptime key: []const u8,
+            comptime list: []const V,
+        ) Array(@FieldType(V, key), V) {
+            const E = @FieldType(V, key);
+            return comptime blk: {
+                const print = std.fmt.comptimePrint;
+                var result: Array(E, V) = .initUndefined();
+                var missing: std.EnumSet(E) = .full;
+                for (list) |value| {
+                    const tag = @field(value, key);
+                    if (!missing.contains(tag))
+                        @compileError(print("duplicate key {any}", .{tag}));
+                    missing.remove(tag);
+                    result.set(tag, value);
+                }
+                var keys = missing.iterator();
+                if (keys.next()) |tag|
+                    @compileError(print("missing key {any}", .{tag}));
+                break :blk result;
+            };
+        }
+    };
 };
 
 pub const noise = struct {
