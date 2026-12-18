@@ -828,7 +828,8 @@ pub const ButtonGroup = struct {
     /// 单行或单列按顺序导航，网格中左右按行、上下按列遍历。
     columns: usize = 0,
     trigger: Click.Trigger = .release,
-    selectSound: ?zhu.audio.Ref = null,
+    /// 鼠标移入可用按钮或导航切换选中项时播放。
+    hoverSound: ?zhu.audio.Ref = null,
     clickSound: ?zhu.audio.Ref = null,
     /// 拦截指针输入，跳过选择与触发。
     disabled: []const usize = &.{},
@@ -849,47 +850,49 @@ pub const ButtonGroup = struct {
 
     /// 处理点击、悬停与导航；组内靠前的按钮优先命中。
     pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) ?u16 {
+        const previousHover = self.hover;
         self.hover = null;
         if (self.items.len == 0) {
             self.pressed, self.touchPress = .{ null, null };
             return null;
         }
-        const previous = self.selected;
-        const clicked = self.updateTouch(origin, option);
+        var clicked = self.updateTouch(origin, option);
         const touchBusy = self.pressed != null or clicked != null;
-        const selectOnHover = option.selectOnHover orelse false;
+        var entered = false;
 
         for (self.items, 0..) |button, index| {
             const area = clipped(button.shape, origin, option.clip);
             if (!zhu.mouse.takeHover(area)) continue;
             if (zhu.window.lastDevice != .mouse or self.isDisabled(index)) break;
-            self.hover = .{ .index = index, .frame = zhu.frameCount() };
-            if (selectOnHover and zhu.mouse.moved and !touchBusy) {
-                self.selected = index;
+            const frame = zhu.frameCount();
+            self.hover = .{ .index = index, .frame = frame };
+            if (zhu.mouse.moved and !touchBusy) {
+                if (option.selectOnHover orelse false) self.selected = index;
+                entered = if (previousHover) |last|
+                    last.index != index or last.frame +% 1 != frame
+                else
+                    true;
             }
             break;
         }
 
         const nav = option.nav orelse Nav.none;
+        const previous = self.selected;
         self.selectByNav(nav);
 
         if (nav.confirm) if (self.selected) |index| {
-            if (!self.isDisabled(index)) {
-                if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
-                return self.items[index].event;
-            }
+            if (!self.isDisabled(index)) clicked = index;
         };
 
-        if (self.selected) |index| {
-            if (index != previous) if (self.selectSound) |sound| {
-                zhu.sound.playPath(sound.toPath());
-            };
+        if (clicked) |index| {
+            self.selected = index;
+            if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
+            return self.items[index].event;
         }
-
-        const index = clicked orelse return null;
-        self.selected = index;
-        if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
-        return self.items[index].event;
+        if (entered or self.selected != previous) {
+            if (self.hoverSound) |sound| zhu.sound.playPath(sound.toPath());
+        }
+        return null;
     }
 
     fn hit(self: ButtonGroup, origin: Vector2, clip: ?Rect, pos: Vector2) ?usize {
