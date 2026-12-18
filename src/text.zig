@@ -77,10 +77,16 @@ pub fn setDefaultSnap(enabled: bool) void {
     defaultSnap = enabled;
 }
 
+pub const Shadow = struct {
+    offset: Vector2 = .xy(1, 1), // 绘制坐标中的偏移，不随字号缩放。
+    color: Color = .black, // 透明度跟随正文。
+};
+
 pub const Option = struct {
     offset: Vector2 = .zero, // 文字位置偏移
     scale: Vector2 = .one, // 基于默认字号的缩放
     color: Color = .white, // 文字的颜色
+    shadow: ?Shadow = null, // 不参与测量、对齐和分页。
     snap: ?bool = null, // null 使用 text 的默认设置。
     max: f32 = std.math.floatMax(f32), // 最大宽度，超过换行
     spacing: f32 = 0, // 文字间的间距
@@ -126,7 +132,7 @@ pub fn draw(text: String, position: Vector2, option: Option) void {
 }
 
 // 提交已排版的文字顶点，每个实例计为一个字形。
-pub fn drawVertices(image: Image, items: []const Vertex, opt: batch.VertexOption) void {
+pub fn drawVertices(image: Image, items: []const Vertex, opt: batch.ModifyOption) void {
     if (items.len == 0) return;
     batch.drawVertices(image, items, opt);
     graphics.frameTextCount += items.len;
@@ -214,7 +220,6 @@ fn layout(
                 .color = option.color,
                 .snap = snapGlyphs,
             });
-            graphics.frameTextCount += 1;
         }
     }
 
@@ -222,8 +227,21 @@ fn layout(
     if (render) {
         if (option.anchor) |anchor| {
             const area = bounds orelse Vector2.zero;
-            batch.offsetVertices(vertexStart, area.sub(size).mul(anchor));
+            const offset = area.sub(size).mul(anchor);
+            batch.modifyVertices(vertexStart, null, .{ .offset = offset });
         }
+        if (option.shadow) |shadow| {
+            const color = shadow.color.scaleAlpha(option.color.toFloat().a);
+            if (color.a != 0) {
+                // 副本保留正文，将前一段改为阴影，避免遮挡正文。
+                const end = batch.duplicateVertices(vertexStart);
+                batch.modifyVertices(vertexStart, end, .{
+                    .offset = shadow.offset,
+                    .color = color,
+                });
+            }
+        }
+        graphics.frameTextCount += batch.vertexCount() - vertexStart;
     }
     return .{ .size = size, .count = pageCount, .next = next };
 }

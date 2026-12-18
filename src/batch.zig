@@ -354,15 +354,29 @@ const Transform = struct {
     target: Vector2,
 };
 
-/// 偏移以当前绘制坐标系为单位，平移从 start 起已写入的顶点。
-/// 需在切换坐标系（目标、视口、相机或局部相机）前调用。
-pub fn offsetVertices(start: u32, delta: Vector2) void {
+/// 将当前绘制命令中从 start 到末尾的顶点复制到末尾，返回副本起点。
+pub fn duplicateVertices(start: u32) u32 {
     std.debug.assert(!flushed);
     const end = vertexCount();
     std.debug.assert(start <= end);
-    if (start == end or delta.equal(.zero)) return;
-    const shift = if (localTransform) |*t| delta.mul(t.scale) else delta;
-    graphics.vertex.transformFrom(start, 1, shift);
+    if (start == end) return end;
+    std.debug.assert(start >= currentDraw().?.start);
+    graphics.vertex.duplicateFrom(start);
+    return end;
+}
+
+pub const ModifyOption = graphics.vertex.ModifyOption;
+
+/// 修改 [start, end) 内的顶点，end 为 null 时使用当前末尾。
+/// 偏移使用当前绘制坐标，需在切换目标、视口、相机或局部相机前平移。
+pub fn modifyVertices(start: u32, end: ?u32, option: ModifyOption) void {
+    std.debug.assert(!flushed);
+    const count = vertexCount();
+    const limit = end orelse count;
+    std.debug.assert(start <= limit and limit <= count);
+    var opt = option;
+    if (localTransform) |*t| opt.offset = opt.offset.mul(t.scale);
+    graphics.vertex.modify(start, limit, opt);
 }
 
 pub fn vertexCount() u32 {
@@ -381,19 +395,14 @@ pub fn captureVertices(start: u32, out: []Vertex) Image {
     return .{ .view = draw.view, .filter = draw.filter };
 }
 
-pub const VertexOption = struct {
-    offset: Vector2 = .zero,
-    scale: f32 = 1,
-};
-
-/// 在批次坐标中以原点为中心等比缩放，再平移。
+/// 在批次坐标中以原点为中心等比缩放，再平移并提交顶点。
 /// 通过 usePipeline 选择无纹理流水线后，可传入 Image.empty。
 /// 自定义着色器使用 batch 的顶点和投影 uniform 布局。
-pub fn drawVertices(image: Image, items: []const Vertex, opt: VertexOption) void {
+pub fn drawVertices(image: Image, items: []const Vertex, opt: ModifyOption) void {
     _ = ensureDraw(image);
     const start = graphics.vertex.count();
     graphics.vertex.appendSlice(items);
-    graphics.vertex.transformFrom(start, opt.scale, opt.offset);
+    graphics.vertex.modify(start, start + items.len, opt);
 }
 
 pub const LineOption = struct { color: Color = .white, width: f32 = 1 };

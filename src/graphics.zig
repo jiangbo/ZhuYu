@@ -441,19 +441,29 @@ pub const vertex = struct {
         @memcpy(out, list.items[start..][0..out.len]);
     }
 
-    // 从原点等比缩放，再平移从 start 到列表末尾的顶点。
-    pub fn transformFrom(start: usize, scale: f32, offset: Vector2) void {
-        if (scale == 1) {
-            if (offset.equal(.zero)) return;
-            for (list.items[start..]) |*item| {
-                item.position = item.position.add(offset);
-            }
-            return;
-        }
+    pub fn duplicateFrom(start: usize) void {
+        const end = list.items.len;
+        const target = list.addManyAsSlice(gpa, end - start) catch oom();
+        copy(start, target);
+    }
 
-        for (list.items[start..]) |*item| {
-            item.position = item.position.scale(scale).add(offset);
-            item.size = item.size.scale(scale);
+    pub const ModifyOption = struct {
+        scale: f32 = 1, // 以批次坐标原点为中心等比缩放。
+        offset: Vector2 = .zero, // 缩放后平移。
+        color: ?Color = null, // 替换乘色，null 保留原值。
+    };
+
+    pub fn modify(start: usize, end: usize, option: ModifyOption) void {
+        const move = !option.offset.equal(.zero);
+        const resize = option.scale != 1;
+        if (!resize and !move and option.color == null) return;
+        for (list.items[start..end]) |*item| {
+            if (resize) {
+                item.position = item.position.scale(option.scale);
+                item.size = item.size.scale(option.scale);
+            }
+            if (move) item.position = item.position.add(option.offset);
+            if (option.color) |value| item.color = value;
         }
     }
 

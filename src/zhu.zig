@@ -95,6 +95,7 @@ pub const text = struct {
     pub const setDefaultSnap = textMod.setDefaultSnap;
     pub const cacheVersion = textMod.cacheVersion;
     pub const String = textMod.String;
+    pub const Shadow = textMod.Shadow;
     pub const Option = textMod.Option;
     pub const Line = textMod.Line;
     pub const Lines = textMod.Lines;

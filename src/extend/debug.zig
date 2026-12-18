@@ -239,7 +239,7 @@ pub fn draw(option: Option) void {
             cache.image = batch.captureVertices(first, cache.vertices[0..count]);
             cache.count = count;
         }
-        batch.offsetVertices(first, origin);
+        batch.modifyVertices(first, null, .{ .offset = origin });
     } else {
         const vertices = cache.vertices[0..cache.count];
         text.drawVertices(cache.image, vertices, .{ .offset = origin });
