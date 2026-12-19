@@ -473,7 +473,7 @@ pub const Gamepad = struct {
 
     pub const Option = struct {
         binding: ?Binding = null, // 无绑定时仍可直接查询按钮状态。
-        label: ?[]const u8 = null,
+        label: text.Ref = .empty,
         image: ?graphics.Image = null, // 缺省绘制默认背景。
         pressedImage: ?graphics.Image = null, // 缺省沿用常态图片。
         shape: ?math.Shape = null, // 缺省使用该角色的默认形状。
@@ -484,11 +484,17 @@ pub const Gamepad = struct {
         pub const hidden: Option = .{ .visible = false };
 
         pub fn initKey(code: window.key.Code, label: []const u8) Option {
-            return .{ .binding = .{ .key = code }, .label = label };
+            return .{
+                .binding = .{ .key = code },
+                .label = .{ .text = label },
+            };
         }
 
         pub fn initAction(id: window.action.Action, label: []const u8) Option {
-            return .{ .binding = .{ .action = id }, .label = label };
+            return .{
+                .binding = .{ .action = id },
+                .label = .{ .text = label },
+            };
         }
     };
 
@@ -839,9 +845,13 @@ pub const Gamepad = struct {
         for (std.enums.values(Button)) |role| {
             const option = self.buttons.get(role);
             if (!self.visible(role, option)) continue;
-            const label = option.label orelse continue;
+            const label = option.label.toText();
+            if (label.len == 0) continue;
             const center = self.buttonShape(role, option).center();
-            text.draw(label, center, .{ .anchor = .center, .color = self.colors.text });
+            text.draw(label, center, .{
+                .anchor = .center,
+                .color = self.colors.text,
+            });
         }
     }
 

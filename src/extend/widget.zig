@@ -47,26 +47,39 @@ pub const Panel = struct {
 
 /// 文字位置相对调用方提供的原点，独立绘制时传入 .zero。
 pub const Label = struct {
-    text: text.Ref = .{ .text = "" },
+    text: text.Ref = .empty,
     position: Vector2 = .zero,
     option: text.Option = .{ .anchor = .center },
 
     pub fn draw(self: Label, origin: Vector2) void {
-        self.drawText(origin, self.text.toText());
+        self.drawText(self.text.toText(), origin);
     }
 
     /// 仅本次绘制使用传入的文字。
-    pub fn drawText(self: Label, origin: Vector2, value: []const u8) void {
+    pub fn drawText(self: Label, value: []const u8, origin: Vector2) void {
         text.draw(value, origin.add(self.position), self.option);
     }
 
     pub fn drawFmt(
         self: Label,
-        origin: Vector2,
         comptime fmt: []const u8,
         args: anytype,
+        origin: Vector2,
     ) void {
         text.drawFmt(fmt, args, origin.add(self.position), self.option);
+    }
+
+    pub fn drawI18n(self: Label, name: zhu.i18n.Name, origin: Vector2) void {
+        text.drawI18n(name, origin.add(self.position), self.option);
+    }
+
+    pub fn drawI18nFmt(
+        self: Label,
+        name: zhu.i18n.Name,
+        args: anytype,
+        origin: Vector2,
+    ) void {
+        text.drawI18nFmt(name, args, origin.add(self.position), self.option);
     }
 };
 
@@ -194,7 +207,7 @@ pub const Button = struct {
     event: u16,
     // 缺省时沿用菜单设置，独立按钮缺省在松开时触发。
     trigger: ?Click.Trigger = null,
-    label: text.Ref = .{ .text = "" },
+    label: text.Ref = .empty,
     normal: Style = .{},
     hover: Style = .{},
     selected: ?Style = null, // 未配置时沿用 hover 样式。
@@ -235,6 +248,11 @@ pub const Button = struct {
 /// 独立的可点击按钮。
 pub const ClickButton = struct {
     button: Button,
+    /// 鼠标移入时播放，点击触发时优先播放点击音效。
+    hoverSound: ?zhu.audio.Ref = null,
+    clickSound: ?zhu.audio.Ref = null,
+    /// 禁用时拦截指针输入，取消按压并使用禁用样式。
+    disabled: bool = false,
     click: Click = .{},
     hoverFrame: ?u64 = null,
 
@@ -250,10 +268,30 @@ pub const ClickButton = struct {
 
     fn updateWithClip(self: *ClickButton, origin: Vector2, clip: ?Rect) bool {
         const area = clipped(self.button.shape, origin, clip);
+        if (self.disabled) {
+            self.click.press = null;
+            self.hoverFrame = null;
+            _ = zhu.mouse.takeHover(area);
+            while (capturePress(area) != null) {}
+            return false;
+        }
+
         const trigger = self.button.trigger orelse .release;
         const clicked = self.click.update(area, trigger);
+        const previous = self.hoverFrame;
         self.hoverFrame = takeHoverFrame(area);
-        return clicked;
+        if (clicked) {
+            if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
+            return true;
+        }
+
+        const sound = self.hoverSound orelse return false;
+        const frame = self.hoverFrame orelse return false;
+        if (previous == frame -% 1 or self.click.pressed()) return false;
+        if (zhu.window.lastDevice == .mouse and zhu.mouse.moved) {
+            zhu.sound.playPath(sound.toPath());
+        }
+        return false;
     }
 
     /// 返回按钮本帧是否取得鼠标悬停。
@@ -261,9 +299,14 @@ pub const ClickButton = struct {
         return self.hoverFrame == zhu.frameCount();
     }
 
+    fn buttonState(self: ClickButton) Button.State {
+        if (self.disabled) return .disabled;
+        if (self.click.pressed()) return .pressed;
+        return if (self.hovered()) .hover else .normal;
+    }
+
     pub fn draw(self: ClickButton, origin: Vector2) void {
-        const idle: Button.State = if (self.hovered()) .hover else .normal;
-        const state = if (self.click.pressed()) .pressed else idle;
+        const state = self.buttonState();
         self.button.drawImage(state, origin);
         self.button.drawText(state, origin);
     }

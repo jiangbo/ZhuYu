@@ -24,6 +24,8 @@ pub const Ref = if (core.enums.len(I18nName) != 0) union(enum) {
     name: I18nName,
     text: String,
 
+    pub const empty: Ref = .{ .text = "" };
+
     /// 使用时解析，name 跟随当前语言。
     pub fn toText(self: Ref) String {
         return switch (self) {
@@ -33,6 +35,8 @@ pub const Ref = if (core.enums.len(I18nName) != 0) union(enum) {
     }
 } else union(enum) {
     text: String,
+
+    pub const empty: Ref = .{ .text = "" };
 
     pub fn toText(self: Ref) String {
         return self.text;
@@ -109,7 +113,7 @@ pub const Option = struct {
     color: Color = .white, // 文字的颜色
     shadow: ?Shadow = null, // 不参与测量、对齐和分页。
     snap: ?bool = null, // null 使用 text 的默认设置。
-    max: f32 = std.math.floatMax(f32), // 最大宽度，超过换行
+    max: f32 = std.math.floatMax(f32), // 最大宽度，优先保留 ASCII 单词，超长词按字符换行
     spacing: f32 = 0, // 文字间的间距
     anchor: ?Vector2 = null, // 锚点
     count: usize = std.math.maxInt(usize), // 显示字符数，换行不计
@@ -143,7 +147,12 @@ pub fn drawNamed(template: String, args: anytype, pos: Vector2, o: Option) void 
     draw(core.formatNamed(&buffer, template, args), pos, o);
 }
 
-pub fn drawI18n(name: I18nName, args: anytype, pos: Vector2, o: Option) void {
+/// 直接绘制当前语言的译文，不替换占位符。
+pub fn drawI18n(name: I18nName, pos: Vector2, option: Option) void {
+    draw(assets.i18n.get(name), pos, option);
+}
+
+pub fn drawI18nFmt(name: I18nName, args: anytype, pos: Vector2, o: Option) void {
     drawNamed(assets.i18n.get(name), args, pos, o);
 }
 
@@ -182,6 +191,26 @@ fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
 // 异步加载静态字体描述期间，测量返回零，绘制跳过排版。
 fn missingMetrics() bool {
     return options.font == .static and static.pages.len == 0;
+}
+
+// 只在空格或非 ASCII 字符后的词首预读，当前字符的宽度已计入 right。
+fn needsWrap(text: String, offset: usize, right: f32, limit: f32, option: Option) bool {
+    if (right > limit) return true;
+    if (limit == std.math.floatMax(f32)) return false;
+    if (text[offset] != ' ') {
+        if (!std.ascii.isGraphical(text[offset])) return false;
+        if (std.ascii.isAscii(text[offset - 1])) return false;
+    }
+
+    const scale = option.scale.x * fontScale;
+    var end = right;
+    for (text[offset + 1 ..]) |byte| {
+        if (!std.ascii.isGraphical(byte)) break;
+        end += option.spacing;
+        end += font.findGlyph(byte).advance * scale;
+        if (end > limit) return true;
+    }
+    return false;
 }
 
 // bounds 是矩形排版的尺寸，点绘制和测量传 null。
@@ -226,13 +255,22 @@ fn layout(
         // 测量和绘制共用字形度量，字形查询按字体模式分派。
         const glyph = font.findGlyph(code);
         const advance = glyph.advance * scale.x;
-        if (width > 0 and width + option.spacing + advance > widthLimit) {
-            // 换行后新行的行底超出高度，当前字符留给下一段
+        const right = width + option.spacing + advance;
+        if (width > 0 and needsWrap(text, offset, right, widthLimit, option)) {
+            // 断行空格计入当前页的字符数，不占行宽。
+            const space = code == ' ';
+            if (space) {
+                pageCount += 1;
+                if (iterator.i == text.len) continue;
+                const following = text[iterator.i];
+                if (following == ' ' or following == '\n') continue;
+            }
             if ((line + 1) * height > maxHeight) {
-                next = offset;
+                next = if (space) iterator.i else offset;
                 break;
             }
             width, line = .{ 0, line + 1 };
+            if (space) continue;
         } else if (width > 0) width += option.spacing;
 
         const x = width;
