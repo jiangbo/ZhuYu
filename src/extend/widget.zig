@@ -201,6 +201,7 @@ pub const Button = struct {
     pub const Style = struct {
         paint: Paint = .{},
         text: text.Option = .{},
+        offset: Vector2 = .zero, // 背景和文字一起移动，命中区域不变。
     };
 
     shape: zhu.Shape, // 命中和绘制共用的区域。
@@ -228,7 +229,7 @@ pub const Button = struct {
     // 根据形状绘制背景，并在区域内绘制图片。
     pub fn drawImage(self: Button, state: State, offset: Vector2) void {
         const visual = self.style(state);
-        visual.paint.draw(self.shape.offset(offset), null);
+        visual.paint.draw(self.shape.offset(offset.add(visual.offset)), null);
     }
 
     // 在区域中心绘制按钮文字，不切换文字流水线。
@@ -238,8 +239,9 @@ pub const Button = struct {
 
     fn drawLabel(self: Button, state: State, offset: Vector2, value: []const u8) void {
         if (value.len == 0) return;
-        var option = self.style(state).text;
-        const position = self.shape.center().add(offset);
+        const visual = self.style(state);
+        var option = visual.text;
+        const position = self.shape.center().add(offset.add(visual.offset));
         if (option.anchor == null) option.anchor = .center;
         text.draw(value, position, option);
     }
