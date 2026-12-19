@@ -8,6 +8,7 @@ const Build = std.Build;
 pub const Options = struct {
     font: []const u8,
     inputs: []const []const u8 = &.{},
+    extra: []const u8 = "", // 扫描文件之外额外收录的 UTF-8 文字。
     all: bool = false,
     size: u16, // 每 em 的像素数。
     maxSize: u32 = 1024,

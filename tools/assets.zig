@@ -53,6 +53,7 @@ const Config = struct {
     font: ?struct {
         font: String,
         inputs: []const String = &.{},
+        extra: String = "",
         all: bool = false,
         size: u16,
         // 合入图集时固定使用 atlas.maxSize，忽略下面的 maxSize 和 fixed。
@@ -65,6 +66,7 @@ const Config = struct {
     msdf: ?struct {
         font: String,
         inputs: []const String = &.{},
+        extra: String = "",
         exe: String = "msdf-atlas-gen",
         size: u16,
         maxSize: u32 = 1024,
@@ -163,6 +165,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) !void {
         fontStep = try font.addStep(b, dep, .{
             .font = f.font,
             .inputs = f.inputs,
+            .extra = f.extra,
             .all = f.all,
             .size = f.size,
             .maxSize = if (shared) |a| a.maxSize else f.maxSize,
@@ -178,6 +181,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) !void {
         fontStep = msdf.addStep(b, dep, .{
             .font = f.font,
             .inputs = f.inputs,
+            .extra = f.extra,
             .exe = f.exe,
             .size = f.size,
             .maxSize = f.maxSize,

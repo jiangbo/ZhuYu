@@ -10,6 +10,7 @@ const Dependency = Build.Dependency;
 pub const Options = struct {
     font: []const u8,
     inputs: []const []const u8 = &.{}, // 原文文件或目录，额外包含 ASCII 和引擎统计文字。
+    extra: []const u8 = "", // 扫描文件之外额外收录的 UTF-8 文字。
     exe: []const u8 = "msdf-atlas-gen",
     size: u16,
     maxSize: u32 = 1024, // 单页自动取尺寸，分页后每页使用此宽高。

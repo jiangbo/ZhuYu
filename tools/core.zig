@@ -615,6 +615,7 @@ pub fn collectChars(b: *Build, dep: *Dependency, options: anytype) ![]const u21 
     // 默认包含引擎统计界面的文字，不维护重复字表。
     try collectFileChars(dep.builder, &chars, "src/extend/debug.zig");
 
+    try collectTextChars(gpa, &chars, try Utf8View.init(options.extra));
     for (options.inputs) |path| {
         const absolute = try b.root.joinString(gpa, path);
         const stat = try cwd.statFile(io, absolute, .{});
@@ -665,11 +666,15 @@ fn collectFileChars(b: *Build, chars: *CharSet, path: []const u8) !void {
         if (byte == 127 or (byte < 32 and
             byte != '\t' and byte != '\n' and byte != '\r')) return;
     }
+    try collectTextChars(b.allocator, chars, view);
+}
+
+fn collectTextChars(gpa: Allocator, chars: *CharSet, view: Utf8View) !void {
     var iterator = view.iterator();
     while (iterator.nextCodepoint()) |code| {
         // 换行、制表符和 BOM 不生成字形，普通空格与全角空格保留。
         if (code < 32 or code == 127 or code == 0xfeff) continue;
-        try chars.put(b.allocator, code, {});
+        try chars.put(gpa, code, {});
     }
 }
 
