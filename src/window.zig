@@ -21,7 +21,7 @@ pub const Event = sk.app.Event;
 
 pub const InputDevice = enum { keyboard, mouse, touch, gamepad };
 
-/// 最近的输入设备。键盘仅在实体按键状态变化时更新。
+/// 最近的输入设备。键盘仅在实体按键状态变化时更新，鼠标移动受 wakeDistance 限制。
 /// 实体手柄在窗口事件之后采样。
 pub var lastDevice: InputDevice = .keyboard;
 
@@ -232,20 +232,26 @@ pub fn handleEvent(ev: *const Event) void {
                 appendTextEvent(.{ .char = code });
         },
         .MOUSE_MOVE => {
-            lastDevice = .mouse;
             mouse.moved = true;
             mouse.raw = .xy(ev.mouse_x, ev.mouse_y);
+            const distance = mouse.wakeDistance;
+            std.debug.assert(distance >= 0);
+            if (lastDevice == .mouse or distance == 0 or
+                mouse.raw.sub(mouse.wakeOrigin).length2() > distance * distance)
+            {
+                mouse.activate();
+            }
         },
         .MOUSE_DOWN, .MOUSE_UP => {
-            lastDevice = .mouse;
             // 鼠标编号加一，对应 MOUSE_LEFT、MOUSE_RIGHT、MOUSE_MIDDLE。
             const code = @backingInt(ev.mouse_button) + 1;
             _ = key.set(@fromBackingInt(code), ev.type == .MOUSE_DOWN);
             mouse.raw = .xy(ev.mouse_x, ev.mouse_y);
             mouse.moved = true;
+            mouse.activate();
         },
         .MOUSE_SCROLL => {
-            lastDevice = .mouse;
+            mouse.activate();
             mouse.rawScrollY += ev.scroll_y;
             mouse.scrollY += ev.scroll_y;
         },
@@ -446,6 +452,7 @@ pub fn resetInput() void {
     action.blocked = .empty;
     action.stickState = .zero;
     action.stickNext = .zero;
+    mouse.wakeOrigin = mouse.raw;
     mouse.rawScrollY = 0;
     mouse.scrollY = 0;
     mouse.blocked = false;
@@ -846,6 +853,10 @@ pub const gamepad = struct {
 };
 
 pub const mouse = struct {
+    /// 切回鼠标输入需超过的距离，单位为窗口像素。0 表示不限制距离。
+    pub var wakeDistance: f32 = 3;
+    // 距离不足时保留基准，让缓慢移动也能切回鼠标。
+    var wakeOrigin: Vector2 = Vector2.inf.neg();
     // 当前帧收到移动事件，或逻辑位置因视口变化而改变。
     pub var moved: bool = false;
     pub var raw: Vector2 = Vector2.inf.neg(); // 原始像素坐标。
@@ -856,6 +867,10 @@ pub const mouse = struct {
     /// 本帧鼠标是否已被上层拦截，帧末自动重置。
     pub var blocked: bool = false;
     var hoverTaken: bool = false;
+
+    fn activate() void {
+        lastDevice, wakeOrigin = .{ .mouse, raw };
+    }
 
     /// 拦截本帧后续鼠标交互：标记 blocked、消费滚轮并屏蔽鼠标按键。
     pub fn block() void {
