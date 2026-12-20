@@ -851,12 +851,67 @@ pub const ButtonGroup = struct {
     pub const Nav = struct {
         pub const none: Nav = .{};
 
+        /// null 沿用导航动作和默认按键，空列表禁用对应项。
+        pub const Keys = struct {
+            left: ?[]const zhu.key.Code = null,
+            right: ?[]const zhu.key.Code = null,
+            up: ?[]const zhu.key.Code = null,
+            down: ?[]const zhu.key.Code = null,
+            confirm: ?[]const zhu.key.Code = null,
+            cancel: ?[]const zhu.key.Code = null,
+
+            pub fn read(self: Keys, trigger: Click.Trigger) Nav {
+                var result: Nav = .none;
+                inline for (std.enums.values(zhu.action.Nav)) |nav| {
+                    const name = @tagName(nav);
+                    const keys = @field(self, name);
+                    if (keys) |codes| {
+                        @field(result, name) = keysTriggered(codes, trigger);
+                    } else {
+                        @field(result, name) = Nav.triggered(nav, trigger);
+                    }
+                }
+                return result;
+            }
+        };
+
         left: bool = false,
         right: bool = false,
         up: bool = false,
         down: bool = false,
         confirm: bool = false,
         cancel: bool = false,
+
+        /// 按导航动作读取输入，未映射的项使用默认按键。
+        pub fn read(trigger: Click.Trigger) Nav {
+            return Keys.read(.{}, trigger);
+        }
+
+        /// 单独读取一项导航输入，触发时机可与其他项不同。
+        pub fn triggered(nav: zhu.action.Nav, trigger: Click.Trigger) bool {
+            if (zhu.action.getNav(nav)) |id| {
+                return switch (trigger) {
+                    .press => zhu.action.pressed(id),
+                    .release => zhu.action.released(id),
+                };
+            }
+            const defaults: []const zhu.key.Code = switch (nav) {
+                .left => &.{ .LEFT, .A, .PAD_LEFT },
+                .right => &.{ .RIGHT, .D, .PAD_RIGHT },
+                .up => &.{ .UP, .W, .PAD_UP },
+                .down => &.{ .DOWN, .S, .PAD_DOWN },
+                .confirm => &.{ .ENTER, .SPACE, .F, .PAD_SOUTH },
+                .cancel => &.{ .ESCAPE, .PAD_EAST },
+            };
+            return keysTriggered(defaults, trigger);
+        }
+
+        fn keysTriggered(codes: []const zhu.key.Code, trigger: Click.Trigger) bool {
+            return switch (trigger) {
+                .press => zhu.key.anyPressed(codes),
+                .release => zhu.key.anyReleased(codes),
+            };
+        }
     };
 
     pub const Option = struct {
@@ -1107,24 +1162,14 @@ pub const ButtonGroup = struct {
 };
 
 /// 独立菜单，负责遮罩、面板、标题、放置及默认导航与取消。
+/// 菜单配置坚持所见即所得，各控件直接声明自己的样式，不考虑配置复用。
 pub const Menu = struct {
-    /// action 可选，未配置时也能直接绑定按键。
-    pub const NavKeys = struct {
-        // null 使用默认来源，空列表关闭对应的导航项。
-        left: ?[]const zhu.key.Code = null,
-        right: ?[]const zhu.key.Code = null,
-        up: ?[]const zhu.key.Code = null,
-        down: ?[]const zhu.key.Code = null,
-        confirm: ?[]const zhu.key.Code = null,
-        cancel: ?[]const zhu.key.Code = null,
-    };
-
     position: Vector2 = .zero,
     overlay: ?Color = null,
     panel: Panel = .{},
     title: Label = .{},
     buttons: ButtonGroup = .{},
-    navKeys: NavKeys = .{},
+    navKeys: ButtonGroup.Nav.Keys = .{},
     cancelEvent: ?u16 = null,
 
     pub fn init(position: Vector2, menu: Menu) Menu {
@@ -1145,7 +1190,7 @@ pub const Menu = struct {
 
     pub fn update(self: *Menu, option: ButtonGroup.Option) ?u16 {
         var opts = option;
-        const nav = opts.nav orelse self.defaultNav();
+        const nav = opts.nav orelse self.navKeys.read(self.buttons.trigger);
         if (nav.cancel) if (self.cancelEvent) |event| return event;
         opts.nav = nav;
         opts.selectOnHover = option.selectOnHover orelse true;
@@ -1157,44 +1202,6 @@ pub const Menu = struct {
         const event = self.update(option) orelse return null;
         const Tag = @typeInfo(E).@"enum".tag_type;
         return @fromBackingInt(zhu.toIndex(Tag, event));
-    }
-
-    fn defaultNav(self: Menu) ButtonGroup.Nav {
-        return .{
-            .left = self.navTriggered(.left),
-            .right = self.navTriggered(.right),
-            .up = self.navTriggered(.up),
-            .down = self.navTriggered(.down),
-            .confirm = self.navTriggered(.confirm),
-            .cancel = self.navTriggered(.cancel),
-        };
-    }
-
-    fn navTriggered(self: Menu, comptime nav: zhu.action.Nav) bool {
-        if (@field(self.navKeys, @tagName(nav))) |codes| {
-            return self.keysTriggered(codes);
-        }
-        if (zhu.action.getNav(nav)) |id| {
-            return switch (self.buttons.trigger) {
-                .press => zhu.action.pressed(id),
-                .release => zhu.action.released(id),
-            };
-        }
-        return self.keysTriggered(switch (nav) {
-            .left => &.{ .LEFT, .A, .PAD_LEFT },
-            .right => &.{ .RIGHT, .D, .PAD_RIGHT },
-            .up => &.{ .UP, .W, .PAD_UP },
-            .down => &.{ .DOWN, .S, .PAD_DOWN },
-            .confirm => &.{ .ENTER, .SPACE, .F, .PAD_SOUTH },
-            .cancel => &.{ .ESCAPE, .PAD_EAST },
-        });
-    }
-
-    fn keysTriggered(self: Menu, codes: []const zhu.key.Code) bool {
-        return switch (self.buttons.trigger) {
-            .press => zhu.key.anyPressed(codes),
-            .release => zhu.key.anyReleased(codes),
-        };
     }
 
     pub fn draw(self: Menu) void {
