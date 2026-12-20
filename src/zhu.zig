@@ -2,7 +2,26 @@ const std = @import("std");
 pub const sokol = @import("sokol");
 
 pub const imgui = sokol.imgui;
-pub const time = sokol.time;
+
+pub const time = struct {
+    pub const setup = sokol.time.setup;
+    pub const now = sokol.time.now;
+    pub const diff = sokol.time.diff;
+    pub const since = sokol.time.since;
+    pub const laptime = sokol.time.laptime;
+    pub const roundToCommonRefreshRate = sokol.time.roundToCommonRefreshRate;
+    pub const sec = sokol.time.sec;
+    pub const ms = sokol.time.ms;
+    pub const us = sokol.time.us;
+    pub const ns = sokol.time.ns;
+
+    /// 从引擎时钟启动起循环往返。period 为 0 → 1 → 0 的完整周期，单位为秒。
+    pub fn pingPong(period: f64) f32 {
+        std.debug.assert(period > 0);
+        const elapsed = @mod(time.sec(time.now()), period);
+        return core.pingPongProgress(@floatCast(elapsed / period));
+    }
+};
 
 pub const batch = batchMod;
 pub const camera = cameraMod;

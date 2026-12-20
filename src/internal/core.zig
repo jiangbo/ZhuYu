@@ -135,6 +135,10 @@ pub const Counter = struct {
     }
 };
 
+pub fn pingPongProgress(t: f32) f32 {
+    return 1 - @abs(2 * t - 1);
+}
+
 pub const Timer = struct {
     duration: f32,
     elapsed: f32 = 0,
@@ -183,6 +187,11 @@ pub const Timer = struct {
     pub fn progress(self: *const Timer) f32 {
         if (!self.isRunning()) return 1;
         return self.elapsed / self.duration;
+    }
+
+    /// 将当前进度映射为 0 → 1 → 0，不推进计时器。配合 updateLooped 循环往返。
+    pub fn pingPong(self: *const Timer) f32 {
+        return pingPongProgress(self.progress());
     }
 
     /// 返回当前缓动进度，不推进计时器。部分曲线的结果可超出 0～1。
