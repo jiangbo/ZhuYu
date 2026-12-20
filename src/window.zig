@@ -176,6 +176,7 @@ fn beginFrame() f32 {
 
 fn endFrame(start: u64) void {
     std.debug.assert(!camera.drawing);
+    mouse.applyCursor();
     finishInput();
     frameCost = sk.time.since(start);
 }
@@ -299,7 +300,15 @@ pub fn exit() void {
 }
 
 pub const Cursor = sk.app.MouseCursor;
-pub const setCursor = sk.app.setMouseCursor;
+/// 设置基础光标。临时样式生效期间，新的基础光标在样式结束后显示。
+pub fn setCursor(cursor: Cursor) void {
+    if (mouse.restoreCursor != null) {
+        mouse.restoreCursor = cursor;
+        return;
+    }
+    sk.app.setMouseCursor(cursor);
+}
+
 pub const CursorDesc = packed struct(u32) {
     offset: packed struct { x: i16 = 0, y: i16 = 0 } = .{},
 };
@@ -398,6 +407,7 @@ fn finishInput() void {
     key.blockedState = .empty;
     mouse.blocked = false;
     mouse.hoverTaken = false;
+    mouse.requestedStyle = .default;
 
     // 根据本帧提交的虚拟键，生成下一帧的按下和释放边沿。
     const changes = key.virtualState.xorWith(key.virtualNext);
@@ -457,6 +467,7 @@ pub fn resetInput() void {
     mouse.scrollY = 0;
     mouse.blocked = false;
     mouse.hoverTaken = false;
+    mouse.requestedStyle = .default;
     press = .{};
     mouse.moved = false;
 }
@@ -853,6 +864,33 @@ pub const gamepad = struct {
 };
 
 pub const mouse = struct {
+    /// 按请求优先级从低到高排列，拖拽期间优先于悬停。
+    pub const Style = enum { default, pointer, disabled, grab, dragging };
+
+    /// 只覆盖已配置的样式，缺省时回退到 default，再回退到游戏的基础光标。
+    pub var styles: std.EnumMap(Style, Cursor) = .empty;
+    var requestedStyle: Style = .default;
+    var restoreCursor: ?Cursor = null;
+
+    /// 请求本帧的光标样式，帧末统一应用。
+    pub fn style(kind: Style) void {
+        if (@backingInt(kind) > @backingInt(requestedStyle)) {
+            requestedStyle = kind;
+        }
+    }
+
+    fn applyCursor() void {
+        const kind = if (lastDevice == .mouse) requestedStyle else .default;
+        const cursor = styles.get(kind) orelse styles.get(.default);
+        if (cursor) |value| {
+            if (restoreCursor == null) restoreCursor = sk.app.getMouseCursor();
+            sk.app.setMouseCursor(value);
+        } else if (restoreCursor) |previous| {
+            sk.app.setMouseCursor(previous);
+            restoreCursor = null;
+        }
+    }
+
     /// 切回鼠标输入需超过的距离，单位为窗口像素。0 表示不限制距离。
     pub var wakeDistance: f32 = 3;
     // 距离不足时保留基准，让缓慢移动也能切回鼠标。

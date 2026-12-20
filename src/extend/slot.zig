@@ -665,10 +665,18 @@ pub fn BagView(Bag: type) type {
                 zhu.mouse.block();
                 const state = self.dragState.?;
                 switch (dragEvent) {
-                    .held, .move => return null,
+                    .held, .move => {
+                        if (state != .panel and validStack(bag, state) == null) {
+                            return null;
+                        }
+                        const moving = dragEvent == .move;
+                        zhu.mouse.style(if (moving) .dragging else .grab);
+                        return null;
+                    },
                     .release => {
                         self.dragState = null;
                         const to = self.hitAt(self.drag.position);
+                        requestGrab(bag, to);
                         if (!std.meta.eql(to, @as(?Hit, state.hit()))) return null;
                         switch (state) {
                             .bag => |s| return .{ .left = .{ .bag = s.index } },
@@ -683,6 +691,7 @@ pub fn BagView(Bag: type) type {
                         self.dragState = null;
                         const to = self.hitAt(self.drag.position);
                         self.finishDrop(bag, state, to);
+                        requestGrab(bag, self.hitAt(zhu.mouse.pos));
                         return null;
                     },
                     .cancelled => {
@@ -697,13 +706,31 @@ pub fn BagView(Bag: type) type {
             const right = zhu.key.pressed(.MOUSE_RIGHT);
             defer zhu.mouse.block();
 
-            const slot: Slot, const bounds: Rect = switch (target) {
+            const slot: ?Slot, const bounds: Rect = switch (target) {
                 .bag => |index| .{ .{ .bag = index }, self.bag.bounds() },
                 .bar => |index| .{ .{ .bar = index }, self.bar.bounds() },
-                else => return null,
+                .panel => |owner| .{ null, switch (owner) {
+                    .bag => self.bag.bounds(),
+                    .bar => self.bar.bounds(),
+                } },
+                .ui => return null,
             };
-            if (zhu.mouse.takeHover(bounds)) self.hoveredSlot = slot;
-            return if (right) .{ .right = slot } else null;
+            if (zhu.mouse.takeHover(bounds)) {
+                self.hoveredSlot = slot;
+                requestGrab(bag, target);
+            }
+            const clicked = slot orelse return null;
+            return if (right) .{ .right = clicked } else null;
+        }
+
+        fn requestGrab(bag: *const Bag, target: ?Hit) void {
+            const draggable = switch (target orelse return) {
+                .bag => |i| bag.get(i) != null,
+                .bar => |i| bag.barStack(i) != null,
+                .panel => true,
+                .ui => false,
+            };
+            if (draggable) zhu.mouse.style(.grab);
         }
 
         // 捕获由面板本身拦截的按下，触点归属保留到松开。

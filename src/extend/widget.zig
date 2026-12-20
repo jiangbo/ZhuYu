@@ -275,7 +275,7 @@ pub const ClickButton = struct {
         if (self.disabled) {
             self.click.press = null;
             self.hoverFrame = null;
-            _ = zhu.mouse.takeHover(area);
+            if (zhu.mouse.takeHover(area)) zhu.mouse.style(.disabled);
             while (capturePress(area) != null) {}
             return false;
         }
@@ -283,7 +283,7 @@ pub const ClickButton = struct {
         const trigger = self.button.trigger orelse .release;
         const clicked = self.click.update(area, trigger);
         const previous = self.hoverFrame;
-        self.hoverFrame = takeHoverFrame(area);
+        self.hoverFrame = takeHoverFrame(area, .pointer);
         if (clicked) {
             if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
             return true;
@@ -340,8 +340,10 @@ fn clipped(area: anytype, origin: Vector2, clip: ?Rect) HitArea(@TypeOf(area)) {
     return .{ .area = area, .origin = origin, .clip = clip };
 }
 
-fn takeHoverFrame(area: anytype) ?u64 {
-    return if (zhu.mouse.takeHover(area)) zhu.frameCount() else null;
+fn takeHoverFrame(area: anytype, style: zhu.mouse.Style) ?u64 {
+    if (!zhu.mouse.takeHover(area)) return null;
+    zhu.mouse.style(style);
+    return zhu.frameCount();
 }
 
 // 用按下时的位置命中，避免从区域外滑进来的触点触发按钮。
@@ -508,11 +510,12 @@ pub const Slider = struct {
     fn updateWithClip(self: *Slider, origin: Vector2, clip: ?Rect) bool {
         std.debug.assert(std.math.isFinite(self.step) and self.step >= 0);
         const area = clipped(self, origin, clip);
-        defer self.hoverFrame = takeHoverFrame(area);
+        defer self.hoverFrame = takeHoverFrame(area, .grab);
         const active = self.drag.active();
         const knob = self.knobRect();
         const event = self.drag.update(area, 0) orelse return false;
         if (event == .cancelled) return false;
+        if (event == .move) zhu.mouse.style(.dragging);
         if (!active) {
             const start = self.drag.position.sub(self.drag.offset).sub(origin);
             const center = if (knob.contains(start)) knob.center() else start;
@@ -704,6 +707,7 @@ pub const Scroll = struct {
         if (self.barRect()) |thumb| {
             const area = clipped(self.bar.?.track, origin, clip);
             if (mouse.takeHover(area) and thumb.contains(local)) {
+                mouse.style(.grab);
                 self.barHoverFrame = zhu.frameCount();
             }
         }
@@ -748,6 +752,7 @@ pub const Scroll = struct {
         }
         if (event == .cancelled) return;
 
+        if (event == .move) zhu.mouse.style(.dragging);
         const delta = self.drag.offset.axis(self.axis);
         if (!onBar) {
             self.offset = self.dragOrigin - delta;
@@ -965,7 +970,12 @@ pub const ButtonGroup = struct {
         for (self.items, 0..) |button, index| {
             const area = clipped(button.shape, origin, option.clip);
             if (!zhu.mouse.takeHover(area)) continue;
-            if (zhu.window.lastDevice != .mouse or self.isDisabled(index)) break;
+            if (zhu.window.lastDevice != .mouse) break;
+            if (self.isDisabled(index)) {
+                zhu.mouse.style(.disabled);
+                break;
+            }
+            zhu.mouse.style(.pointer);
             const frame = zhu.frameCount();
             self.hover = .{ .index = index, .frame = frame };
             if (zhu.mouse.moved and !touchBusy) {
