@@ -190,6 +190,19 @@ pub const Vertex = extern struct {
     addColor: Color = .all(0),
     skew: Vector2 = .zero, // 斜切弧度，x 改变 Y 轴，y 改变 X 轴方向。
 
+    /// 按图片原始尺寸绘制，position 为裁切前的左上角。
+    pub fn fromImage(position: Vector2, image: Image) Vertex {
+        var result = Vertex{
+            .position = position,
+            .layer = image.layer,
+            .filter = image.filter,
+            .size = image.size,
+            .uvRect = image.uvRect(),
+        };
+        result.applyTrim(image);
+        return result;
+    }
+
     /// 根据已翻转的 UV 将逻辑顶点缩到有效区域，保持变换中心不变。
     pub fn applyTrim(self: *Vertex, image: Image) void {
         if (!options.trim) return;
