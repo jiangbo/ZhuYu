@@ -99,7 +99,7 @@ const Image = struct {
     trim: Trim = .{},
 };
 const FrameItem = zhu.Frames.Item;
-const Frames = struct { size: Vec2, columns: u32, items: []const FrameItem };
+const Frames = struct { size: Vec2, columns: u16, items: []const FrameItem };
 
 // 只读取字体图片及尺寸，字形数据仍由字体描述管理。
 const Font = struct {
@@ -112,7 +112,7 @@ const Rect = core.ImageRect;
 const Entry = struct {
     name: []const u8,
     id: zhu.assets.Id,
-    columns: ?u32,
+    columns: ?u16,
     cells: []Source,
 };
 
@@ -250,7 +250,12 @@ const Scan = struct {
             });
             return error.InvalidGrid;
         }
-        const columns = rect.w / cell.w;
+        const columns = std.math.cast(u16, rect.w / cell.w) orelse {
+            std.log.err("too many columns for {s}: {} (maximum {})", .{
+                name, rect.w / cell.w, std.math.maxInt(u16),
+            });
+            return error.InvalidGrid;
+        };
         const rows = rect.h / cell.h;
         const cells = try self.gpa.alloc(Source, @as(usize, columns) * rows);
         for (cells, 0..) |*source, i| {

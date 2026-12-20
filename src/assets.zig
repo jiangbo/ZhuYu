@@ -417,10 +417,24 @@ pub const Atlas = struct {
 
 /// 独立装箱的网格帧，按原图行优先排列。借用 items，空帧也保留编号。
 pub const Frames = struct {
+    pub const Name = atlas.StaticFrames;
+    const hasNames = core.enums.len(Name) != 0;
+
+    /// 有静态帧组时可按名称引用。直接传入的帧组仍借用原有的 items。
+    pub const Ref = if (hasNames) union(enum) {
+        name: Name,
+        frames: Frames,
+    } else union(enum) { frames: Frames };
+
+    pub fn fromRef(ref: Ref) Frames {
+        if (hasNames and ref == .name) return atlas.getFrames(ref.name);
+        return ref.frames;
+    }
+
     view: View = .{},
     filter: Filter = .nearest,
     size: Vector2,
-    columns: u32,
+    columns: u16,
     items: []const Item,
 
     /// 每帧不裁边时 4 字节，裁边时 8 字节。坐标上限 4095，单边裁边上限 255。
@@ -469,7 +483,7 @@ pub const Frames = struct {
     }
 };
 
-/// 精灵动画借用帧切片，帧编号由精灵表解析。
+/// 动画借用播放序列，来源决定如何将帧编号解析成图片。
 pub const Animation = struct {
     pub const Clip = []const Frame;
 
@@ -479,28 +493,77 @@ pub const Animation = struct {
         event: u32 = 0, // 进入该帧时携带的事件值。
     };
 
-    image: Image.Ref,
-    size: Vector2,
-    columns: u32 = 0, // 0 表示按图片宽度推导。
-    margin: u16 = 0,
-    spacing: u16 = 0,
-    frames: Clip,
+    pub const Source = union(enum) {
+        none,
+        name: Frames.Name,
+        frames: Frames,
+        sheet: SheetSource,
+
+        fn toFrames(self: Source) Frames {
+            return switch (self) {
+                .name => |name| atlas.getFrames(name),
+                .frames => |frames| frames,
+                else => unreachable,
+            };
+        }
+    };
+
+    pub const SheetSource = struct {
+        image: Image.Ref,
+        size: Vector2,
+        columns: u32 = 0, // 0 表示按图片宽度推导。
+        margin: u16 = 0,
+        spacing: u16 = 0,
+
+        /// 按路径或 ID 引用的图片须已注册。
+        pub fn toSheet(self: SheetSource) Sheet {
+            const img = Image.fromRef(self.image).?;
+            const limit = countColumns(img.size, self.size, self.margin, self.spacing);
+            const cols = if (self.columns == 0) limit else self.columns;
+            std.debug.assert(cols <= limit);
+            return .{ .image = img, .grid = .{
+                .size = self.size,
+                .columns = cols,
+                .margin = self.margin,
+                .spacing = self.spacing,
+            } };
+        }
+    };
+
+    source: Source = .none,
+    clip: Clip,
     loop: bool = true,
 
-    /// 图片引用必须有效，按路径或 ID 引用的图片须已注册。
-    pub fn animator(self: Animation) SheetAnimator {
-        const img = Image.fromRef(self.image).?;
-        const limit = countColumns(img.size, self.size, self.margin, self.spacing);
-        const cols = if (self.columns == 0) limit else self.columns;
-        std.debug.assert(cols <= limit);
-        const grid = Sheet.Grid{
-            .size = self.size,
-            .columns = cols,
-            .margin = self.margin,
-            .spacing = self.spacing,
-        };
-        const sheet = Sheet{ .image = img, .grid = grid };
-        return SheetAnimator.init(sheet, self.frames).withLoop(self.loop);
+    /// 只创建播放进度，允许多个图层共享同一序列。
+    pub fn animator(self: Animation) Animator {
+        return Animator.init(self.clip).withLoop(self.loop);
+    }
+
+    /// 来源必须为 .sheet，创建时解析图片和网格。
+    pub fn sheetAnimator(self: Animation) SheetAnimator {
+        const sheet = self.source.sheet.toSheet();
+        return SheetAnimator.init(sheet, self.clip).withLoop(self.loop);
+    }
+
+    /// 来源必须为 .name 或 .frames，创建时解析帧组引用。
+    pub fn frameAnimator(self: Animation) FrameAnimator {
+        const frames = self.source.toFrames();
+        return FrameAnimator.init(frames, self.clip).withLoop(self.loop);
+    }
+
+    /// 从帧编号所在行向下偏移 row 行。无图片来源时由调用方绘制。
+    pub fn image(self: *const Animation, row: u32, frame: u32) ?Image {
+        switch (self.source) {
+            .none => return null,
+            .name, .frames => {
+                const frames = self.source.toFrames();
+                return frames.get(row * frames.columnCount() + frame);
+            },
+            .sheet => |source| {
+                const sheet = source.toSheet();
+                return sheet.get(row * sheet.columnCount() + frame);
+            },
+        }
     }
 
     // 仅在编译期生成不可变帧切片。有运行时修改帧的需求时再考虑可变接口。
@@ -513,30 +576,30 @@ pub const Animation = struct {
             for (&result, 0..) |*item, i| {
                 item.* = .{ .index = @intCast(i), .duration = duration };
             }
-            const frames = result;
-            break :blk &frames;
+            const clip = result;
+            break :blk &clip;
         };
     }
 
     /// 倒序排列完整帧，保留每帧的时长和事件数据。
-    pub fn reverse(comptime frames: Clip) Clip {
+    pub fn reverse(comptime clip: Clip) Clip {
         return comptime blk: {
-            std.debug.assert(frames.len > 0);
-            @setEvalBranchQuota(1000 + frames.len);
-            var result: [frames.len]Frame = undefined;
-            const last = frames.len - 1;
-            for (frames, 0..) |frame, i| result[last - i] = frame;
+            std.debug.assert(clip.len > 0);
+            @setEvalBranchQuota(1000 + clip.len);
+            var result: [clip.len]Frame = undefined;
+            const last = clip.len - 1;
+            for (clip, 0..) |frame, i| result[last - i] = frame;
             const reversed = result;
             break :blk &reversed;
         };
     }
 
     /// 生成不重复首尾帧的往返序列。
-    pub fn pingPong(comptime frames: Clip) Clip {
-        comptime std.debug.assert(frames.len > 0);
-        if (frames.len <= 2) return frames;
-        const middle = frames[1 .. frames.len - 1];
-        return comptime frames ++ reverse(middle);
+    pub fn pingPong(comptime clip: Clip) Clip {
+        comptime std.debug.assert(clip.len > 0);
+        if (clip.len <= 2) return clip;
+        const middle = clip[1 .. clip.len - 1];
+        return comptime clip ++ reverse(middle);
     }
 };
 
@@ -562,31 +625,38 @@ const AnimationEvent = union(enum) {
 fn AnimatorOf(comptime Source: type) type {
     return struct {
         const Self = @This();
+        const Clip = Animation.Clip;
         pub const Event = AnimationEvent;
 
         source: Source,
-        frames: Animation.Clip,
+        clip: Clip,
         loop: bool = true,
         remaining: f32 = 0, // 当前帧剩余秒数，负值表示需要补进后续帧的时间。
         index: u16 = 0, // 播放序号，等于帧数时已结束。
         state: PlaybackState = .{},
 
         pub const init = if (Source == void) initClip else initSource;
+        pub const play = if (Source == void) playClip else playSource;
 
-        fn initClip(frames: Animation.Clip) Self {
-            return initSource({}, frames);
+        fn initClip(clip: Clip) Self {
+            return initSource({}, clip);
         }
 
-        fn initSource(source: Source, frames: Animation.Clip) Self {
-            std.debug.assert(frames.len > 0);
-            std.debug.assert(frames.len <= std.math.maxInt(u16));
-            for (frames) |f| std.debug.assert(f.duration > 0);
-            return .{ .source = source, .frames = frames };
+        fn initSource(source: Source, clip: Clip) Self {
+            std.debug.assert(clip.len > 0);
+            std.debug.assert(clip.len <= std.math.maxInt(u16));
+            for (clip) |f| std.debug.assert(f.duration > 0);
+            return .{ .source = source, .clip = clip };
         }
 
-        /// SheetAnimator 按精灵表配置切换动画，从第一帧开始播放。
-        pub fn play(self: *Self, animation: Animation) void {
-            self.* = animation.animator();
+        /// 保留当前来源，按新的序列和循环设置从第一帧开始播放。
+        pub fn playClip(self: *Self, clip: Clip, loop: bool) void {
+            self.playSource(self.source, clip, loop);
+        }
+
+        /// 更换来源和播放序列，从第一帧开始播放。
+        fn playSource(self: *Self, source: Source, clip: Clip, loop: bool) void {
+            self.* = initSource(source, clip).withLoop(loop);
         }
 
         pub fn withLoop(self: Self, loop: bool) Self {
@@ -609,8 +679,8 @@ fn AnimatorOf(comptime Source: type) type {
 
         /// 返回当前帧的编号，播放结束后仍返回最后一帧的编号。
         pub fn frameIndex(self: *const Self) u32 {
-            const frames = self.frames;
-            return frames[@min(frames.len - 1, self.index)].index;
+            const clip = self.clip;
+            return clip[@min(clip.len - 1, self.index)].index;
         }
 
         /// 暂停时保留尚未取出的帧事件，已结束的动画不受影响。
@@ -644,33 +714,33 @@ fn AnimatorOf(comptime Source: type) type {
         /// 推进播放状态并返回下一事件，进入帧时累加时长，保留跨帧的时间差。
         pub fn nextEvent(self: *Self) ?Event {
             if (self.remaining > 0 or !self.isRunning()) return null;
-            const frames = self.frames;
+            const clip = self.clip;
             if (!self.state.started) {
                 self.state.started = true;
-                self.remaining += frames[0].duration;
-                return .{ .start = frames[0].event };
+                self.remaining += clip[0].duration;
+                return .{ .start = clip[0].event };
             }
 
             self.index += 1;
-            if (self.index < frames.len) {
-                const current = frames[self.index];
+            if (self.index < clip.len) {
+                const current = clip[self.index];
                 self.remaining += current.duration;
                 return .{ .next = current.event };
             }
 
             if (!self.loop) return .end;
             self.index = 0;
-            self.remaining += frames[0].duration;
-            return .{ .loop = frames[0].event };
+            self.remaining += clip[0].duration;
+            return .{ .loop = clip[0].event };
         }
 
         pub fn stop(self: *Self) void {
             self.state.paused = false;
-            self.index = @intCast(self.frames.len);
+            self.index = @intCast(self.clip.len);
         }
 
         pub fn isFinished(self: *const Self) bool {
-            return self.index == self.frames.len;
+            return self.index == self.clip.len;
         }
 
         pub fn reset(self: *Self) void {
@@ -690,7 +760,7 @@ fn AnimatorOf(comptime Source: type) type {
 
         /// 按从零开始的播放序号取图，不改变播放进度。
         pub fn imageAt(self: *const Self, index: usize) Image {
-            return self.source.get(self.frames[index].index);
+            return self.source.get(self.clip[index].index);
         }
     };
 }
