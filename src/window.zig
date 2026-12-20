@@ -613,6 +613,9 @@ pub const action = struct {
     var stickState: Vector2 = .zero;
     var stickNext: Vector2 = .zero;
 
+    /// 仅在屏蔽方向移除了摇杆分量后生效。剩余力度不超过此值时归零。
+    pub var filteredStickDeadZone: f32 = 0.2;
+
     pub fn get(id: Action) []const key.Code {
         return bindings.get(id);
     }
@@ -658,7 +661,7 @@ pub const action = struct {
     }
 
     /// 合并四向动作、实体左摇杆和虚拟摇杆，返回方向与力度。
-    /// 相反按键抵消，有效按键优先于摇杆。
+    /// 相反按键抵消，有效按键优先。两个摇杆分别过滤被屏蔽的方向后取力度较大者。
     pub fn vector() Vector2 {
         var digital: Vector2 = .zero;
         inline for (std.enums.values(Direction)) |dir| {
@@ -669,9 +672,29 @@ pub const action = struct {
         }
         if (digital.length2() > 0) return digital.normalize();
 
-        const pad = gamepad.stick();
-        const useVirtual = stickState.length2() > pad.length2();
-        return if (useVirtual) stickState else pad;
+        const pad = filterStick(gamepad.stick());
+        const virtual = filterStick(stickState);
+        return if (virtual.length2() > pad.length2()) virtual else pad;
+    }
+
+    fn filterStick(value: Vector2) Vector2 {
+        var result = value;
+        if (value.x != 0 and navBlocked(if (value.x < 0) .left else .right)) {
+            result.x = 0;
+        }
+        if (value.y != 0 and navBlocked(if (value.y < 0) .up else .down)) {
+            result.y = 0;
+        }
+        if (result.equal(value)) return value;
+
+        const zone = filteredStickDeadZone;
+        std.debug.assert(zone >= 0 and zone < 1);
+        return if (result.length2() <= zone * zone) .zero else result;
+    }
+
+    fn navBlocked(nav: Nav) bool {
+        const id = getNav(nav) orelse return false;
+        return blocked.contains(id);
     }
 
     /// 无输入时返回 null，斜向等分时优先横轴。
