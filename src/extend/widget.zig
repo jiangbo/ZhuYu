@@ -209,6 +209,8 @@ pub const Button = struct {
     // 缺省时沿用菜单设置，独立按钮缺省在松开时触发。
     trigger: ?Click.Trigger = null,
     label: text.Ref = .empty,
+    /// 供调用方在悬停或选中时读取，按钮不会自动绘制。
+    hint: text.Ref = .empty,
     normal: Style = .{},
     hover: Style = .{},
     selected: ?Style = null, // 未配置时沿用 hover 样式。
