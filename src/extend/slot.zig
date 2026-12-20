@@ -821,7 +821,7 @@ pub fn BagView(Bag: type) type {
 
         /// 返回本帧取得鼠标悬停的槽位。交互期间返回 null。
         pub fn hover(self: Self) ?Slot {
-            if (!self.idle() or zhu.window.lastDevice != .mouse) return null;
+            if (!self.idle()) return null;
             const slot = self.hoveredSlot orelse return null;
             switch (slot) {
                 .bag => |index| {

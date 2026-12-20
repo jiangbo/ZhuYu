@@ -21,7 +21,8 @@ pub const Event = sk.app.Event;
 
 pub const InputDevice = enum { keyboard, mouse, touch, gamepad };
 
-/// 最近收到输入的设备。实体手柄在窗口事件之后采样。
+/// 最近的输入设备。键盘仅在实体按键状态变化时更新。
+/// 实体手柄在窗口事件之后采样。
 pub var lastDevice: InputDevice = .keyboard;
 
 pub const ScaleMode = camera.ScaleMode;
@@ -217,11 +218,10 @@ pub fn handleEvent(ev: *const Event) void {
     touch.handleWindowEvent(ev);
     switch (ev.type) {
         .KEY_DOWN, .KEY_UP => {
-            lastDevice = .keyboard;
             // 键盘编号保持 Sokol 原值。
             const code: key.Code = @fromBackingInt(@backingInt(ev.key_code));
             const down = ev.type == .KEY_DOWN;
-            key.set(code, down);
+            if (key.set(code, down)) lastDevice = .keyboard;
             if (down and code == .BACKSPACE) appendTextEvent(.backspace);
         },
         .CHAR => {
@@ -240,7 +240,7 @@ pub fn handleEvent(ev: *const Event) void {
             lastDevice = .mouse;
             // 鼠标编号加一，对应 MOUSE_LEFT、MOUSE_RIGHT、MOUSE_MIDDLE。
             const code = @backingInt(ev.mouse_button) + 1;
-            key.set(@fromBackingInt(code), ev.type == .MOUSE_DOWN);
+            _ = key.set(@fromBackingInt(code), ev.type == .MOUSE_DOWN);
             mouse.raw = .xy(ev.mouse_x, ev.mouse_y);
             mouse.moved = true;
         },
@@ -270,6 +270,7 @@ pub fn dpiCamera() Camera {
 }
 
 pub const showCursor = sk.app.showMouse;
+pub const isCursorShown = sk.app.mouseShown;
 pub const toggleFullscreen = sk.app.toggleFullscreen;
 pub const isFullscreen = sk.app.isFullscreen;
 pub const setTitle = sk.app.setWindowTitle;
@@ -503,13 +504,14 @@ pub const key = struct {
     var virtualState: KeyBits = .empty;
     var virtualNext: KeyBits = .empty;
 
-    // 写入实体按键状态，并记录本帧输入变化。
-    fn set(keyCode: Code, down: bool) void {
+    // 写入实体按键状态，返回实体状态是否发生变化。
+    fn set(keyCode: Code, down: bool) bool {
         const code: usize = @intCast(@backingInt(keyCode));
         // 忽略重复按下和没有对应按住状态的释放。
-        if (physicalState.isSet(code) == down) return;
+        if (physicalState.isSet(code) == down) return false;
         physicalState.setValue(code, down);
         if (!virtualState.isSet(code)) recordEdge(code, down);
+        return true;
     }
 
     fn recordEdge(code: usize, down: bool) void {
@@ -831,7 +833,7 @@ pub const gamepad = struct {
         while (changed.next()) |index| {
             const button: Button = @fromBackingInt(@intCast(index));
             const code = key.gamepadStart + index;
-            key.set(@fromBackingInt(@intCast(code)), next.held(button));
+            _ = key.set(@fromBackingInt(@intCast(code)), next.held(button));
         }
     }
 
