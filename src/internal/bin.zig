@@ -1,7 +1,9 @@
 //! 通用二进制编解码；顶层写入 ZBN0 标识和小端 u64 结构 hash。
+//! ZSV0 存档按字段名和标签名的哈希匹配，允许增删和重排字段。
 //! 数值使用小端序，切片先写入 u64 长度。
 //! 支持数值、布尔、枚举、可选值、数组、向量、结构体、带标签联合和切片。
 //! ArrayList 只保存元素，读取后容量等于元素数量。
+//! ZSV0 按枚举名保存 EnumArray，新增键沿用所属字段声明的默认值。
 const std = @import("std");
 
 const flate = std.compress.flate;
@@ -9,29 +11,14 @@ const Reader = std.Io.Reader;
 const Writer = std.Io.Writer;
 const Allocator = std.mem.Allocator;
 const DecodeError = Reader.Error || Allocator.Error || error{InvalidData};
-const versionMagic = "ZSV0";
 pub const zlibMagic = "ZLB0";
-
-/// 写入 ZSV0 标识、小端 u32 数据版本和带结构头的值，不刷新流。
-pub fn encodeVersion(w: *Writer, version: u32, value: anytype) Writer.Error!void {
-    try w.writeAll(versionMagic);
-    try w.writeInt(u32, version, .little);
-    try encode(w, value);
-}
-
-/// 读取版本头，调用方可按版本选择类型，再读取后面的值。
-pub fn readVersion(r: *Reader) (Reader.Error || error{InvalidData})!u32 {
-    const magic = try r.take(versionMagic.len);
-    if (!std.mem.eql(u8, magic, versionMagic)) return error.InvalidData;
-    return r.takeInt(u32, .little);
-}
 
 /// 写入 ZBN0 标识、结构 hash 和值，不刷新流。
 /// 调用方可在写入文件前对编码结果加密或压缩。
 pub fn encode(w: *Writer, value: anytype) Writer.Error!void {
     try w.writeAll("ZBN0");
     try w.writeInt(u64, comptime schemaHash(@TypeOf(value)), .little);
-    try encodeOne(w, value);
+    try encodeOne(w, value, .strict);
 }
 
 /// 写入 ZLB0、小端 u32 原始字节数和完整 ZBN0 的 zlib 流。
@@ -48,7 +35,83 @@ pub fn encodeZlib(w: *Writer, value: anytype) !void {
     try compressor.finish();
 }
 
-fn encodeOne(w: *Writer, value: anytype) Writer.Error!void {
+const Mode = enum {
+    stream,
+    strict,
+    save,
+
+    fn EncodeError(comptime mode: Mode) type {
+        if (mode == .save) return Writer.Error || error{FileTooBig};
+        return Writer.Error;
+    }
+};
+
+/// 存档只写字段和标签的名称哈希。回填长度时需要保留完整的输出缓冲区。
+pub fn encodeSave(output: *Writer.Allocating, value: anytype) !void {
+    try encodeOne(&output.writer, value, .save);
+}
+
+fn nameHashes(T: type) [std.meta.fieldNames(T).len]u32 {
+    @setEvalBranchQuota(100_000);
+    if (@typeInfo(T) == .@"enum" and @typeInfo(T).@"enum".mode == .nonexhaustive)
+        @compileError("save requires named enum values: " ++ @typeName(T));
+    const names = std.meta.fieldNames(T);
+    var hashes: [names.len]u32 = undefined;
+    for (names, 0..) |name, i| {
+        const hash = std.hash.Fnv1a_32.hash(name);
+        for (hashes[0..i], 0..) |other, j| {
+            if (hash == other) @compileError(@typeName(T) ++ " hash collision: " ++
+                names[j] ++ " and " ++ name);
+        }
+        hashes[i] = hash;
+    }
+    return hashes;
+}
+
+fn isEnumArray(T: type) bool {
+    if (@typeInfo(T) != .@"struct" or !@hasField(T, "values")) return false;
+    if (!@hasDecl(T, "Key") or !@hasDecl(T, "Value")) return false;
+    if (@TypeOf(T.Key) != type or @TypeOf(T.Value) != type) return false;
+    return @typeInfo(T.Key) == .@"enum" and T == std.EnumArray(T.Key, T.Value);
+}
+
+// EnumArray 按枚举数值排槽，声明顺序可能不同。
+fn fieldHashes(T: type) [if (isEnumArray(T)) T.len else std.meta.fieldNames(T).len]u32 {
+    if (!isEnumArray(T)) return nameHashes(T);
+    const hashes = nameHashes(T.Key);
+    var result: [T.len]u32 = undefined;
+    for (std.meta.fieldNames(T.Key), hashes) |name, hash| {
+        result[T.Indexer.indexOf(@field(T.Key, name))] = hash;
+    }
+    return result;
+}
+
+// u16 字段数，随后每个字段写 u32 名称哈希、u32 字节数和递归编码的数据。
+fn writeFields(w: *Writer, value: anytype) Mode.save.EncodeError()!void {
+    const T = @TypeOf(value);
+    const hashes = comptime fieldHashes(T);
+    try w.writeInt(u16, hashes.len, .little);
+    if (comptime isEnumArray(T)) {
+        for (value.values, hashes) |item, hash| try writeField(w, hash, item);
+    } else {
+        inline for (@typeInfo(T).@"struct".field_names, hashes) |name, hash| {
+            try writeField(w, hash, @field(value, name));
+        }
+    }
+}
+
+fn writeField(w: *Writer, hash: u32, value: anytype) Mode.save.EncodeError()!void {
+    try w.writeInt(u32, hash, .little);
+    // 扩容可能移动缓冲区，只保存偏移。
+    const offset = w.end;
+    try w.writeInt(u32, 0, .little);
+    try encodeOne(w, value, .save);
+    const size = w.end - offset - @sizeOf(u32);
+    const len = std.math.cast(u32, size) orelse return error.FileTooBig;
+    std.mem.writeInt(u32, w.buffer[offset..][0..4], len, .little);
+}
+
+fn encodeOne(w: *Writer, value: anytype, comptime mode: Mode) mode.EncodeError()!void {
     const T = @TypeOf(value);
     switch (@typeInfo(T)) {
         .void => {},
@@ -58,33 +121,41 @@ fn encodeOne(w: *Writer, value: anytype) Writer.Error!void {
             const Int = @Int(.unsigned, @bitSizeOf(T));
             try w.writeInt(Int, @bitCast(value), .little);
         },
-        .@"enum" => try encodeOne(w, @backingInt(value)),
+        .@"enum" => |info| {
+            if (mode != .save) return encodeOne(w, @backingInt(value), mode);
+            const hashes = comptime nameHashes(T);
+            inline for (info.field_names, hashes) |name, hash| {
+                if (value == @field(T, name)) return w.writeInt(u32, hash, .little);
+            }
+            unreachable;
+        },
         .optional => {
             try w.writeByte(@intFromBool(value != null));
-            if (value) |item| try encodeOne(w, item);
+            if (value) |item| try encodeOne(w, item, mode);
         },
-        .array => for (value) |item| try encodeOne(w, item),
+        .array => for (value) |item| try encodeOne(w, item, mode),
         .vector => |info| {
             const array: [info.len]info.child = value;
-            try encodeOne(w, array);
+            try encodeOne(w, array, mode);
         },
         .@"union" => |info| {
             if (info.tag_type == null) @compileError("expected a tagged union");
-            try encodeOne(w, std.meta.activeTag(value));
+            try encodeOne(w, std.meta.activeTag(value), mode);
             switch (value) {
-                inline else => |item| try encodeOne(w, item),
+                inline else => |item| try encodeOne(w, item, mode),
             }
         },
         .@"struct" => |info| {
-            if (comptime isArrayList(T)) return encodeOne(w, value.items);
+            if (comptime isArrayList(T)) return encodeOne(w, value.items, mode);
+            if (mode == .save) return writeFields(w, value);
             inline for (info.field_names) |name| {
-                try encodeOne(w, @field(value, name));
+                try encodeOne(w, @field(value, name), mode);
             }
         },
         .pointer => |info| {
             if (info.size != .slice) @compileError("expected a slice");
-            try encodeOne(w, value.len);
-            for (value) |item| try encodeOne(w, item);
+            try encodeOne(w, value.len, mode);
+            for (value) |item| try encodeOne(w, item, mode);
         },
         else => @compileError("unsupported type: " ++ @typeName(T)),
     }
@@ -95,14 +166,28 @@ fn encodeOne(w: *Writer, value: anytype) Writer.Error!void {
 /// 只读取该值所需的字节，剩余内容由调用方处理。
 pub fn read(r: *Reader, T: type, gpa: Allocator) DecodeError!T {
     try readSchema(r, T);
-    return decodeOne(r, T, gpa, false);
+    return decodeOne(r, T, gpa, .stream);
 }
 
 /// 从完整的编码数据读取一个值，在分配切片前校验结构和长度。
 pub fn decode(bytes: []const u8, T: type, gpa: Allocator) DecodeError!T {
+    return decodeBytes(bytes, T, gpa, .strict);
+}
+
+/// 解码版本号后面的存档数据，按名称哈希匹配每层结构体的字段。
+pub fn decodeSave(bytes: []const u8, T: type, gpa: Allocator) DecodeError!T {
+    return decodeBytes(bytes, T, gpa, .save);
+}
+
+fn decodeBytes(
+    bytes: []const u8,
+    T: type,
+    gpa: Allocator,
+    comptime mode: Mode,
+) DecodeError!T {
     var r = Reader.fixed(bytes);
-    try readSchema(&r, T);
-    const value = try decodeOne(&r, T, gpa, true);
+    if (mode == .strict) try readSchema(&r, T);
+    const value = try decodeOne(&r, T, gpa, mode);
     if (r.bufferedLen() != 0) return error.InvalidData;
     return value;
 }
@@ -244,7 +329,57 @@ fn hashInt(hash: *std.hash.Fnv1a_64, T: type, value: T) void {
     hash.update(&bytes);
 }
 
-fn decodeOne(r: *Reader, T: type, gpa: Allocator, comptime fixed: bool) DecodeError!T {
+// EnumArray 的默认值由所属字段提供。单独读取时要求存档包含所有键。
+fn readFields(r: *Reader, T: type, gpa: Allocator, comptime base: ?T) DecodeError!T {
+    const info = @typeInfo(T).@"struct";
+    const hashes = comptime fieldHashes(T);
+    var result: T = base orelse undefined;
+    var seen: std.StaticBitSet(hashes.len) = .empty;
+    const count = try r.takeInt(u16, .little);
+    for (0..count) |_| {
+        const hash = try r.takeInt(u32, .little);
+        const len = try r.takeInt(u32, .little);
+        if (len > r.bufferedLen()) return error.InvalidData;
+        const payload = try r.take(len);
+        if (hashes.len == 0) continue;
+        const index = std.mem.findScalar(u32, &hashes, hash) orelse continue;
+        if (seen.isSet(index)) return error.InvalidData;
+
+        var sub = Reader.fixed(payload);
+        if (comptime isEnumArray(T)) {
+            result.values[index] = try decodeOne(&sub, T.Value, gpa, .save);
+        } else {
+            inline for (info.field_names, info.field_types, 0..) |name, Field, i| {
+                if (i == index) {
+                    const field = &@field(result, name);
+                    if (comptime isEnumArray(Field)) {
+                        const attr = comptime info.field_attrs[i];
+                        const initial = comptime attr.defaultValue(Field);
+                        field.* = try readFields(&sub, Field, gpa, initial);
+                    } else {
+                        field.* = try decodeOne(&sub, Field, gpa, .save);
+                    }
+                    break;
+                }
+            }
+        }
+        if (sub.bufferedLen() != 0) return error.InvalidData;
+        seen.set(index);
+    }
+    if (comptime isEnumArray(T)) {
+        if (base == null and seen.count() != hashes.len) return error.InvalidData;
+    } else {
+        inline for (info.field_names, info.field_types, 0..) |name, Field, i| {
+            if (!seen.isSet(i)) {
+                @field(result, name) = info.field_attrs[i].defaultValue(Field) orelse
+                    return error.InvalidData;
+            }
+        }
+    }
+    return result;
+}
+
+fn decodeOne(r: *Reader, T: type, gpa: Allocator, comptime mode: Mode) DecodeError!T {
     return switch (@typeInfo(T)) {
         .void => {},
         .bool => (try r.takeByte()) != 0,
@@ -257,51 +392,60 @@ fn decodeOne(r: *Reader, T: type, gpa: Allocator, comptime fixed: bool) DecodeEr
             break :blk @bitCast(try r.takeInt(Int, .little));
         },
         .@"enum" => |info| blk: {
-            const value = try decodeOne(r, info.tag_type, gpa, fixed);
+            if (mode == .save) {
+                const hash = try r.takeInt(u32, .little);
+                const hashes = comptime nameHashes(T);
+                inline for (info.field_names, hashes) |name, id| {
+                    if (hash == id) break :blk @field(T, name);
+                }
+                return error.InvalidData;
+            }
+            const value = try decodeOne(r, info.tag_type, gpa, mode);
             break :blk std.enums.fromInt(T, value) orelse return error.InvalidData;
         },
         .optional => |info| if (try r.takeByte() == 0)
             null
         else
-            try decodeOne(r, info.child, gpa, fixed),
+            try decodeOne(r, info.child, gpa, mode),
         .array => |info| blk: {
             var result: T = undefined;
-            for (&result) |*item| item.* = try decodeOne(r, info.child, gpa, fixed);
+            for (&result) |*item| item.* = try decodeOne(r, info.child, gpa, mode);
             if (comptime info.sentinel()) |sentinel| {
                 result[info.len] = sentinel;
             }
             break :blk result;
         },
         .vector => |info| blk: {
-            const array = try decodeOne(r, [info.len]info.child, gpa, fixed);
+            const array = try decodeOne(r, [info.len]info.child, gpa, mode);
             break :blk array;
         },
         .@"union" => |info| blk: {
             const Tag = info.tag_type orelse @compileError("expected a tagged union");
-            const tag = try decodeOne(r, std.meta.Tag(Tag), gpa, fixed);
+            const tag = try decodeOne(r, Tag, gpa, mode);
             inline for (info.field_names, info.field_types) |name, Field| {
-                if (@backingInt(@field(Tag, name)) == tag) {
-                    break :blk @unionInit(T, name, try decodeOne(r, Field, gpa, fixed));
+                if (@field(Tag, name) == tag) {
+                    break :blk @unionInit(T, name, try decodeOne(r, Field, gpa, mode));
                 }
             }
             return error.InvalidData;
         },
         .@"struct" => |info| blk: {
             if (comptime isArrayList(T)) {
-                const items = try decodeOne(r, T.Slice, gpa, fixed);
+                const items = try decodeOne(r, T.Slice, gpa, mode);
                 break :blk T.fromOwnedSlice(items);
             }
+            if (mode == .save) return readFields(r, T, gpa, null);
             var result: T = undefined;
             inline for (info.field_names, info.field_types) |name, Field| {
-                @field(result, name) = try decodeOne(r, Field, gpa, fixed);
+                @field(result, name) = try decodeOne(r, Field, gpa, mode);
             }
             break :blk result;
         },
         .pointer => |info| blk: {
             if (info.size != .slice) @compileError("expected a slice");
-            const len = try decodeOne(r, usize, gpa, fixed);
-            const size = comptime minEncodedSize(info.child);
-            if (comptime fixed and size != 0) {
+            const len = try decodeOne(r, usize, gpa, mode);
+            const size = comptime minEncodedSize(info.child, mode);
+            if (comptime mode != .stream and size != 0) {
                 if (len > r.bufferedLen() / size) return error.InvalidData;
             }
             const alignment = info.attrs.@"align" orelse @alignOf(info.child);
@@ -312,7 +456,7 @@ fn decodeOne(r: *Reader, T: type, gpa: Allocator, comptime fixed: bool) DecodeEr
                 info.sentinel(),
             );
             if (comptime size != 0 or @sizeOf(info.child) != 0) {
-                for (items) |*item| item.* = try decodeOne(r, info.child, gpa, fixed);
+                for (items) |*item| item.* = try decodeOne(r, info.child, gpa, mode);
             }
             break :blk items;
         },
@@ -329,29 +473,33 @@ fn wireInt(T: type) type {
 }
 
 // 计算编码后的字节下界，不使用类型在内存中的大小。
-fn minEncodedSize(T: type) comptime_int {
+fn minEncodedSize(T: type, comptime mode: Mode) comptime_int {
     return switch (@typeInfo(T)) {
         .void => 0,
         .bool, .optional => 1,
         .int => @bitSizeOf(wireInt(T)) / 8,
         .float => @bitSizeOf(T) / 8,
-        .@"enum" => |info| minEncodedSize(info.tag_type),
+        .@"enum" => |info| blk: {
+            if (mode == .save) break :blk @sizeOf(u32);
+            break :blk minEncodedSize(info.tag_type, mode);
+        },
         inline .array, .vector => |info| if (info.len == 0)
             0
         else
-            info.len * minEncodedSize(info.child),
+            info.len * minEncodedSize(info.child, mode),
         .@"union" => |info| blk: {
             const Tag = info.tag_type orelse @compileError("expected a tagged union");
-            var size = minEncodedSize(info.field_types[0]);
+            var size = minEncodedSize(info.field_types[0], mode);
             for (info.field_types[1..]) |Field| {
-                size = @min(size, minEncodedSize(Field));
+                size = @min(size, minEncodedSize(Field, mode));
             }
-            break :blk minEncodedSize(Tag) + size;
+            break :blk minEncodedSize(Tag, mode) + size;
         },
         .@"struct" => |info| blk: {
             if (isArrayList(T)) break :blk @sizeOf(u64);
+            if (mode == .save) break :blk @sizeOf(u16);
             var size: comptime_int = 0;
-            for (info.field_types) |Field| size += minEncodedSize(Field);
+            for (info.field_types) |Field| size += minEncodedSize(Field, mode);
             break :blk size;
         },
         .pointer => @sizeOf(u64),

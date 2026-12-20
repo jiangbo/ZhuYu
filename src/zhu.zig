@@ -25,13 +25,13 @@ pub const time = struct {
 
 pub const batch = batchMod;
 pub const camera = cameraMod;
-pub const bin = @import("internal/bin.zig");
 pub const storage = platform.storage;
 pub const window = windowMod;
 
 const assetsMod = @import("assets.zig");
 const audioMod = @import("audio.zig");
 const batchMod = @import("batch.zig");
+const binMod = @import("internal/bin.zig");
 const cameraMod = @import("camera.zig");
 const core = @import("internal/core.zig");
 const fetchMod = @import("internal/fetch.zig");
@@ -41,6 +41,17 @@ const platform = @import("internal/platform.zig");
 const textMod = @import("text.zig");
 const touchMod = @import("touch.zig");
 const windowMod = @import("window.zig");
+
+pub const bin = struct {
+    pub const encode = binMod.encode;
+    pub const read = binMod.read;
+    pub const decode = binMod.decode;
+    pub const zlibMagic = binMod.zlibMagic;
+    pub const encodeZlib = binMod.encodeZlib;
+    pub const decodeZlib = binMod.decodeZlib;
+    pub const inflateFile = binMod.inflateFile;
+    pub const inflateZlib = binMod.inflateZlib;
+};
 
 /// 从内存同步解码，结果独立于输入字节，使用 result.deinit(gpa) 释放。
 pub const decode = struct {

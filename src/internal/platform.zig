@@ -323,16 +323,19 @@ pub const storage = struct {
         try writeChecked(path, &output);
     }
 
+    const saveMagic = "ZSV0";
+
     /// 带版本的存档，持有文件内容和读取时分配的数据。
     pub const Save = struct {
         version: u32,
         content: []const u8,
         arena: *ArenaAllocator,
 
+        /// 跳过未知字段，缺失字段使用声明的默认值，缺少必填字段时报错。
         /// 每次从数据区开头读取，返回值中的切片在 deinit 后失效。
         /// 读取的 ArrayList 由 arena 管理，扩容时应使用 arena 的分配器。
         pub fn read(self: *Save, comptime T: type) !T {
-            return bin.decode(self.content, T, self.arena.allocator());
+            return bin.decodeSave(self.content, T, self.arena.allocator());
         }
 
         pub fn deinit(self: Save) void {
@@ -353,7 +356,9 @@ pub const storage = struct {
         const data = try readAll(arena.allocator(), path);
         const content = try checkedContent(data);
         var reader = Reader.fixed(content);
-        const version = try bin.readVersion(&reader);
+        const magic = try reader.take(saveMagic.len);
+        if (!std.mem.eql(u8, magic, saveMagic)) return error.InvalidData;
+        const version = try reader.takeInt(u32, .little);
         return .{
             .version = version,
             .content = content[reader.seek..],
@@ -361,13 +366,15 @@ pub const storage = struct {
         };
     }
 
-    /// 写入 ZSV0 标识和小端 u32 游戏存档版本，随后为带结构头的编码数据。
-    /// 文件末尾附加 CRC32。
+    /// 写入 ZSV0 标识、小端 u32 游戏版本、存档数据和 CRC32。
+    /// 字段和枚举成员按名称哈希匹配，改名或改变类型时由游戏迁移。
     pub fn writeSave(path: []const u8, version: u32, value: anytype) !void {
         if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
         var output = Writer.Allocating.init(gpa);
         defer output.deinit();
-        try bin.encodeVersion(&output.writer, version, value);
+        try output.writer.writeAll(saveMagic);
+        try output.writer.writeInt(u32, version, .little);
+        try bin.encodeSave(&output, value);
         try writeChecked(path, &output);
     }
 };
