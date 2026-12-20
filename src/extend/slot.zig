@@ -542,7 +542,8 @@ pub fn BagView(Bag: type) type {
         barVisible: bool = true,
         focus: ?usize = null,
         dragColor: zhu.Color = zhu.Color.white.withAlpha(0.6),
-        dragThreshold: f32 = 4,
+        dragScale: f32 = 1, // 相对来源图标的缩放倍数，抓取点保持不变。
+        dragThreshold: f32 = 4, // 启动拖拽的距离，单位为窗口像素。
         drag: widget.Drag = .{},
         dragState: ?DragState = null,
         updatedFrame: u64 = 0,
@@ -669,8 +670,7 @@ pub fn BagView(Bag: type) type {
                         if (state != .panel and validStack(bag, state) == null) {
                             return null;
                         }
-                        const moving = dragEvent == .move;
-                        zhu.mouse.style(if (moving) .dragging else .grab);
+                        zhu.mouse.style(.grabbing);
                         return null;
                     },
                     .release => {
@@ -809,16 +809,28 @@ pub fn BagView(Bag: type) type {
             const previous = batch.swapLocal(.window);
             defer _ = batch.swapLocal(previous);
 
-            const pos = self.drag.position;
-            const size = self.bag.slotSize;
-            batch.drawImage(icons.icon(stack.item), pos, .{
+            std.debug.assert(std.math.isFinite(self.dragScale) and self.dragScale > 0);
+            const panel: *const Panel, const index: usize = switch (self.dragState.?) {
+                .bag => |s| .{ &self.bag, s.index % self.bag.slots.len },
+                .bar => |s| .{ &self.bar, s.index },
+                .panel => unreachable,
+            };
+            const image = icons.icon(stack.item);
+            const size = (panel.iconSize orelse image.size).scale(self.dragScale);
+
+            // 围绕按下点缩放，保留抓住图标边缘或槽位留白时的偏移。
+            const start = self.drag.position.sub(self.drag.offset);
+            const center = panel.rect(index).center();
+            const offset = center.sub(start).scale(self.dragScale);
+            const pos = self.drag.position.add(offset);
+            batch.drawImage(image, pos, .{
                 .size = size,
                 .anchor = .center,
                 .color = self.dragColor,
             });
             if (stack.count <= 1) return;
-            const rect = Rect.init(pos.sub(size.scale(0.5)), size);
-            text.drawNumber(stack.count, rect.max(), self.bag.countOption);
+            const corner = pos.add(size.scale(0.5));
+            text.drawNumber(stack.count, corner, panel.countOption);
         }
 
         /// 正在拖动指定面板时返回累计偏移，否则返回零向量。

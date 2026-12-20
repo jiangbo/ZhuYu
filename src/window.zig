@@ -864,8 +864,8 @@ pub const gamepad = struct {
 };
 
 pub const mouse = struct {
-    /// 按请求优先级从低到高排列，拖拽期间优先于悬停。
-    pub const Style = enum { default, pointer, disabled, grab, dragging };
+    /// 按请求优先级从低到高排列，按住抓取时优先于悬停。
+    pub const Style = enum { default, pointer, disabled, grab, grabbing };
 
     /// 只覆盖已配置的样式，缺省时回退到 default，再回退到游戏的基础光标。
     pub var styles: std.EnumMap(Style, Cursor) = .empty;

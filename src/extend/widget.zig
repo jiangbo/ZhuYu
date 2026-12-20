@@ -431,7 +431,7 @@ pub const Drag = struct {
     offset: Vector2 = .zero,
 
     /// 每帧处理一次拖动，无可用触点时返回 null。
-    /// 空闲时按区域认领触点。区域和阈值使用逻辑坐标，阈值为 0 时按下即拖动。
+    /// 区域使用逻辑坐标，距离阈值用窗口像素。阈值为 0 时按下即拖动。
     pub fn update(self: *Drag, area: anytype, threshold: f32) ?Event {
         std.debug.assert(threshold >= 0);
         var current = if (self.press) |*press| press.update() else null;
@@ -449,8 +449,8 @@ pub const Drag = struct {
 
         self.position = point.pos;
         self.offset = self.position.sub(point.startPosition());
-        // 超过阈值后不再退回点击，即使指针回到起点。
-        if (self.offset.length2() >= threshold * threshold) self.started = true;
+        // 使用最远位移，避免漏掉两帧之间移出又返回的动作。
+        if (point.maxDistance2 >= threshold * threshold) self.started = true;
         if (point.state == .held) return if (self.started) .move else .held;
         defer self.reset();
         return if (self.started) .drop else .release;
@@ -515,7 +515,7 @@ pub const Slider = struct {
         const knob = self.knobRect();
         const event = self.drag.update(area, 0) orelse return false;
         if (event == .cancelled) return false;
-        if (event == .move) zhu.mouse.style(.dragging);
+        if (event == .move) zhu.mouse.style(.grabbing);
         if (!active) {
             const start = self.drag.position.sub(self.drag.offset).sub(origin);
             const center = if (knob.contains(start)) knob.center() else start;
@@ -652,7 +652,7 @@ pub const Scroll = struct {
     axis: zhu.Axis = .vertical,
     bar: ?Bar = null, // 配置后支持拖动滑块与点击轨道跳转。
     wheelStep: f32 = 32, // 滚轮每格滚动的逻辑单位。
-    threshold: f32 = 6, // 拖拽启动阈值，区分点击与滚动。
+    threshold: f32 = 6, // 启动滚动的距离，单位为窗口像素。
     drag: Drag = .{},
     dragOrigin: f32 = 0, // 按下时的初始滚动偏移。
     dragBar: bool = false, // 当前拖拽是否作用于滚动条。
@@ -752,7 +752,7 @@ pub const Scroll = struct {
         }
         if (event == .cancelled) return;
 
-        if (event == .move) zhu.mouse.style(.dragging);
+        if (event == .move) zhu.mouse.style(.grabbing);
         const delta = self.drag.offset.axis(self.axis);
         if (!onBar) {
             self.offset = self.dragOrigin - delta;
