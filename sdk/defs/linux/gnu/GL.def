@@ -42,12 +42,15 @@ glDepthMask
 glDisable
 glDisableVertexAttribArray
 glDispatchCompute
+glDispatchComputeIndirect
 glDrawArrays
+glDrawArraysIndirect
 glDrawArraysInstanced
 glDrawArraysInstancedBaseInstance
 glDrawBuffers
 glDrawElements
 glDrawElementsBaseVertex
+glDrawElementsIndirect
 glDrawElementsInstanced
 glDrawElementsInstancedBaseVertex
 glDrawElementsInstancedBaseVertexBaseInstance
