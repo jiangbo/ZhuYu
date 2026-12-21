@@ -88,13 +88,7 @@ pub const Theme = struct {
     overlay: Color = .gray(0, 140),
     panel: Paint = .{ .color = .rgb(32, 36, 44) },
     text: Color = .white,
-    button: struct {
-        normal: Button.Style,
-        hover: Button.Style,
-        selected: Button.Style,
-        pressed: Button.Style,
-        disabled: Button.Style,
-    } = .{
+    button: Button.Style = .{
         .normal = .{
             .paint = .{ .color = .rgb(56, 62, 74) },
             .text = .{ .color = .white },
@@ -201,63 +195,83 @@ pub const Fade = struct {
     }
 };
 
-/// 独立按钮和菜单共用的按钮数据与绘制。
+/// 按钮组中的按钮，可指定状态样式单独绘制。
 pub const Button = struct {
     pub const State = enum { normal, hover, selected, pressed, disabled };
-    pub const Style = struct {
+    pub const StateStyle = struct {
         paint: Paint = .{},
         text: text.Option = .{},
         offset: Vector2 = .zero, // 背景和文字一起移动，命中区域不变。
+
+        /// shape 已包含控件原点，绘制时再应用状态偏移。
+        pub fn draw(self: StateStyle, shape: zhu.Shape, label: text.Ref) void {
+            self.drawImage(shape);
+            self.drawText(shape, label.toText());
+        }
+
+        pub fn drawImage(self: StateStyle, shape: zhu.Shape) void {
+            self.paint.draw(shape.offset(self.offset), null);
+        }
+
+        pub fn drawText(self: StateStyle, shape: zhu.Shape, value: []const u8) void {
+            if (value.len == 0) return;
+            var option = self.text;
+            const position = shape.center().add(self.offset);
+            if (option.anchor == null) option.anchor = .center;
+            text.draw(value, position, option);
+        }
+    };
+
+    /// 一套完整的按钮样式。仅 selected 缺省时沿用 hover。
+    pub const Style = struct {
+        normal: StateStyle = .{},
+        hover: StateStyle = .{},
+        selected: ?StateStyle = null,
+        pressed: StateStyle = .{},
+        disabled: StateStyle = .{},
+
+        pub fn get(self: *const Style, state: State) StateStyle {
+            return switch (state) {
+                .normal => self.normal,
+                .hover => self.hover,
+                .selected => self.selected orelse self.hover,
+                .pressed => self.pressed,
+                .disabled => self.disabled,
+            };
+        }
     };
 
     shape: zhu.Shape, // 命中和绘制共用的区域。
     event: u16,
-    // 缺省时沿用菜单设置，独立按钮缺省在松开时触发。
+    // 缺省时沿用按钮组的触发时机。
     trigger: ?Click.Trigger = null,
     label: text.Ref = .empty,
     /// 供调用方在悬停或选中时读取，按钮不会自动绘制。
     hint: text.Ref = .empty,
-    normal: Style = .{},
-    hover: Style = .{},
-    selected: ?Style = null, // 未配置时沿用 hover 样式。
-    pressed: Style = .{},
-    disabled: Style = .{},
+    /// 组内绘制时使用的样式索引。单独绘制时直接使用传入的样式。
+    style: u16 = 0,
 
-    // 根据状态返回对应样式。
-    pub fn style(self: Button, state: State) Style {
-        return switch (state) {
-            .normal => self.normal,
-            .hover => self.hover,
-            .selected => self.selected orelse self.hover,
-            .pressed => self.pressed,
-            .disabled => self.disabled,
-        };
+    pub fn draw(self: Button, origin: Vector2, style: StateStyle) void {
+        style.draw(self.shape.offset(origin), self.label);
     }
 
-    // 根据形状绘制背景，并在区域内绘制图片。
-    pub fn drawImage(self: Button, state: State, offset: Vector2) void {
-        const visual = self.style(state);
-        visual.paint.draw(self.shape.offset(offset.add(visual.offset)), null);
+    pub fn drawImage(self: Button, origin: Vector2, style: StateStyle) void {
+        style.drawImage(self.shape.offset(origin));
     }
 
-    // 在区域中心绘制按钮文字，不切换文字流水线。
-    pub fn drawText(self: Button, state: State, offset: Vector2) void {
-        self.drawLabel(state, offset, self.label.toText());
-    }
-
-    fn drawLabel(self: Button, state: State, offset: Vector2, value: []const u8) void {
-        if (value.len == 0) return;
-        const visual = self.style(state);
-        var option = visual.text;
-        const position = self.shape.center().add(offset.add(visual.offset));
-        if (option.anchor == null) option.anchor = .center;
-        text.draw(value, position, option);
+    pub fn drawText(self: Button, origin: Vector2, style: StateStyle) void {
+        style.drawText(self.shape.offset(origin), self.label.toText());
     }
 };
 
 /// 独立的可点击按钮。
 pub const ClickButton = struct {
-    button: Button,
+    shape: zhu.Shape,
+    trigger: Click.Trigger = .release,
+    label: text.Ref = .empty,
+    /// 供调用方在悬停时读取，按钮不会自动绘制。
+    hint: text.Ref = .empty,
+    style: Button.Style = .{},
     /// 鼠标移入时播放，点击触发时优先播放点击音效。
     hoverSound: ?zhu.audio.Ref = null,
     clickSound: ?zhu.audio.Ref = null,
@@ -277,7 +291,7 @@ pub const ClickButton = struct {
     }
 
     fn updateWithClip(self: *ClickButton, origin: Vector2, clip: ?Rect) bool {
-        const area = clipped(self.button.shape, origin, clip);
+        const area = clipped(self.shape, origin, clip);
         if (self.disabled) {
             self.click.press = null;
             self.hoverFrame = null;
@@ -286,8 +300,7 @@ pub const ClickButton = struct {
             return false;
         }
 
-        const trigger = self.button.trigger orelse .release;
-        const clicked = self.click.update(area, trigger);
+        const clicked = self.click.update(area, self.trigger);
         const previous = self.hoverFrame;
         self.hoverFrame = takeHoverFrame(area, .pointer);
         if (clicked) {
@@ -316,9 +329,8 @@ pub const ClickButton = struct {
     }
 
     pub fn draw(self: ClickButton, origin: Vector2) void {
-        const state = self.buttonState();
-        self.button.drawImage(state, origin);
-        self.button.drawText(state, origin);
+        const style = self.style.get(self.buttonState());
+        style.draw(self.shape.offset(origin), self.label);
     }
 };
 
@@ -1068,6 +1080,8 @@ pub const ButtonGroup = struct {
     };
 
     items: []const Button = &.{},
+    /// 组内按钮按 style 索引取样式，默认使用第 0 项。
+    styles: []const Button.Style = &.{.{}},
     /// 0 表示顺序导航并首尾回绕，指定列数后不回绕。
     /// 单行或单列按顺序导航，网格中左右按行、上下按列遍历。
     columns: usize = 0,
@@ -1218,6 +1232,7 @@ pub const ButtonGroup = struct {
         return if (fire) index else null;
     }
 
+    /// 先绘制所有背景，再绘制文字。
     pub fn draw(self: ButtonGroup, origin: Vector2) void {
         self.drawImage(origin);
         self.drawText(origin);
@@ -1225,18 +1240,28 @@ pub const ButtonGroup = struct {
 
     pub fn drawImage(self: ButtonGroup, origin: Vector2) void {
         for (self.items, 0..) |button, index| {
-            button.drawImage(self.buttonState(index), origin);
+            button.drawImage(origin, self.stateStyle(index));
         }
     }
 
     pub fn drawText(self: ButtonGroup, origin: Vector2) void {
         for (self.items, 0..) |button, index| {
-            button.drawText(self.buttonState(index), origin);
+            button.drawText(origin, self.stateStyle(index));
         }
     }
 
-    pub fn drawLabel(self: @This(), origin: Vector2, i: usize, value: []const u8) void {
-        self.items[i].drawLabel(self.buttonState(i), origin, value);
+    pub fn drawLabel(
+        self: ButtonGroup,
+        origin: Vector2,
+        index: usize,
+        value: []const u8,
+    ) void {
+        const shape = self.items[index].shape.offset(origin);
+        self.stateStyle(index).drawText(shape, value);
+    }
+
+    fn stateStyle(self: ButtonGroup, index: usize) Button.StateStyle {
+        return self.buttonStyle(index).get(self.buttonState(index));
     }
 
     /// 返回本帧取得鼠标悬停的按钮索引。
@@ -1244,6 +1269,11 @@ pub const ButtonGroup = struct {
         const hover = self.hover orelse return null;
         if (hover.frame != zhu.frameCount()) return null;
         return hover.index;
+    }
+
+    /// 按按钮索引取得整套样式，供调用方自行选择绘制状态。
+    pub fn buttonStyle(self: ButtonGroup, index: usize) *const Button.Style {
+        return &self.styles[self.items[index].style];
     }
 
     pub fn buttonState(self: ButtonGroup, index: usize) Button.State {
@@ -1311,7 +1341,6 @@ pub const ButtonGroup = struct {
 };
 
 /// 独立菜单，负责遮罩、面板、标题、放置及默认导航与取消。
-/// 菜单配置坚持所见即所得，各控件直接声明自己的样式，不考虑配置复用。
 pub const Menu = struct {
     position: Vector2 = .zero,
     overlay: ?Color = null,
