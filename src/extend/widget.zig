@@ -83,7 +83,7 @@ pub const Label = struct {
     }
 };
 
-/// 控件共用的默认主题，可用于快速搭建未贴图的面板、按钮和滑块。
+/// 控件共用的默认主题，可用于快速搭建未贴图的界面。
 pub const Theme = struct {
     overlay: Color = .gray(0, 140),
     panel: Paint = .{ .color = .rgb(32, 36, 44) },
@@ -115,6 +115,12 @@ pub const Theme = struct {
             .paint = .{ .color = .rgb(40, 44, 52) },
             .text = .{ .color = .gray(140, 255) },
         },
+    },
+    textInput: TextInput.Style = .{
+        .paint = .{ .color = .rgb(36, 40, 50) },
+        .border = .rgb(110, 124, 148),
+        .focusBorder = .rgb(92, 168, 255),
+        .padding = .all(4),
     },
     slider: Slider.Style = .{
         .track = .{ .color = .rgb(48, 52, 62) },
@@ -419,6 +425,137 @@ pub const Click = struct {
         return if (self.press) |press| press.held() else false;
     }
 };
+
+/// 默认容量为 256 字节的单行输入框。
+pub const TextInput = TextInputN(256);
+
+// 不同容量的控件共享窗口的唯一输入法会话，只比较地址。
+var activeInput: ?*const anyopaque = null;
+
+const TextInputStyle = struct {
+    paint: Paint = .{},
+    border: ?Color = null,
+    focusBorder: ?Color = null,
+    padding: Vector2 = .zero,
+    rightPadding: ?f32 = null,
+    option: text.Option = .{},
+    cursorHeight: ?f32 = null, // 默认使用文字行高。
+};
+
+/// capacity 限制 UTF-8 字节数，maxLength 可另行限制码点数。
+/// 窗口需设置 disableIME = false，获得焦点后保持地址稳定，移除前调用 blur。
+pub fn TextInputN(comptime capacity: usize) type {
+    return struct {
+        const Self = @This();
+        pub const Style = TextInputStyle;
+
+        rect: Rect,
+        style: Style = Theme.default.textInput,
+        maxLength: ?usize = null, // 码点上限，字节容量由缓冲区决定。
+
+        storage: [capacity]u8 = undefined,
+        len: usize = 0,
+        click: Click = .{},
+
+        pub fn focused(self: *const Self) bool {
+            return activeInput == @as(?*const anyopaque, self);
+        }
+
+        pub fn focus(self: *Self) void {
+            if (self.focused()) return;
+            if (activeInput != null) zhu.window.stopTextInput();
+            activeInput = self;
+            zhu.window.startTextInput();
+        }
+
+        pub fn blur(self: *Self) void {
+            if (!self.focused()) return;
+            activeInput = null;
+            zhu.window.stopTextInput();
+        }
+
+        pub fn value(self: *const Self) []const u8 {
+            return self.storage[0..self.len];
+        }
+
+        /// 设置完整的单行文字，允许传入当前内容的子切片。
+        pub fn setValue(self: *Self, str: []const u8) void {
+            std.debug.assert(str.len <= capacity);
+            std.debug.assert(std.mem.findAny(u8, str, "\x00\r\n") == null);
+            const count = std.unicode.utf8CountCodepoints(str) catch unreachable;
+            std.debug.assert(count <= (self.maxLength orelse capacity));
+            @memmove(self.storage[0..str.len], str);
+            self.len = str.len;
+        }
+
+        pub fn clear(self: *Self) void {
+            self.len = 0;
+        }
+
+        /// 点击时获得焦点并返回 true。结束编辑的按键由调用方处理。
+        pub fn update(self: *Self, origin: Vector2) bool {
+            const clicked = self.click.update(self.rect.offset(origin), .release);
+            if (!self.focused()) {
+                if (clicked) self.focus();
+                return clicked;
+            }
+            const events = zhu.window.textEvents.items;
+            if (events.len == 0) return clicked;
+
+            var count = std.unicode.utf8CountCodepoints(self.value()) catch unreachable;
+            for (events) |event| switch (event) {
+                .backspace => {
+                    if (self.len == 0) continue;
+                    self.len -= 1;
+                    while (self.len > 0 and self.storage[self.len] & 0xc0 == 0x80) {
+                        self.len -= 1;
+                    }
+                    count -= 1;
+                },
+                .char => |cp| {
+                    if (self.maxLength) |max| if (count >= max) continue;
+                    const rest = self.storage[self.len..];
+                    self.len += text.encodeCodepoint(rest, cp) orelse continue;
+                    count += 1;
+                },
+            };
+            return clicked;
+        }
+
+        pub fn draw(self: *const Self, origin: Vector2) void {
+            const box = self.rect.offset(origin);
+            const style = &self.style;
+            style.paint.draw(.{ .rect = box }, null);
+            const focusedBorder = style.focusBorder orelse style.border;
+            const edge = if (self.focused()) focusedBorder else style.border;
+            if (edge) |color| batch.drawRectBorder(box, .{ .color = color });
+
+            const previous = batch.queryViewState().scissor;
+            var clip = box;
+            if (previous) |area| clip = box.overlapArea(area) orelse return;
+            _ = batch.useScissor(clip);
+            defer _ = batch.useScissor(previous);
+
+            const str = self.value();
+            var option = style.option;
+            option.anchor = null;
+            option.max = std.math.floatMax(f32);
+            option.count = std.math.maxInt(usize);
+            const width = text.measure(str, option).x;
+            const right = style.rightPadding orelse @max(1, style.padding.x);
+            const available = box.size.x - style.padding.x - right;
+            const scroll = @max(0, width + option.offset.x - available);
+            const pos = box.min.add(style.padding).addX(-scroll);
+            text.draw(str, pos, option);
+            if (self.focused()) {
+                const end = pos.add(option.offset).addX(width);
+                const height = style.cursorHeight orelse text.lineHeight(option);
+                zhu.window.setTextInputRect(.init(end, .xy(1, height)));
+                batch.drawLine(end, end.addY(height), .{ .color = option.color });
+            }
+        }
+    };
+}
 
 /// 跟踪一次鼠标左键或触摸拖拽，移出起始区域后仍可继续。
 pub const Drag = struct {

@@ -357,6 +357,13 @@ pub fn count(text: String) usize {
     return total;
 }
 
+/// 将单个码点编码为 UTF-8，返回写入的字节数。空间不足或码点非法时返回 null。
+pub fn encodeCodepoint(buffer: []u8, cp: u21) ?u3 {
+    const size = std.unicode.utf8CodepointSequenceLength(cp) catch return null;
+    if (size > buffer.len) return null;
+    return std.unicode.utf8Encode(cp, buffer) catch null;
+}
+
 /// 将码点序列编码为 UTF-8，返回已写入的切片。
 /// buffer 必须容纳完整结果，每个码点最多占 4 字节。
 pub fn encodeUtf8(buffer: []u8, unicode: []const u21) []u8 {

@@ -146,6 +146,7 @@ pub const text = struct {
     pub const lineHeight = textMod.lineHeight;
     pub const sizeToScale = textMod.sizeToScale;
     pub const count = textMod.count;
+    pub const encodeCodepoint = textMod.encodeCodepoint;
     pub const encodeUtf8 = textMod.encodeUtf8;
     pub const nextIndex = textMod.nextIndex;
     pub const static = textMod.static;
