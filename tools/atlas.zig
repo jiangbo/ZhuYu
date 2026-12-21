@@ -25,7 +25,7 @@ pub const Options = struct {
     filter: Filter = .nearest,
     pages: u8 = 0, // 图集末尾预留的可写层数。
     fixed: bool = false, // 固定输出 maxSize × maxSize，关闭时自动确定页尺寸。
-    font: ?[]const u8 = null, // 指定字体 ZON 路径时将字体图片合入图集。
+    font: ?[]const u8 = null, // 指定字体描述路径时将字体图片合入图集。
     pngquant: ?Pngquant = null, // 开启有损索引色压缩，系统需安装 pngquant。
     name: ?[]const u8 = "atlas", // null 时不注册独立命令。
 };
@@ -106,6 +106,23 @@ const Font = struct {
     imageSize: struct { x: f32, y: f32 },
     images: []const []const u8,
 };
+
+fn readFont(io: std.Io, gpa: std.mem.Allocator, path: []const u8) !Font {
+    const format = try @import("font.zig").Format.fromPath(path);
+    if (format == .zon) return core.readZon(Font, io, gpa, path, true);
+
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited);
+    const T = zhu.text.static.Font;
+    const font = switch (format) {
+        .bin => try zhu.bin.decode(data, T, gpa),
+        .zlib => try zhu.bin.decodeZlib(data, T, gpa),
+        .zon => unreachable,
+    };
+    return .{
+        .imageSize = .{ .x = font.imageSize.x, .y = font.imageSize.y },
+        .images = font.images,
+    };
+}
 
 const Rect = core.ImageRect;
 
@@ -445,7 +462,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
     const layout = output.layout;
     var fontImages: []const []const u8 = &.{};
     if (output.options.font) |path| {
-        const font = try core.readZon(Font, io, gpa, path, true);
+        const font = try readFont(io, gpa, path);
         // 字体图片直接作为数组层，必须与装箱后的实际页尺寸相同。
         const size = font.imageSize;
         if (size.x != @as(f32, @floatFromInt(layout.width)) or

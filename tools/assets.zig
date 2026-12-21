@@ -55,6 +55,7 @@ const Config = struct {
         inputs: []const String = &.{},
         extra: String = "",
         all: bool = false,
+        format: font.Format = .zon, // 二进制描述以 font 注册到资源清单。
         size: u16,
         // 合入图集时固定使用 atlas.maxSize，忽略下面的 maxSize 和 fixed。
         inAtlas: bool = true,
@@ -128,6 +129,14 @@ const Config = struct {
     } = null,
 };
 
+fn fontPath(format: font.Format) String {
+    return switch (format) {
+        .zon => core.fontOutput,
+        .bin => "assets/font/font.bin",
+        .zlib => "assets/font/font.zlib",
+    };
+}
+
 pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) !void {
     const input = try b.root.joinString(b.allocator, opt.input);
     b.dependOnFileContents(b.path(opt.input));
@@ -167,6 +176,7 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, opt: Options) !void {
             .inputs = f.inputs,
             .extra = f.extra,
             .all = f.all,
+            .output = fontPath(f.format),
             .size = f.size,
             .maxSize = if (shared) |a| a.maxSize else f.maxSize,
             .fixed = shared != null or f.fixed,
@@ -314,6 +324,7 @@ pub fn main(init: std.process.Init) !void {
         .full = config.full,
         .ext = config.ext,
     };
+    const fontFormat = if (config.font) |f| f.format else .zon;
     var listed: ?core.Manifest = null;
     if (config.atlas) |a| {
         const includeFont = if (config.font) |f| f.inAtlas else false;
@@ -330,16 +341,13 @@ pub fn main(init: std.process.Init) !void {
             .fixed = includeFont or a.fixed,
             .pages = a.pages,
             .filter = a.filter,
-            .font = if (includeFont) core.fontOutput else null,
+            .font = if (includeFont) fontPath(fontFormat) else null,
             .pngquant = a.pngquant,
         }, listed, &serializer);
     }
 
-    if (!config.full) {
-        if (config.font != null or config.msdf != null) {
-            try output.checkFiles("assets/font");
-        }
-        if (config.icon != null) _ = try output.ids.add(gpa, "icon.ico", .shared);
+    if (!config.full and config.icon != null) {
+        _ = try output.ids.add(gpa, "icon.ico", .shared);
     }
     if (config.audio) |a| {
         const dir = "audio";
@@ -370,6 +378,14 @@ pub fn main(init: std.process.Init) !void {
         try output.nameFiles("assets/" ++ dir, &names);
         try writeIndex(&index, "audio", output.files.items);
         output.files.clearRetainingCapacity();
+    }
+
+    if (fontFormat != .zon) {
+        var names: Names = .{};
+        try names.add(gpa, std.fs.path.basename(fontPath(fontFormat)), "font");
+        try output.nameFiles("assets/font", &names);
+    } else if (!config.full and (config.font != null or config.msdf != null)) {
+        try output.checkFiles("assets/font");
     }
 
     if (config.tiled) |t| {

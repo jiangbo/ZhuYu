@@ -5,6 +5,18 @@ const packing = @import("packing.zig");
 
 const Build = std.Build;
 
+pub const Format = enum {
+    zon,
+    bin,
+    zlib,
+
+    pub fn fromPath(path: []const u8) !Format {
+        const ext = std.fs.path.extension(path);
+        if (ext.len == 0) return error.InvalidFontFormat;
+        return std.meta.stringToEnum(Format, ext[1..]) orelse error.InvalidFontFormat;
+    }
+};
+
 pub const Options = struct {
     font: []const u8,
     inputs: []const []const u8 = &.{},
@@ -16,12 +28,13 @@ pub const Options = struct {
     antialias: bool = false, // 单色模式按 50% 覆盖率取整。
     ext: bool = true,
     images: ?[]const u8 = "font", // 专用目录，null 表示清单已接管 assets。
-    output: []const u8 = core.fontOutput,
+    output: []const u8 = core.fontOutput, // .zon、.bin 或 .zlib 后缀决定格式。
     exclude: []const []const u8 = &.{}, // 扫描字符时额外跳过的项目相对文件路径。
     name: ?[]const u8 = "font", // null 时不注册独立命令。
 };
 
 pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !*Build.Step {
+    _ = try Format.fromPath(options.output);
     if (options.size == 0) return error.InvalidFontSize;
     if (options.maxSize < 3 or options.maxSize > 16384) return error.InvalidFontMaxSize;
 
@@ -67,7 +80,8 @@ pub fn addStep(b: *Build, dep: *Build.Dependency, options: Options) !*Build.Step
 }
 
 const TrueType = @import("TrueType");
-const text = @import("zhu").text.static;
+const zhu = @import("zhu");
+const text = zhu.text.static;
 const Dir = std.Io.Dir;
 
 const Config = struct {
@@ -245,9 +259,16 @@ fn writeFont(
         .images = images,
         .pages = pages,
     };
-    try std.zon.stringify.serialize(font, .{}, &writer.interface);
-    try writer.interface.writeByte('\n');
-    try writer.interface.flush();
+    const out = &writer.interface;
+    switch (try Format.fromPath(config.output)) {
+        .zon => {
+            try std.zon.stringify.serialize(font, .{}, out);
+            try out.writeByte('\n');
+        },
+        .bin => try zhu.bin.encode(out, font),
+        .zlib => try zhu.bin.encodeZlib(out, font),
+    }
+    try out.flush();
     std.log.info("font {s}: {} chars, {} page(s), {}x{}", .{
         config.output, glyphs.len, layout.pageCount, layout.width, layout.height,
     });
