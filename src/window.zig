@@ -38,6 +38,7 @@ pub const Option = struct {
 
 pub const Callbacks = struct {
     init: ?fn (std.mem.Allocator) void = null,
+    /// 输入法合成的事件直接调用此回调，不可对其调用 Sokol 的 consumeEvent。
     event: fn (*const Event) void = handleEvent,
     frame: fn (f32) void,
     /// 进入清理回调时音频已关闭，仍可调用音乐和音效的停止接口。
@@ -96,6 +97,7 @@ fn Handler(comptime option: Option) type {
     const callbacks = option.callbacks;
     return struct {
         fn init() callconv(.c) void {
+            platform.init();
             const gpa = windowInit(option.pack);
             if (option.gamepad) gamepad.init();
             if (callbacks.init) |func| func(gpa);
@@ -130,6 +132,8 @@ fn Handler(comptime option: Option) type {
         }
 
         fn deinit() callconv(.c) void {
+            // 关闭原生编辑器时可能触发事件，须在游戏释放资源前完成。
+            if (platform.textInput.isActive()) stopTextInput();
             // 先停止混音，游戏才能安全释放音效缓冲区和自定义回调依赖的数据。
             if (sk.audio.isvalid()) audio.deinit();
             if (callbacks.deinit) |func| func();
@@ -165,11 +169,13 @@ fn beginFrame() f32 {
         applyViewSettings();
         const current = camera.pixel.viewRect();
         viewChanged = resized or !std.meta.eql(previous, current);
+        if (resized) textRect = null;
     }
     platform.advanceFrame();
     const delta: f32 = @floatCast(sk.app.frameDuration());
     text.update(delta);
     fetch.update();
+    platform.update();
     updateInput(viewChanged);
     return delta;
 }
@@ -187,11 +193,35 @@ fn windowDeinit() void {
     assets.deinit();
     graphics.deinit();
     sk.gfx.shutdown();
-    if (builtin.abi.isAndroid()) platform.backend.threaded.deinit();
+    platform.deinit();
 }
 
 // 本帧窗口尺寸是否变化，供游戏读取，帧末清除。
 pub var resized: bool = false;
+
+var textRect: ?math.Rect = null;
+
+/// 需设置 disableIME = false。开始接收输入法提交的文字，重复调用不打断当前组词。
+pub const startTextInput = platform.textInput.start;
+
+/// 用默认画面的逻辑坐标指定插入光标矩形。可在绘制光标时每帧调用。
+pub fn setTextInputRect(rect: math.Rect) void {
+    std.debug.assert(platform.textInput.isActive());
+    const scale = camera.pixel.scale();
+    const pos = camera.pixel.viewRect().min.add(rect.min.mul(scale));
+    const pixels = math.Rect.init(pos, rect.size.mul(scale));
+    if (textRect) |last| {
+        if (std.meta.eql(last, pixels)) return;
+    }
+    textRect = pixels;
+    platform.backend.textInput.setRect(pixels);
+}
+
+/// 结束输入，丢弃未提交的组合文字。
+pub fn stopTextInput() void {
+    textRect = null;
+    platform.textInput.stop();
+}
 
 pub const TextEvent = union(enum) { char: u21, backspace };
 var textBuffer: [32]TextEvent = undefined;
@@ -229,8 +259,9 @@ pub fn handleEvent(ev: *const Event) void {
             const value = ev.char_code;
             if (value < 0x20 or (value >= 0x7F and value <= 0x9F)) return;
             const code = std.math.cast(u21, value) orelse return;
-            if (std.unicode.utf8ValidCodepoint(code))
-                appendTextEvent(.{ .char = code });
+            if (!std.unicode.utf8ValidCodepoint(code)) return;
+            lastDevice = .keyboard;
+            appendTextEvent(.{ .char = code });
         },
         .MOUSE_MOVE => {
             mouse.moved = true;

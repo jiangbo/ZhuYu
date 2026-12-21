@@ -306,15 +306,9 @@ const Value = extern union {
     object: ?*anyopaque,
 };
 
-// 只声明 NDK 回调表到焦点回调为止的字段。
-const Callbacks = extern struct {
-    beforeFocus: [6]?*anyopaque,
-    onWindowFocusChanged: *const fn (*Activity, c_int) callconv(.c) void,
-};
-
 // 对应 NDK android/native_activity.h，保持完整字段顺序和 C 内存布局。
 const Activity = extern struct {
-    callbacks: *Callbacks,
+    callbacks: *anyopaque,
     vm: ?*anyopaque,
     env: *Env,
     clazz: ?*anyopaque,
@@ -326,50 +320,8 @@ const Activity = extern struct {
     obbPath: ?[*:0]const u8,
 };
 
-extern fn ANativeActivity_onCreate(*Activity, ?*anyopaque, usize) void;
-
-// 保存 Sokol 的焦点回调，系统 UI 操作仍在 Android UI 线程执行。
-var focus: *const fn (*Activity, c_int) callconv(.c) void = undefined;
-
-// 保留兼容旧系统的沉浸式全屏调用，不提高最低 Android 版本。
-fn fullScreen(activity: *Activity) void {
-    const env = activity.env;
-    const jni = env.*;
-    var class = jni.GetObjectClass(env, activity.clazz).?;
-    var method = jni.GetMethodID(env, class, "getWindow", "()Landroid/view/Window;").?;
-    const window = jni.CallObjectMethodA(env, activity.clazz, method, null).?;
-    jni.DeleteLocalRef(env, class);
-
-    class = jni.GetObjectClass(env, window).?;
-    method = jni.GetMethodID(env, class, "getDecorView", "()Landroid/view/View;").?;
-    const view = jni.CallObjectMethodA(env, window, method, null).?;
-    jni.DeleteLocalRef(env, class);
-    jni.DeleteLocalRef(env, window);
-
-    class = jni.GetObjectClass(env, view).?;
-    method = jni.GetMethodID(env, class, "setSystemUiVisibility", "(I)V").?;
-    // 沿用沉浸式全屏与布局标志，调用参数使用数组而非 C 可变参数。
-    jni.CallVoidMethodA(env, view, method, &.{.{ .int = 0x1706 }});
-    jni.DeleteLocalRef(env, class);
-    jni.DeleteLocalRef(env, view);
-}
-
-// 先转交 Sokol，再恢复沉浸式全屏。
-fn onFocus(activity: *Activity, hasFocus: c_int) callconv(.c) void {
-    focus(activity, hasFocus);
-    if (hasFocus != 0) fullScreen(activity);
-}
-
-// APK 的 NativeActivity 入口，线程、窗口和输入仍由 Sokol 管理。
-pub export fn zhuyu_main(activity: *Activity, state: ?*anyopaque, size: usize) void {
-    ANativeActivity_onCreate(activity, state, size);
-    focus = activity.callbacks.onWindowFocusChanged;
-    activity.callbacks.onWindowFocusChanged = onFocus;
-    fullScreen(activity);
-}
-
 // 游戏回调继续使用 IO，窗口配置由 window.run 写入后返回给 Sokol。
-pub var threaded: std.Io.Threaded = undefined;
+var threaded: std.Io.Threaded = undefined;
 pub var desc: ?sk.app.Desc = null;
 
 extern fn AAssetManager_open(?*anyopaque, [*:0]const u8, c_int) ?*anyopaque;
@@ -415,6 +367,20 @@ fn threadEnv(attached: *?*Vm) ?*Env {
     }
 }
 
+// 系统字体和输入法共用游戏线程的 JNI 关联，按需建立，退出时解除。
+var gameVm: ?*Vm = null;
+
+fn gameEnv() *Env {
+    return threadEnv(&gameVm) orelse @panic("game JNI thread unavailable");
+}
+
+pub fn deinit() void {
+    if (gameVm) |vm| {
+        if (vm.*.DetachCurrentThread(vm) != 0) @panic("game JNI detach failed");
+    }
+    threaded.deinit();
+}
+
 pub fn readLanguage(_: Init, buf: []u8) ?[]const u8 {
     var attached: ?*Vm = null;
     const e = threadEnv(&attached) orelse return null;
@@ -449,7 +415,7 @@ pub fn dataPath(_: Init, _: []const u8, _: []u8) []const u8 {
 }
 
 // 初始化安卓运行环境，再调用游戏入口取得窗口配置。
-export fn sokol_main(_: c_int, _: ?*?[*:0]u8) sk.app.Desc {
+pub export fn sokol_main(_: c_int, _: ?*?[*:0]u8) sk.app.Desc {
     const gpa_ = std.heap.c_allocator;
     threaded = .init(gpa_, .{});
 
@@ -536,8 +502,6 @@ pub const font = struct {
     const Metrics = platform.font.Metrics;
     const Option = platform.font.Option;
 
-    var vm: *Vm = undefined; // 当前 NativeActivity 所属的 JavaVM。
-    var attached: bool = false; // 只解除本后端建立的线程关联。
     var paint: *anyopaque = undefined; // 持有字体、字号、字重及中文语言设置。
     var bounds: *anyopaque = undefined; // 每个字形复用的整数边界对象。
     var metrics: *anyopaque = undefined; // 字号变化时复用的字体度量对象。
@@ -567,41 +531,31 @@ pub const font = struct {
     // 打开系统字体，在游戏线程取得 JNI 环境，所有持久对象使用全局引用。
     // 返回写入的名称字节数，旧系统无法查询时返回零。
     pub fn open(option: Option, nameBuffer: []u8) usize {
-        const activity: *const Activity =
-            @ptrCast(@alignCast(sk.app.androidGetNativeActivity().?));
-        vm = @ptrCast(@alignCast(activity.vm.?));
-        var env: ?*Env = null;
-        // JNI 1.6 的版本编号，未关联的线程返回 JNI_EDETACHED（-2）。
-        const status = vm.*.GetEnv(vm, &env, 0x00010006);
-        attached = status == -2;
-        if (attached) {
-            if (vm.*.AttachCurrentThread(vm, &env, null) != 0)
-                @panic("font JNI thread attach failed");
-        } else if (status != 0) @panic("font JNI unavailable");
-        const e = env.?;
-        begin(e);
-        defer end(e);
+        const e = gameEnv();
+        JniCall.begin(e);
+        defer JniCall.end(e);
         const jni = e.*;
 
-        const paintClass = class(e, "android/graphics/Paint");
-        const rectClass = class(e, "android/graphics/Rect");
-        const metricsClass = class(e, "android/graphics/Paint$FontMetrics");
-        const typefaceClass = class(e, "android/graphics/Typeface");
-        const localeClass = class(e, "java/util/Locale");
-        bitmapClass = hold(e, class(e, "android/graphics/Bitmap"));
-        canvasClass = hold(e, class(e, "android/graphics/Canvas"));
-        const configClass = class(e, "android/graphics/Bitmap$Config");
-        config = hold(e, staticObject(e, configClass, "ALPHA_8", //
+        const paintClass = JniCall.class(e, "android/graphics/Paint");
+        const rectClass = JniCall.class(e, "android/graphics/Rect");
+        const metricsClass = JniCall.class(e, "android/graphics/Paint$FontMetrics");
+        const typefaceClass = JniCall.class(e, "android/graphics/Typeface");
+        const localeClass = JniCall.class(e, "java/util/Locale");
+        bitmapClass = JniCall.hold(e, JniCall.class(e, "android/graphics/Bitmap"));
+        canvasClass = JniCall.hold(e, JniCall.class(e, "android/graphics/Canvas"));
+        const configClass = JniCall.class(e, "android/graphics/Bitmap$Config");
+        config = JniCall.hold(e, JniCall.staticObject(e, configClass, "ALPHA_8", //
             "Landroid/graphics/Bitmap$Config;"));
 
         // Paint 的第 0 位开启抗锯齿；采样过滤仍由公共字形图集控制。
-        const paintInit = method(e, paintClass, "<init>", "(I)V");
-        paint = hold(e, object(e, jni.NewObjectA(e, paintClass, //
+        const paintInit = JniCall.method(e, paintClass, "<init>", "(I)V");
+        paint = JniCall.hold(e, JniCall.object(e, jni.NewObjectA(e, paintClass, //
             paintInit, &.{.{ .int = 1 }})));
-        const rectInit = method(e, rectClass, "<init>", "()V");
-        bounds = hold(e, object(e, jni.NewObjectA(e, rectClass, rectInit, null)));
-        const metricsInit = method(e, metricsClass, "<init>", "()V");
-        metrics = hold(e, object(e, jni.NewObjectA(e, metricsClass, //
+        const rectInit = JniCall.method(e, rectClass, "<init>", "()V");
+        const rect = jni.NewObjectA(e, rectClass, rectInit, null);
+        bounds = JniCall.hold(e, JniCall.object(e, rect));
+        const metricsInit = JniCall.method(e, metricsClass, "<init>", "()V");
+        metrics = JniCall.hold(e, JniCall.object(e, jni.NewObjectA(e, metricsClass, //
             metricsInit, null)));
 
         // 字体名称使用标准 UTF-8 转 UTF-16，避免 JNI 修改版 UTF-8 的限制。
@@ -610,10 +564,10 @@ pub const font = struct {
         var name: [1024]u16 = undefined; // JNI 按长度读取，不需要结尾零。
         if (len > name.len) @panic("font name exceeds 1024 UTF-16 units");
         _ = std.unicode.utf8ToUtf16Le(name[0..len], option.family) catch unreachable;
-        const family = object(e, jni.NewString(e, &name, @intCast(len)));
-        const create = object(e, jni.GetStaticMethodID(e, typefaceClass, "create", //
-            "(Ljava/lang/String;I)Landroid/graphics/Typeface;"));
-        const face = object(e, jni.CallStaticObjectMethodA(e, typefaceClass, //
+        const family = JniCall.object(e, jni.NewString(e, &name, @intCast(len)));
+        const create = JniCall.object(e, jni.GetStaticMethodID(e, typefaceClass, //
+            "create", "(Ljava/lang/String;I)Landroid/graphics/Typeface;"));
+        const face = JniCall.object(e, jni.CallStaticObjectMethodA(e, typefaceClass, //
             create, &.{
                 .{ .object = family },
                 .{ .int = if (option.weight == .bold) 1 else 0 },
@@ -641,56 +595,60 @@ pub const font = struct {
                     ) catch @panic("invalid font name");
                 }
             }
-            check(e);
+            JniCall.check(e);
         } else {
             jni.ExceptionClear(e);
         }
-        const setTypeface = method(e, paintClass, "setTypeface", //
+        const setTypeface = JniCall.method(e, paintClass, "setTypeface", //
             "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;");
         _ = jni.CallObjectMethodA(e, paint, setTypeface, &.{.{ .object = face }});
-        check(e);
-        const locale = staticObject(e, localeClass, "SIMPLIFIED_CHINESE", //
+        JniCall.check(e);
+        const locale = JniCall.staticObject(e, localeClass, "SIMPLIFIED_CHINESE", //
             "Ljava/util/Locale;");
-        call(e, paint, method(e, paintClass, "setTextLocale", //
+        JniCall.call(e, paint, JniCall.method(e, paintClass, "setTextLocale", //
             "(Ljava/util/Locale;)V"), &.{.{ .object = locale }});
-        call(e, paint, method(e, paintClass, "setColor", "(I)V"), &.{.{ .int = -1 }});
+        const setColor = JniCall.method(e, paintClass, "setColor", "(I)V");
+        JniCall.call(e, paint, setColor, &.{.{ .int = -1 }});
 
-        setSize = method(e, paintClass, "setTextSize", "(F)V");
-        getMetrics = method(e, paintClass, "getFontMetrics", //
+        setSize = JniCall.method(e, paintClass, "setTextSize", "(F)V");
+        getMetrics = JniCall.method(e, paintClass, "getFontMetrics", //
             "(Landroid/graphics/Paint$FontMetrics;)F");
-        getBounds = method(e, paintClass, "getTextBounds", //
+        getBounds = JniCall.method(e, paintClass, "getTextBounds", //
             "(Ljava/lang/String;IILandroid/graphics/Rect;)V");
-        measureText = method(e, paintClass, "measureText", "(Ljava/lang/String;)F");
-        createBitmap = object(e, jni.GetStaticMethodID(e, bitmapClass, //
+        measureText = JniCall.method(e, paintClass, "measureText", //
+            "(Ljava/lang/String;)F");
+        createBitmap = JniCall.object(e, jni.GetStaticMethodID(e, bitmapClass, //
             "createBitmap", //
             "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;"));
-        canvasInit = method(e, canvasClass, "<init>", "(Landroid/graphics/Bitmap;)V");
-        eraseColor = method(e, bitmapClass, "eraseColor", "(I)V");
-        drawText = method(e, canvasClass, "drawText", //
+        canvasInit = JniCall.method(e, canvasClass, "<init>", //
+            "(Landroid/graphics/Bitmap;)V");
+        eraseColor = JniCall.method(e, bitmapClass, "eraseColor", "(I)V");
+        drawText = JniCall.method(e, canvasClass, "drawText", //
             "(Ljava/lang/String;FFLandroid/graphics/Paint;)V");
-        copyPixels = method(e, bitmapClass, "copyPixelsToBuffer", //
+        copyPixels = JniCall.method(e, bitmapClass, "copyPixelsToBuffer", //
             "(Ljava/nio/Buffer;)V");
-        getRowBytes = method(e, bitmapClass, "getRowBytes", "()I");
+        getRowBytes = JniCall.method(e, bitmapClass, "getRowBytes", "()I");
         for ([_][*:0]const u8{ "left", "top", "right", "bottom" }, 0..) |key, i| {
-            boundFields[i] = object(e, jni.GetFieldID(e, rectClass, key, "I"));
+            boundFields[i] = JniCall.object(e, jni.GetFieldID(e, rectClass, key, "I"));
         }
         for ([_][*:0]const u8{ "ascent", "descent", "leading" }, 0..) |key, i| {
-            metricFields[i] = object(e, jni.GetFieldID(e, metricsClass, key, "F"));
+            const field = jni.GetFieldID(e, metricsClass, key, "F");
+            metricFields[i] = JniCall.object(e, field);
         }
         return nameLen;
     }
 
     // Android 的 ascent 为负，公共层统一使用正的基线上方距离。
     pub fn resize(size: f32) Metrics {
-        const e = environment();
-        call(e, paint, setSize, &.{.{ .float = size }});
+        const e = gameEnv();
+        JniCall.call(e, paint, setSize, &.{.{ .float = size }});
         const height = e.*.CallFloatMethodA(e, paint, //
             getMetrics, &.{.{ .object = metrics }});
-        check(e);
+        JniCall.check(e);
         const ascent = e.*.GetFloatField(e, metrics, metricFields[0]);
         const descent = e.*.GetFloatField(e, metrics, metricFields[1]);
         const leading = e.*.GetFloatField(e, metrics, metricFields[2]);
-        check(e);
+        JniCall.check(e);
         return .{
             .ascent = -ascent,
             .descent = descent,
@@ -700,9 +658,9 @@ pub const font = struct {
 
     // 单个码位编码成 UTF-16，位图覆盖率转换为白色 RGBA。
     pub fn pixels(code: u32, buffer: *Buffer) Char {
-        const e = environment();
-        begin(e);
-        defer end(e);
+        const e = gameEnv();
+        JniCall.begin(e);
+        defer JniCall.end(e);
         const jni = e.*;
         var utf16: [2]u16 = undefined;
         var count: c_int = 1;
@@ -713,8 +671,8 @@ pub const font = struct {
             utf16[1] = @intCast(0xdc00 + ((code - 0x10000) & 0x3ff));
             count = 2;
         }
-        const text = object(e, jni.NewString(e, &utf16, count));
-        call(e, paint, getBounds, &.{
+        const text = JniCall.object(e, jni.NewString(e, &utf16, count));
+        JniCall.call(e, paint, getBounds, &.{
             .{ .object = text }, .{ .int = 0 },
             .{ .int = count },   .{ .object = bounds },
         });
@@ -724,7 +682,7 @@ pub const font = struct {
         const height = jni.GetIntField(e, bounds, boundFields[3]) - top;
         const advance = jni.CallFloatMethodA(e, paint, //
             measureText, &.{.{ .object = text }});
-        check(e);
+        JniCall.check(e);
         const char = Char{
             .rect = .{
                 .min = .xy(@floatFromInt(left), @floatFromInt(top)),
@@ -740,15 +698,16 @@ pub const font = struct {
         const pixelsBuffer = buffer.reserve(len + alphaLen);
         const data = pixelsBuffer[0..len];
         const alpha = pixelsBuffer[len..];
-        call(e, bitmap.?, eraseColor, &.{.{ .int = 0 }});
-        call(e, canvas.?, drawText, &.{
+        JniCall.call(e, bitmap.?, eraseColor, &.{.{ .int = 0 }});
+        JniCall.call(e, canvas.?, drawText, &.{
             .{ .object = text },
             .{ .float = @floatFromInt(1 - left) },
             .{ .float = @floatFromInt(1 - top) },
             .{ .object = paint },
         });
         const bytes = jni.NewDirectByteBuffer(e, alpha.ptr, @intCast(alpha.len));
-        call(e, bitmap.?, copyPixels, &.{.{ .object = object(e, bytes) }});
+        const bufferRef = JniCall.object(e, bytes);
+        JniCall.call(e, bitmap.?, copyPixels, &.{.{ .object = bufferRef }});
         @memset(data, 0);
         for (0..@as(usize, @intCast(height))) |y| {
             for (0..@as(usize, @intCast(width))) |x| {
@@ -768,42 +727,32 @@ pub const font = struct {
         if (bitmap) |value| jni.DeleteGlobalRef(e, value);
         bitmapWidth = @max(width, bitmapWidth);
         bitmapHeight = @max(height, bitmapHeight);
-        bitmap = hold(e, object(e, jni.CallStaticObjectMethodA(e, bitmapClass, //
-            createBitmap, &.{
-                .{ .int = bitmapWidth }, .{ .int = bitmapHeight },
-                .{ .object = config },
-            })));
-        canvas = hold(e, object(e, jni.NewObjectA(e, canvasClass, //
+        const created = jni.CallStaticObjectMethodA(e, bitmapClass, createBitmap, &.{
+            .{ .int = bitmapWidth }, .{ .int = bitmapHeight },
+            .{ .object = config },
+        });
+        bitmap = JniCall.hold(e, JniCall.object(e, created));
+        canvas = JniCall.hold(e, JniCall.object(e, jni.NewObjectA(e, canvasClass, //
             canvasInit, &.{.{ .object = bitmap }})));
         const stride = jni.CallIntMethodA(e, bitmap, getRowBytes, null);
-        check(e);
+        JniCall.check(e);
         rowBytes = @intCast(stride);
     }
 
-    // 释放所有全局引用，再按需解除线程关联。
+    // 释放系统字体的全局引用。
     pub fn close() void {
-        const e = environment();
+        const e = gameEnv();
         const jni = e.*;
         if (canvas) |value| jni.DeleteGlobalRef(e, value);
         if (bitmap) |value| jni.DeleteGlobalRef(e, value);
         for ([_]*anyopaque{
             paint, bounds, metrics, bitmapClass, canvasClass, config,
         }) |value| jni.DeleteGlobalRef(e, value);
-        if (attached) {
-            if (vm.*.DetachCurrentThread(vm) != 0)
-                @panic("font JNI thread detach failed");
-        }
     }
+};
 
-    // 每次取得当前线程的环境，避免误用 Activity 的 UI 线程环境。
-    fn environment() *Env {
-        var env: ?*Env = null;
-        if (vm.*.GetEnv(vm, &env, 0x00010006) != 0)
-            @panic("font JNI thread unavailable");
-        return env.?;
-    }
-
-    // 原生线程不会自动清理局部引用，每次生成字形建立独立引用帧。
+const JniCall = struct {
+    // 原生线程不会自动清理局部引用，每次批量调用建立独立引用帧。
     fn begin(e: *Env) void {
         if (e.*.PushLocalFrame(e, 32) != 0) fail(e);
     }
@@ -822,13 +771,13 @@ pub const font = struct {
     fn fail(e: *Env) noreturn {
         e.*.ExceptionDescribe(e);
         e.*.ExceptionClear(e);
-        @panic("system font JNI call failed");
+        @panic("Android JNI call failed");
     }
 
     // 必须返回对象或 ID 的 JNI 调用统一检查空值与异常。
     fn object(e: *Env, value: ?*anyopaque) *anyopaque {
         check(e);
-        return value orelse @panic("system font JNI object unavailable");
+        return value orelse @panic("Android JNI object unavailable");
     }
 
     // 全局引用跨越本次调用，关闭时统一释放。
@@ -841,7 +790,7 @@ pub const font = struct {
         return object(e, e.*.FindClass(e, name));
     }
 
-    // 查找系统类的实例方法，签名与 Android 公开 API 一致。
+    // 查找 Java 实例方法。
     fn method(
         e: *Env,
         owner: *anyopaque,
@@ -866,5 +815,58 @@ pub const font = struct {
     fn call(e: *Env, value: *anyopaque, id: *anyopaque, args: []const Value) void {
         e.*.CallVoidMethodA(e, value, id, args.ptr);
         check(e);
+    }
+};
+
+// zhu.Activity 管理 UI 线程的编辑框，游戏线程按帧取走已提交的文字。
+pub const textInput = struct {
+    var host: *anyopaque = undefined;
+    var open: *anyopaque = undefined;
+    var move: *anyopaque = undefined;
+    var close: *anyopaque = undefined;
+    var read: *anyopaque = undefined;
+
+    pub fn init() void {
+        const activity: *const Activity =
+            @ptrCast(@alignCast(sk.app.androidGetNativeActivity().?));
+        // NativeActivity 持有 Activity 全局引用，启动时仍在 UI 线程。
+        host = activity.clazz.?;
+        const e = activity.env;
+        const cls = JniCall.object(e, e.*.GetObjectClass(e, host));
+        defer e.*.DeleteLocalRef(e, cls);
+        open = JniCall.method(e, cls, "startTextInput", "()V");
+        move = JniCall.method(e, cls, "setTextInputRect", "(FF)V");
+        close = JniCall.method(e, cls, "stopTextInput", "()V");
+        read = JniCall.method(e, cls, "pollTextInput", "()Ljava/lang/String;");
+    }
+
+    pub fn start() void {
+        JniCall.call(gameEnv(), host, open, &.{});
+    }
+
+    pub fn setRect(rect: @import("math.zig").Rect) void {
+        JniCall.call(gameEnv(), host, move, &.{
+            .{ .float = rect.min.x }, .{ .float = rect.min.y },
+        });
+    }
+
+    pub fn stop() void {
+        JniCall.call(gameEnv(), host, close, &.{});
+    }
+
+    pub fn poll() void {
+        const e = gameEnv();
+        const value = e.*.CallObjectMethodA(e, host, read, null);
+        JniCall.check(e);
+        const text = value orelse return;
+        defer e.*.DeleteLocalRef(e, text);
+        const len: usize = @intCast(e.*.GetStringLength(e, text));
+        const ptr = e.*.GetStringChars(e, text, null) orelse JniCall.fail(e);
+        defer e.*.ReleaseStringChars(e, text, ptr);
+        var iter = std.unicode.Utf16LeIterator.init(ptr[0..len]);
+        while (iter.nextCodepoint() catch null) |cp| {
+            if (cp == 8 or cp >= 32) platform.textInput.send(cp);
+            if (cp == '\n') platform.textInput.send(13);
+        }
     }
 };

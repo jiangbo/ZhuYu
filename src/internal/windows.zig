@@ -979,3 +979,123 @@ extern "kernel32" fn InitOnceExecuteOnce(
     ?*anyopaque,
     ?*anyopaque,
 ) callconv(.winapi) Win.BOOL;
+
+pub const textInput = struct {
+    const app = @import("sokol").app;
+    const Context = *opaque {};
+    const Point = extern struct { x: i32, y: i32 };
+    const Form = extern struct { style: u32, pos: Point, area: [4]i32 = @splat(0) };
+    const Candidate = extern struct { index: u32 = 0, form: Form };
+    const Proc = *const fn (Win.HWND, u32, usize, isize) callconv(.winapi) isize;
+    const setProc = if (@sizeOf(usize) == 4) SetWindowLongW else SetWindowLongPtrW;
+    const wndProc = -4;
+    const IACE_DEFAULT = 0x0010;
+    var previous: ?Proc = null;
+    var spot: ?Point = null;
+    var high: u16 = 0;
+
+    extern "user32" fn SetWindowLongW(Win.HWND, i32, Proc) callconv(.winapi) ?Proc;
+    extern "user32" fn SetWindowLongPtrW(Win.HWND, i32, Proc) callconv(.winapi) ?Proc;
+    extern "user32" fn CallWindowProcW(
+        Proc,
+        Win.HWND,
+        u32,
+        usize,
+        isize,
+    ) callconv(.winapi) isize;
+    extern "user32" fn DefWindowProcW(
+        Win.HWND,
+        u32,
+        usize,
+        isize,
+    ) callconv(.winapi) isize;
+    extern "imm32" fn ImmAssociateContextEx(
+        Win.HWND,
+        ?Context,
+        u32,
+    ) callconv(.winapi) Win.BOOL;
+    extern "imm32" fn ImmGetContext(Win.HWND) callconv(.winapi) ?Context;
+    extern "imm32" fn ImmReleaseContext(Win.HWND, Context) callconv(.winapi) Win.BOOL;
+    extern "imm32" fn ImmSetCompositionWindow(
+        Context,
+        *const Form,
+    ) callconv(.winapi) Win.BOOL;
+    extern "imm32" fn ImmSetCandidateWindow(
+        Context,
+        *const Candidate,
+    ) callconv(.winapi) Win.BOOL;
+    extern "imm32" fn ImmNotifyIME(Context, u32, u32, u32) callconv(.winapi) Win.BOOL;
+
+    fn position(hwnd: Win.HWND) void {
+        const pos = spot orelse return;
+        const context = ImmGetContext(hwnd) orelse return;
+        defer _ = ImmReleaseContext(hwnd, context);
+        _ = ImmSetCompositionWindow(context, &.{ .style = 2, .pos = pos });
+        _ = ImmSetCandidateWindow(context, &.{
+            .form = .{ .style = 0x40, .pos = pos },
+        });
+    }
+
+    fn message(
+        hwnd: Win.HWND,
+        msg: u32,
+        key: usize,
+        data: isize,
+    ) callconv(.winapi) isize {
+        switch (msg) {
+            0x010D => position(hwnd), // WM_IME_STARTCOMPOSITION
+            // Sokol 按扫描码转换按键，先排除输入法处理的 VK_PROCESSKEY。
+            0x0100, 0x0101 => if (key == 0xE5) {
+                return DefWindowProcW(hwnd, msg, key, data);
+            },
+            0x0102 => {
+                // WM_CHAR 按 UTF-16 码元到达，补充平面字符需要合并。
+                const unit: u16 = @truncate(key);
+                if (std.unicode.utf16IsHighSurrogate(unit)) {
+                    high = unit;
+                    return 0;
+                }
+                const first = high;
+                high = 0;
+                if (first != 0 and std.unicode.utf16IsLowSurrogate(unit)) {
+                    const cp = std.unicode.utf16DecodeSurrogatePair(&.{ first, unit });
+                    platform.textInput.send(cp catch unreachable);
+                    return 0;
+                }
+            },
+            else => {},
+        }
+        return CallWindowProcW(previous.?, hwnd, msg, key, data);
+    }
+
+    fn windowHandle() Win.HWND {
+        return @ptrCast(@constCast(app.win32GetHwnd().?));
+    }
+
+    pub fn start() void {
+        const hwnd = windowHandle();
+        spot = null;
+        previous = setProc(hwnd, wndProc, message);
+        _ = ImmAssociateContextEx(hwnd, null, IACE_DEFAULT);
+    }
+
+    pub fn setRect(rect: @import("math.zig").Rect) void {
+        spot = .{
+            .x = @intFromFloat(rect.min.x),
+            .y = @intFromFloat(rect.min.y + rect.size.y),
+        };
+        position(windowHandle());
+    }
+
+    pub fn stop() void {
+        const hwnd = windowHandle();
+        if (ImmGetContext(hwnd)) |context| {
+            _ = ImmNotifyIME(context, 0x15, 4, 0); // NI_COMPOSITIONSTR, CPS_CANCEL
+            _ = ImmReleaseContext(hwnd, context);
+        }
+        _ = ImmAssociateContextEx(hwnd, null, 0);
+        if (previous) |proc| _ = setProc(hwnd, wndProc, proc);
+        previous = null;
+        high = 0;
+    }
+};

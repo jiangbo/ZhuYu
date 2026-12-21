@@ -14,6 +14,29 @@ pub fn readLanguage(_: std.process.Init, buf: []u8) ?[]const u8 {
     return if (len == 0) null else buf[0..len];
 }
 
+pub const textInput = struct {
+    extern "env" fn zhu_text_init() void;
+    extern "env" fn zhu_text_start() void;
+    extern "env" fn zhu_text_rect(x: f32, y: f32, h: f32) void;
+    extern "env" fn zhu_text_stop() void;
+
+    pub const init = zhu_text_init;
+    pub const start = zhu_text_start;
+    pub const stop = zhu_text_stop;
+
+    pub fn setRect(rect: @import("math.zig").Rect) void {
+        zhu_text_rect(rect.min.x, rect.min.y, rect.size.y);
+    }
+
+    fn onInput(cp: u32) callconv(.c) void {
+        platform.textInput.send(cp);
+    }
+
+    comptime {
+        @export(&onInput, .{ .name = "zhu_text_code" });
+    }
+};
+
 pub const gamepad = struct {
     extern "env" fn zhu_gamepad_poll(*platform.gamepad.State) void;
 

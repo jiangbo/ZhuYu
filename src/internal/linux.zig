@@ -459,3 +459,102 @@ const GlyphSlot = extern struct {
     bitmap_left: c_int,
     bitmap_top: c_int,
 };
+
+// Sokol 的 X11 后端仅提供转换后的键码，XIM 必须先收到原始 XEvent。
+pub const textInput = struct {
+    const app = @import("sokol").app;
+    const Ptr = *anyopaque;
+    const Event = extern struct { kind: c_int };
+    const Point = extern struct { x: i16, y: i16 };
+    var im: ?Ptr = null;
+    var ic: ?Ptr = null;
+
+    extern fn XNextEvent(Ptr, *Event) c_int;
+    extern fn XFilterEvent(*Event, c_ulong) c_int;
+    extern fn XSetLocaleModifiers([*:0]const u8) ?[*:0]const u8;
+    extern fn XOpenIM(Ptr, ?Ptr, ?Ptr, ?Ptr) ?Ptr;
+    extern fn XCloseIM(Ptr) c_int;
+    extern fn XCreateIC(Ptr, ...) ?Ptr;
+    extern fn XDestroyIC(Ptr) void;
+    extern fn XSetICFocus(Ptr) void;
+    extern fn XUnsetICFocus(Ptr) void;
+    extern fn XSetICValues(Ptr, ...) ?Ptr;
+    extern fn XVaCreateNestedList(c_int, ...) ?Ptr;
+    extern fn XFree(Ptr) c_int;
+    extern fn Xutf8LookupString(Ptr, *Event, [*]u8, c_int, ?*c_ulong, *c_int) c_int;
+
+    pub fn start() void {
+        _ = std.c.setlocale(.CTYPE, "");
+        _ = XSetLocaleModifiers("");
+        im = XOpenIM(@constCast(app.x11GetDisplay().?), null, null, null);
+        const method = im orelse return;
+        const spot: Point = .{ .x = 0, .y = 0 };
+        const end: ?Ptr = null;
+        const attrs = XVaCreateNestedList(0, "spotLocation", &spot, end) orelse return;
+        defer _ = XFree(attrs);
+        const window = @intFromPtr(app.x11GetWindow().?);
+        // 优先指定候选位置，回退到输入法自行管理预编辑区。
+        const position: c_ulong = 0x0400 | 0x0004;
+        const nothing: c_ulong = 0x0400 | 0x0008;
+        ic = XCreateIC(method, "clientWindow", window, "inputStyle", position, //
+            "preeditAttributes", attrs, end) orelse
+            XCreateIC(method, "clientWindow", window, "inputStyle", nothing, end);
+        if (ic) |context| XSetICFocus(context);
+    }
+
+    pub fn setRect(rect: @import("math.zig").Rect) void {
+        const context = ic orelse return;
+        const spot: Point = .{
+            .x = @intFromFloat(rect.min.x),
+            .y = @intFromFloat(rect.min.y + rect.size.y),
+        };
+        const end: ?Ptr = null;
+        const attrs = XVaCreateNestedList(0, "spotLocation", &spot, end) orelse return;
+        defer _ = XFree(attrs);
+        _ = XSetICValues(context, "preeditAttributes", attrs, end);
+    }
+
+    pub fn stop() void {
+        if (ic) |context| XDestroyIC(context);
+        if (im) |method| _ = XCloseIM(method);
+        ic = null;
+        im = null;
+    }
+
+    // Sokol 按 XPending 的计数取事件，消费后清空类型，不能多取一次。
+    fn next(display: Ptr, event: *Event) callconv(.c) c_int {
+        const result = XNextEvent(display, event);
+        const context = ic orelse return result;
+        switch (event.kind) {
+            9 => XSetICFocus(context),
+            10 => XUnsetICFocus(context),
+            33 => return result, // Sokol 已对 ClientMessage 调用 XFilterEvent。
+            else => {},
+        }
+        if (XFilterEvent(event, 0) != 0) {
+            event.kind = 0;
+        } else if (event.kind == 2) {
+            var buf: [128]u8 = undefined;
+            var status: c_int = 0;
+            var len = Xutf8LookupString(context, event, &buf, buf.len, null, &status);
+            const overflow = status == -1;
+            const bytes = if (overflow)
+                std.heap.c_allocator.alloc(u8, @intCast(len)) catch return result
+            else
+                buf[0..];
+            defer if (overflow) std.heap.c_allocator.free(bytes);
+            if (overflow) {
+                len = Xutf8LookupString(context, event, bytes.ptr, len, null, &status);
+            }
+            if ((status == 2 or status == 4) and len > 0 and bytes[0] >= 32) {
+                platform.textInput.commit(bytes[0..@intCast(len)]);
+                event.kind = 0;
+            }
+        }
+        return result;
+    }
+
+    comptime {
+        @export(&next, .{ .name = "zhu_next_event" });
+    }
+};

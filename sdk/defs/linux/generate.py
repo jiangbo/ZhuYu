@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""根据 Sokol 的实际引用生成 Linux 库清单；仅维护时需要 Python 和 readelf。"""
+"""根据 Sokol 和 ZhuYu 的依赖生成 Linux 库清单。仅维护时需要 Python 和 readelf。"""
 
 import argparse
 from pathlib import Path
@@ -29,7 +29,7 @@ def references(paths):
 
 
 def symbols(path, required):
-    """只保留 Sokol 引用的默认导出，排除历史版本别名。"""
+    """只保留所需符号的默认导出，排除历史版本别名。"""
     output = subprocess.check_output(
         ["readelf", "--dyn-syms", "--wide", str(path)], text=True
     )
@@ -76,6 +76,14 @@ def main():
     required = references(args.sokol)
     if not required:
         raise ValueError("no undefined symbols in Sokol inputs")
+    # ZhuYu 的输入法后端直接调用这些 X11 接口。
+    required.update({
+        "XNextEvent", "XFilterEvent", "XFree",
+        "XOpenIM", "XCloseIM", "XSetLocaleModifiers",
+        "XCreateIC", "XDestroyIC", "XSetICValues",
+        "XSetICFocus", "XUnsetICFocus",
+        "XVaCreateNestedList", "Xutf8LookupString",
+    })
     # 清单写入脚本旁的 ABI 目录，与引擎构建代码一起维护。
     output = Path(__file__).resolve().parent / args.abi
     output.mkdir(parents=True, exist_ok=True)

@@ -76,7 +76,7 @@ pub fn buildAndroid(
     const files = b.addWriteFiles();
     _ = files.addCopyDirectory(rootFile.dirname(), "", .{});
     mod.root_source_file = files.add("zhuyu_android_main.zig", //
-        b.fmt("{0s}\n\n// 保留 Android 按名称加载的 NativeActivity 入口。\n" ++
+        b.fmt("{0s}\n\n// 保留 NativeActivity 入口调用的 sokol_main。\n" ++
             "comptime {{\n    _ = @import(\"{1f}\").android.main;\n}}\n\n" ++
             "// 安卓日志和 panic 由引擎直接输出到 Logcat。\n" ++
             "pub const std_options: @import(\"std\").Options = .{{\n" ++
@@ -97,6 +97,7 @@ pub fn buildAndroid(
         .root_module = mod,
     });
     setLibC(dep, lib);
+    lib.forceUndefinedSymbol("ANativeActivity_onCreate");
     lib.link_z_defs = true;
     lib.link_z_max_page_size = 16384;
     lib.link_z_common_page_size = 16384;
@@ -231,6 +232,7 @@ fn packApk(
     pack.addArg(abi);
     pack.addArg(if (options.compressLib) "true" else "false");
     pack.addArg(if (options.compressAssets) "true" else "false");
+    pack.addFileArg(dep.path("sdk/classes.dex"));
     return pack.addOutputFileArg("unsigned.apk");
 }
 
@@ -306,11 +308,11 @@ const manifestXml =
     \\    package="{s}" android:versionCode="{d}" android:versionName="{s}">
     \\    <uses-sdk android:minSdkVersion="{d}" android:targetSdkVersion="{d}" />
     \\    <uses-feature android:glEsVersion="0x00030001" android:required="true" />
-    \\    <application android:allowBackup="false" android:hasCode="false"
+    \\    <application android:allowBackup="false"
     \\        android:extractNativeLibs="{}"{s}
     \\        android:label="{s}" android:debuggable="{}"
     \\        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-    \\        <activity android:name="android.app.NativeActivity"
+    \\        <activity android:name="zhu.Activity"
     \\            android:exported="true" android:launchMode="singleTask"
     \\            android:screenOrientation="{s}"
     \\            android:configChanges=
@@ -318,8 +320,6 @@ const manifestXml =
     \\                 keyboardHidden|density">
     \\            <meta-data android:name="android.app.lib_name"
     \\                android:value="{s}" />
-    \\            <meta-data android:name="android.app.func_name"
-    \\                android:value="zhuyu_main" />
     \\            <intent-filter>
     \\                <action android:name="android.intent.action.MAIN" />
     \\                <category android:name="android.intent.category.LAUNCHER" />

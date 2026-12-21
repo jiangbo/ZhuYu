@@ -1,5 +1,87 @@
 // 浏览器宿主接口，通过 Emscripten --js-library 注入。
 mergeInto(LibraryManager.library, {
+    // 在 Sokol 注册窗口捕获监听器之前安装，编辑时让浏览器先处理按键。
+    zhu_text_init: function() {
+        const input = document.createElement("input");
+        input.tabIndex = -1;
+        input.autocomplete = "off";
+        input.spellcheck = false;
+        input.autocapitalize = "off";
+        input.setAttribute("autocorrect", "off");
+        input.style.cssText = "position:fixed;opacity:0;pointer-events:none;" +
+            "width:1px;height:1px;padding:0;border:0;font-size:16px";
+        Module.zhu_input = input;
+        let composing = false;
+        function commit() {
+            if (composing || !input.isConnected) return;
+            for (const ch of input.value) {
+                const cp = ch.codePointAt(0);
+                if (cp >= 32) _zhu_text_code(cp);
+            }
+            input.value = "";
+        }
+        input.addEventListener("compositionstart", () => { composing = true; });
+        input.addEventListener("compositionend", () => {
+            composing = false;
+            // 等本次组合的最后一个 input 事件完成。
+            queueMicrotask(commit);
+        });
+        input.oninput = e => {
+            if (!e.isComposing) commit();
+        };
+        input.onbeforeinput = e => {
+            if (composing || e.isComposing) return;
+            if (e.inputType === "deleteContentBackward") {
+                e.preventDefault();
+                _zhu_text_code(8);
+            }
+        };
+        input.onblur = () => { composing = false; };
+        function capture(e) {
+            if (e.target !== input) return;
+            if (!composing && !e.isComposing && e.keyCode !== 229 &&
+                (e.key === "Enter" || e.key === "Tab" || e.key === "Escape")) {
+                return;
+            }
+            // 放行 keyup 以释放进入编辑前已按住的游戏键。
+            e.stopImmediatePropagation();
+        }
+        window.addEventListener("keydown", capture, true);
+        window.addEventListener("keypress", capture, true);
+        const canvas = document.getElementById("canvas");
+        canvas.addEventListener("mousedown", e => {
+            if (input.isConnected) e.preventDefault();
+        });
+        // 某些移动浏览器只允许在用户手势中弹出软键盘。
+        canvas.addEventListener("touchend", () => {
+            if (input.isConnected) input.focus({preventScroll: true});
+        }, true);
+    },
+
+    zhu_text_start: function() {
+        const input = Module.zhu_input;
+        input.style.left = input.style.top = "0px";
+        input.style.height = "1px";
+        document.body.appendChild(input);
+        input.focus({preventScroll: true});
+    },
+
+    zhu_text_rect: function(x, y, h) {
+        const input = Module.zhu_input;
+        const canvas = document.getElementById("canvas");
+        const box = canvas.getBoundingClientRect();
+        input.style.left = box.left + x * box.width / canvas.width + "px";
+        input.style.top = box.top + y * box.height / canvas.height + "px";
+        input.style.height = Math.max(1, h * box.height / canvas.height) + "px";
+    },
+
+    zhu_text_stop: function() {
+        const input = Module.zhu_input;
+        input.blur();
+        input.remove();
+        input.value = "";
+    },
+
     zhu_system_language: function(out, size) {
         if (typeof navigator === "undefined") return 0;
         const languages = navigator.languages;

@@ -33,6 +33,50 @@ pub const backend = switch (builtin.os.tag) {
     else => struct {},
 };
 
+pub const textInput = struct {
+    var state: enum { disabled, idle, active } = .disabled;
+
+    pub fn isActive() bool {
+        return state == .active;
+    }
+
+    pub fn start() void {
+        assert(state != .disabled);
+        if (state == .active) return;
+        state = .active;
+        backend.textInput.start();
+    }
+
+    pub fn stop() void {
+        assert(state != .disabled);
+        if (state == .idle) return;
+        state = .idle;
+        backend.textInput.stop();
+    }
+
+    // 原生编辑器在游戏线程提交字符。没有物理键事件时补齐编辑键的边沿。
+    pub fn send(cp: u32) void {
+        const event = sk.app.queryDesc().event_cb.?;
+        const code: sk.app.Keycode = switch (cp) {
+            8 => .BACKSPACE,
+            9 => .TAB,
+            13 => .ENTER,
+            27 => .ESCAPE,
+            else => return event(&.{ .type = .CHAR, .char_code = cp }),
+        };
+        event(&.{ .type = .KEY_DOWN, .key_code = code });
+        event(&.{ .type = .KEY_UP, .key_code = code });
+    }
+
+    pub fn commit(bytes: []const u8) void {
+        const utf8 = std.unicode.Utf8View.init(bytes) catch return;
+        var iter = utf8.iterator();
+        while (iter.nextCodepoint()) |cp| {
+            if (cp >= 32) send(cp);
+        }
+    }
+};
+
 // 各平台字体后端共用的配置、像素度量和缓冲。
 pub const font = struct {
     const Rect = @import("math.zig").Rect;
@@ -590,11 +634,31 @@ pub fn sokolAllocator(comptime T: type) T {
 }
 
 pub fn run(desc: sk.app.Desc, disableIME: bool) void {
-    if (builtin.os.tag == .windows and disableIME) {
-        _ = @import("windows.zig").ImmDisableIME(-1);
+    if (disableIME) {
+        if (builtin.os.tag == .windows) _ = backend.ImmDisableIME(-1);
+    } else {
+        textInput.state = .idle;
+        // Web 要先于 Sokol 注册事件，Android 此时仍在 UI 线程。
+        if (isWeb or builtin.abi.isAndroid()) backend.textInput.init();
     }
     if (!builtin.abi.isAndroid()) return sk.app.run(desc);
     android.desc = desc;
+}
+
+pub fn init() void {
+    // Windows 默认关联输入法，拿到窗口句柄后先解除关联。
+    if (builtin.os.tag == .windows and textInput.state == .idle) {
+        backend.textInput.stop();
+    }
+}
+
+pub fn update() void {
+    if (builtin.abi.isAndroid() and textInput.isActive())
+        backend.textInput.poll();
+}
+
+pub fn deinit() void {
+    if (builtin.abi.isAndroid()) backend.deinit();
 }
 
 // 浏览器查询主要指针类型，移动平台默认推测没有实体键盘。

@@ -317,7 +317,7 @@ pub const isWeb = platform.isWeb;
 
 // buildAndroid 使用的安卓入口、日志和 panic 配置。
 pub const android = struct {
-    pub const main = @import("internal/android.zig").zhuyu_main;
+    pub const main = @import("internal/android.zig").sokol_main;
     pub const log = @import("internal/android.zig").log;
     pub const panic = @import("internal/android.zig").panic;
 };

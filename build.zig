@@ -104,6 +104,10 @@ pub fn build(b: *std.Build) !void {
         zhu.linkSystemLibrary("shell32", .{});
         zhu.linkSystemLibrary("ole32", .{});
     }
+    if (linuxOnly) {
+        // Sokol 没有 XEvent 回调，在它取出事件时先交给 XIM。
+        sokolLibrary.root_module.addCMacro("XNextEvent", "zhu_next_event");
+    }
     if (fontMode == .system) linkSystemFont(zhu);
     if (target.result.abi.isAndroid()) {
         if (target.result.os.version_range.linux.android < 26)

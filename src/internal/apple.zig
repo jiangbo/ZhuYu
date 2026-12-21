@@ -21,13 +21,23 @@ pub fn readLanguage(_: Init, buf: []u8) ?[]const u8 {
     return if (name.len == 0) null else name;
 }
 
+const Object = *anyopaque;
+const Selector = *const anyopaque;
+
+fn property(comptime T: type, object: Object, name: [:0]const u8) T {
+    const get: *const fn (Object, Selector) callconv(.c) T =
+        @ptrCast(&objc_msgSend);
+    return get(object, sel_registerName(name));
+}
+
+extern fn objc_getClass([*:0]const u8) ?Object;
+extern fn sel_registerName([*:0]const u8) Selector;
+extern "objc" fn objc_msgSend() void;
+
 pub const gamepad = struct {
     const State = platform.gamepad.State;
     const Button = platform.gamepad.Button;
     const Vector2 = platform.gamepad.Vector2;
-
-    const Object = *anyopaque;
-    const Selector = *const anyopaque;
 
     var library: ?std.DynLib = null;
     var controllerClass: ?Object = null;
@@ -92,16 +102,6 @@ pub const gamepad = struct {
         const button = property(?Object, object, name) orelse return false;
         return property(u8, button, "isPressed") != 0;
     }
-
-    fn property(comptime T: type, object: Object, name: [:0]const u8) T {
-        const get: *const fn (Object, Selector) callconv(.c) T =
-            @ptrCast(&objc_msgSend);
-        return get(object, sel_registerName(name));
-    }
-
-    extern fn objc_getClass([*:0]const u8) ?Object;
-    extern fn sel_registerName([*:0]const u8) Selector;
-    extern "objc" fn objc_msgSend() void;
 };
 
 // 当前平台的用户数据目录，路径写入调用方缓冲区。
@@ -331,3 +331,160 @@ extern fn CGContextSetTextPosition(*anyopaque, f64, f64) void;
 
 extern fn CTFontCopyFamilyName(*const anyopaque) *anyopaque;
 extern fn CFStringGetCString(*const anyopaque, [*]u8, isize, u32) bool;
+
+pub const textInput = struct {
+    const app = @import("sokol").app;
+    const ios = @import("builtin").os.tag == .ios;
+    const Range = extern struct { location: usize, length: usize };
+    var editor: ?Object = null;
+
+    extern fn objc_allocateClassPair(Object, [*:0]const u8, usize) ?Object;
+    extern fn objc_registerClassPair(Object) void;
+    extern fn class_addMethod(Object, Selector, *const anyopaque, [*:0]const u8) u8;
+
+    fn method(
+        cls: Object,
+        name: [:0]const u8,
+        imp: *const anyopaque, //
+        types: [:0]const u8,
+    ) void {
+        if (class_addMethod(cls, sel_registerName(name), imp, types) == 0)
+            @panic("cannot register text input method");
+    }
+
+    fn editorClass() Object {
+        const name = "ZhuYuTextInput";
+        if (objc_getClass(name)) |cls| return cls;
+        const base = objc_getClass(if (ios) "UITextField" else "NSTextView").?;
+        const cls = objc_allocateClassPair(base, name, 0).?;
+        if (ios) {
+            method(cls, "textChanged", &changed, "v@:");
+            method(cls, "textFieldShouldReturn:", &done, "B@:@");
+        } else {
+            method(cls, "insertText:replacementRange:", &insert, "v@:@{_NSRange=QQ}");
+            method(cls, "doCommandBySelector:", &command, "v@::");
+        }
+        objc_registerClassPair(cls);
+        return cls;
+    }
+
+    fn set(obj: Object, name: [:0]const u8, value: anytype) void {
+        const send: *const fn (Object, Selector, @TypeOf(value)) callconv(.c) void =
+            @ptrCast(&objc_msgSend);
+        send(obj, sel_registerName(name), value);
+    }
+
+    fn bytes(obj: Object) []const u8 {
+        return std.mem.span(property([*:0]const u8, obj, "UTF8String"));
+    }
+
+    // iOS 保留一个空格，使空输入框上的退格也能触发编辑事件。
+    fn resetField(field: Object) void {
+        const space = string(" ");
+        defer CFRelease(space);
+        set(field, "setText:", space);
+    }
+
+    fn changed(field: Object, _: Selector) callconv(.c) void {
+        if (property(?Object, field, "markedTextRange") != null) return;
+        const text = bytes(property(Object, field, "text"));
+        if (text.len == 0) {
+            platform.textInput.send(8);
+        } else {
+            platform.textInput.commit(if (text[0] == ' ') text[1..] else text);
+        }
+        resetField(field);
+    }
+
+    fn done(_: Object, _: Selector, _: Object) callconv(.c) bool {
+        platform.textInput.send(13);
+        return false;
+    }
+
+    // macOS 的预编辑由 NSTextView 持有，只转发 insertText 提交的字符串。
+    fn insert(view: Object, _: Selector, value: Object, _: Range) callconv(.c) void {
+        const responds: *const fn (Object, Selector, Selector) callconv(.c) u8 =
+            @ptrCast(&objc_msgSend);
+        const rich = responds(value, sel_registerName("respondsToSelector:"), //
+            sel_registerName("string")) != 0;
+        const text = if (rich) property(Object, value, "string") else value;
+        platform.textInput.commit(bytes(text));
+        const empty = string("");
+        defer CFRelease(empty);
+        set(view, "setString:", empty);
+    }
+
+    fn command(_: Object, _: Selector, sel: Selector) callconv(.c) void {
+        if (sel == sel_registerName("deleteBackward:")) platform.textInput.send(8);
+        if (sel == sel_registerName("insertTab:")) platform.textInput.send(9);
+        if (sel == sel_registerName("insertNewline:")) platform.textInput.send(13);
+        if (sel == sel_registerName("cancelOperation:")) platform.textInput.send(27);
+    }
+
+    fn focus(window: Object, view: Object) void {
+        const send: *const fn (Object, Selector, Object) callconv(.c) u8 =
+            @ptrCast(&objc_msgSend);
+        _ = send(window, sel_registerName("makeFirstResponder:"), view);
+    }
+
+    pub fn setRect(rect: @import("math.zig").Rect) void {
+        const scale = app.dpiScale();
+        const height = rect.size.y;
+        const y = if (ios) rect.min.y else app.heightf() - rect.min.y - height;
+        const frame: Rect = .{
+            .origin = .{ .x = rect.min.x / scale, .y = y / scale },
+            .size = .{ .width = rect.size.x / scale, .height = height / scale },
+        };
+        set(editor.?, "setFrame:", frame);
+    }
+
+    pub fn start() void {
+        const raw = if (ios) app.iosGetWindow() else app.macosGetWindow();
+        const window = @constCast(raw.?);
+        const frame: Rect = .{
+            .origin = .{ .x = 0, .y = 0 },
+            .size = .{ .width = 1, .height = 1 },
+        };
+        const alloc = property(Object, editorClass(), "alloc");
+        const init: *const fn (Object, Selector, Rect) callconv(.c) Object =
+            @ptrCast(&objc_msgSend);
+        const view = init(alloc, sel_registerName("initWithFrame:"), frame);
+        editor = view;
+        if (ios) {
+            set(view, "setAlpha:", @as(f64, 0));
+            set(view, "setAutocorrectionType:", @as(isize, 1));
+            set(view, "setAutocapitalizationType:", @as(isize, 0));
+            set(view, "setDelegate:", view);
+            resetField(view);
+            const listen: *const fn (
+                Object,
+                Selector,
+                Object,
+                Selector,
+                usize,
+            ) callconv(.c) void = @ptrCast(&objc_msgSend);
+            const addTarget = sel_registerName("addTarget:action:forControlEvents:");
+            listen(view, addTarget, view, sel_registerName("textChanged"), 1 << 17);
+            set(window, "addSubview:", view);
+            _ = property(bool, view, "becomeFirstResponder");
+        } else {
+            set(view, "setAlphaValue:", @as(f64, 0));
+            set(view, "setRichText:", false);
+            set(property(Object, window, "contentView"), "addSubview:", view);
+            focus(window, view);
+        }
+    }
+
+    pub fn stop() void {
+        const view = editor.?;
+        if (ios) {
+            _ = property(bool, view, "resignFirstResponder");
+        } else {
+            const window = @constCast(app.macosGetWindow().?);
+            focus(window, property(Object, window, "contentView"));
+        }
+        property(void, view, "removeFromSuperview");
+        property(void, view, "release");
+        editor = null;
+    }
+};

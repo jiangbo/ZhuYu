@@ -52,6 +52,7 @@ pub fn buildWeb(
         // 显式保留 Zig 导出给 JS 的回调，再合入应用的链接参数。
         .extra_args = try std.mem.concat(b.allocator, []const u8, &.{
             &.{
+                "-Wl,--export=zhu_text_code",
                 "-Wl,--export=zhu_fetch_done",
                 "-Wl,--export=zhu_fetch_alloc",
             },

@@ -2,11 +2,14 @@ XAllocSizeHints
 XChangeProperty
 XCheckTypedWindowEvent
 XCloseDisplay
+XCloseIM
 XConvertSelection
 XCreateColormap
 XCreateFontCursor
+XCreateIC
 XCreateWindow
 XDefineCursor
+XDestroyIC
 XDestroyWindow
 XFilterEvent
 XFlush
@@ -27,12 +30,16 @@ XLookupString
 XMapWindow
 XNextEvent
 XOpenDisplay
+XOpenIM
 XPending
 XQueryExtension
 XRaiseWindow
 XResourceManagerString
 XSendEvent
 XSetErrorHandler
+XSetICFocus
+XSetICValues
+XSetLocaleModifiers
 XSetSelectionOwner
 XSetWMNormalHints
 XSetWMProtocols
@@ -40,6 +47,8 @@ XSync
 XUndefineCursor
 XUngrabPointer
 XUnmapWindow
+XUnsetICFocus
+XVaCreateNestedList
 XWarpPointer
 XkbFreeKeyboard
 XkbFreeNames
@@ -50,4 +59,5 @@ XrmDestroyDatabase
 XrmGetResource
 XrmGetStringDatabase
 XrmInitialize
+Xutf8LookupString
 Xutf8SetWMProperties

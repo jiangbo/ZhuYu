@@ -18,7 +18,7 @@ import java.util.zip.ZipEntry;
 
 // 仅处理引擎生成的资源，APK 生成和对齐全部使用 Java 库。
 public class Apk {
-    // 参数依次为资源目录、动态库、ABI、两个压缩开关和输出路径。
+    // 参数依次为资源目录、动态库、ABI、两个压缩开关、DEX 和输出路径。
     public static void main(String[] args) throws Exception {
         File root = new File(args[0]);
         XMLDocument manifest = XMLDocument.load(new File(root, "AndroidManifest.xml"));
@@ -48,6 +48,7 @@ public class Apk {
             }
             addXml(apk, pkg, root, "AndroidManifest.xml");
             table.refreshFull();
+            addFile(apk, new File(args[5]), "classes.dex", true);
 
             // 原生库和 assets 分别使用游戏选择的压缩方式。
             File lib = new File(args[1]);
@@ -72,7 +73,7 @@ public class Apk {
             ZipAligner aligner = new ZipAligner();
             aligner.setDefaultAlignment(4);
             aligner.setFileAlignment(ZipAligner.PREDICATE_NATIVE_LIBS, 16384);
-            ApkFileWriter writer = apk.createApkFileWriter(new File(args[5]));
+            ApkFileWriter writer = apk.createApkFileWriter(new File(args[6]));
             writer.setZipAligner(aligner);
             writer.write();
         }
