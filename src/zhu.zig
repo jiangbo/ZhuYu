@@ -115,6 +115,7 @@ pub const touch = struct {
     pub const State = touchMod.State;
     pub const points = touchMod.points;
     pub const capture = touchMod.capture;
+    pub const block = touchMod.block;
     pub const query = touchMod.query;
     pub const anyReleased = touchMod.anyReleased;
 

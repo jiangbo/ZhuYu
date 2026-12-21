@@ -301,6 +301,11 @@ pub fn capture(index: usize) ?Capture {
     return claim(index);
 }
 
+/// 认领本帧剩余的新触点（含鼠标左键），保留已有捕获。
+pub fn block() void {
+    for (0..slots.len) |index| _ = capture(index);
+}
+
 fn claim(index: usize) Capture {
     slots[index].?.captured = true;
     if (index == mouseIndex) window.key.block(&.{.MOUSE_LEFT});
