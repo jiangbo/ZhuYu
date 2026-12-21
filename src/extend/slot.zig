@@ -171,6 +171,35 @@ pub fn StoreT(T: type, len: usize, limitOf: fn (T) u32) type {
             @memset(&self.stacks, null);
         }
 
+        /// 合并同类未满堆叠，优先填满靠前的槽位，其他物品保持原位。
+        pub fn merge(self: *@This()) void {
+            for (&self.stacks, 0..) |*slot, index| {
+                const target = &(slot.* orelse continue);
+                const limit = limitOf(target.item);
+                if (target.count >= limit) continue;
+
+                for (self.stacks[index + 1 ..], index + 1..) |entry, from| {
+                    const source = entry orelse continue;
+                    if (!std.meta.eql(source.item, target.item)) continue;
+                    if (source.count >= limit) continue;
+                    _ = self.move(from, index);
+                    if (target.count == limit) break;
+                }
+            }
+        }
+
+        /// 按 before 稳定排序非空堆叠，空槽排在末尾。
+        pub fn sort(self: *@This(), comptime before: fn (Stack, Stack) bool) void {
+            const Order = struct {
+                fn lessThan(_: void, a: ?Stack, b: ?Stack) bool {
+                    const left = a orelse return false;
+                    const right = b orelse return true;
+                    return before(left, right);
+                }
+            };
+            std.mem.sort(?Stack, &self.stacks, {}, Order.lessThan);
+        }
+
         /// 将源槽位移动到目标槽位（空槽移动、异物交换、同类合并），无变化返回 null。
         pub fn move(self: *@This(), from: usize, to: usize) ?Move {
             if (from == to) return null;
@@ -227,6 +256,7 @@ pub fn BagT(
     comptime option: struct {
         hotbar: usize = 0, // 0 表示不启用快捷栏。
         autoBind: bool = false, // 放入物品时是否自动绑定到首个空快捷槽。
+        mergeOnSort: bool = true, // 排序前是否合并同类未满堆叠。
     },
 ) type {
     const barLen = option.hotbar;
@@ -312,6 +342,12 @@ pub fn BagT(
             self.syncHotbar();
             if (option.autoBind and output.count > 0) self.bind(output.item);
             return true;
+        }
+
+        /// 按配置合并后排序，保留快捷栏绑定和选中槽位。
+        pub fn sort(self: *Self, comptime before: fn (Stack, Stack) bool) void {
+            if (option.mergeOnSort) self.store.merge();
+            self.store.sort(before);
         }
 
         /// 移动、交换或合并背包槽位。
