@@ -79,7 +79,7 @@ pub fn windowRect() math.Rect {
 
 /// 按对齐比例返回指定尺寸在默认逻辑画面中的左上角坐标。
 pub fn place(rectSize: Vector2, alignment: Vector2) Vector2 {
-    return logicSize.sub(rectSize).mul(alignment);
+    return windowRect().place(rectSize, alignment).min;
 }
 
 /// 返回主相机在世界坐标中的可见矩形。

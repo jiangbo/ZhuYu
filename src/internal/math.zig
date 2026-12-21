@@ -369,10 +369,14 @@ pub const Rect = extern struct {
         return self.min.add(self.size.scale(0.5));
     }
 
+    /// 按对齐比例放置指定尺寸的矩形，.zero 为左上，.center 为居中，.one 为右下。
+    pub fn place(self: Rect, size: Vector2, alignment: Vector2) Rect {
+        const delta = self.size.sub(size).mul(alignment);
+        return .init(self.min.add(delta), size);
+    }
+
     pub fn centerScale(self: Rect, scale: f32) Rect {
-        const size = self.size.scale(scale);
-        const min = self.min.add(self.size.sub(size).scale(0.5));
-        return .{ .min = min, .size = size };
+        return self.place(self.size.scale(scale), .center);
     }
 
     // 将矩形四周向内收缩 padding 像素
