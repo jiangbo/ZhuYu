@@ -282,6 +282,7 @@ pub const storage = struct {
         });
         defer atomicFile.deinit(io);
         try atomicFile.file.writeStreamingAll(io, content);
+        try atomicFile.file.sync(io);
         try atomicFile.replace(io);
     }
 
