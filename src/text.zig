@@ -640,7 +640,8 @@ const DynamicFont = struct {
     var rowHeight: i32 = 0;
 
     fn init(atlas: Image, config: Config) void {
-        std.debug.assert(atlas.isValid() and config.size > 0);
+        std.debug.assert(atlas.isValid());
+        std.debug.assert(config.size >= 1 and config.size <= 256);
         std.debug.assert(config.resizeDelay >= 0);
         if (config.pixelScale) |scale| std.debug.assert(scale > 0);
         buffer.allocator = gpa;
@@ -666,7 +667,7 @@ const DynamicFont = struct {
     // 生成字号不低于逻辑字号，倍率不超过 1 时复用同一套字形。
     fn targetSize() f32 {
         const scale = option.pixelScale orelse camera.pixel.maxScale();
-        return @max(size, size * scale);
+        return std.math.clamp(size * scale, size, 256);
     }
 
     // 重建字形缓存和装箱位置，保留已分配的内存。
