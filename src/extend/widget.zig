@@ -271,7 +271,7 @@ pub const ClickButton = struct {
     label: text.Ref = .empty,
     /// 供调用方在悬停时读取，按钮不会自动绘制。
     hint: text.Ref = .empty,
-    style: Button.Style = .{},
+    style: Button.Style = Theme.default.button,
     /// 鼠标移入时播放，点击触发时优先播放点击音效。
     hoverSound: ?zhu.audio.Ref = null,
     clickSound: ?zhu.audio.Ref = null,
@@ -1081,7 +1081,7 @@ pub const ButtonGroup = struct {
 
     items: []const Button = &.{},
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
-    styles: []const Button.Style = &.{.{}},
+    styles: []const Button.Style = &.{Theme.default.button},
     /// 0 表示顺序导航并首尾回绕，指定列数后不回绕。
     /// 单行或单列按顺序导航，网格中左右按行、上下按列遍历。
     columns: usize = 0,
