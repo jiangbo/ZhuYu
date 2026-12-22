@@ -36,6 +36,15 @@ pub const backend = switch (builtin.os.tag) {
 pub const textInput = struct {
     var state: enum { disabled, idle, active } = .disabled;
 
+    pub fn init() void {
+        // Windows 默认关联输入法，拿到窗口句柄后先解除关联。
+        if (builtin.os.tag == .windows) backend.textInput.stop();
+    }
+
+    pub fn update() void {
+        if (builtin.abi.isAndroid() and isActive()) backend.textInput.poll();
+    }
+
     pub fn isActive() bool {
         return state == .active;
     }
@@ -634,28 +643,23 @@ pub fn sokolAllocator(comptime T: type) T {
     return .{ .alloc_fn = sokolAlloc, .free_fn = sokolFree };
 }
 
-pub fn run(desc: sk.app.Desc, disableIME: bool) void {
-    if (disableIME) {
-        if (builtin.os.tag == .windows) _ = backend.ImmDisableIME(-1);
-    } else {
+pub fn run(base: sk.app.Desc, comptime ime: bool, comptime enableGamepad: bool) void {
+    var desc = base;
+    if (isMobile) desc.enable_clipboard = false;
+
+    if (ime) {
         textInput.state = .idle;
         // Web 要先于 Sokol 注册事件，Android 此时仍在 UI 线程。
         if (isWeb or builtin.abi.isAndroid()) backend.textInput.init();
+        if (builtin.os.tag == .linux and !builtin.abi.isAndroid()) {
+            desc.x11.native_event_cb = backend.textInput.handleEvent;
+        }
+    } else if (builtin.os.tag == .windows) {
+        _ = backend.ImmDisableIME(-1);
     }
     if (!builtin.abi.isAndroid()) return sk.app.run(desc);
+    if (enableGamepad) desc.android.native_event_cb = backend.gamepad.handleEvent;
     android.desc = desc;
-}
-
-pub fn init() void {
-    // Windows 默认关联输入法，拿到窗口句柄后先解除关联。
-    if (builtin.os.tag == .windows and textInput.state == .idle) {
-        backend.textInput.stop();
-    }
-}
-
-pub fn update() void {
-    if (builtin.abi.isAndroid() and textInput.isActive())
-        backend.textInput.poll();
 }
 
 pub fn deinit() void {

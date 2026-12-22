@@ -31,12 +31,12 @@ pub const Option = struct {
     /// 借用 path 和 files，须保持有效直到资源包加载完成或窗口清理。
     pack: ?fetch.Pack = null,
     logicSize: ?Vector2 = null, // 默认游戏逻辑尺寸，省略时使用请求的窗口尺寸。
-    disableIME: bool = true, // 禁用输入法
     enableClipboard: bool = false, // 启用系统剪贴板
 };
 
 pub const AppOption = struct {
     gamepad: bool = false, // 启用实体手柄输入。
+    ime: bool = false, // 启用输入法支持。
     /// 输入法合成的事件直接调用此回调，不可对其调用 Sokol 的 consumeEvent。
     event: fn (*const Event) void = handleEvent,
 };
@@ -61,7 +61,7 @@ pub fn setAlignment(alignment: Vector2) void {
     pendingAlignment = alignment;
 }
 
-/// 编译期绑定应用回调和实体手柄支持，窗口参数在 run 时传入。
+/// 编译期绑定应用回调和输入功能，窗口参数在 run 时传入。
 /// 调用 onDeinit 时音频已关闭，仍可停止音乐和音效，资产和图形设备仍然有效。
 pub fn App(
     comptime onInit: ?fn (std.mem.Allocator) void,
@@ -88,20 +88,16 @@ pub fn App(
                 .event_cb = event,
                 .frame_cb = frame,
                 .cleanup_cb = deinit,
-                .android = if (builtin.abi.isAndroid() and option.gamepad)
-                    .{ .native_event_cb = platform.backend.gamepad.handleEvent }
-                else
-                    .{},
                 .allocator = platform.sokolAllocator(sk.app.Allocator),
                 .high_dpi = true,
-                .enable_clipboard = windowOption.enableClipboard and !platform.isMobile,
+                .enable_clipboard = windowOption.enableClipboard,
                 .logger = .{ .func = sk.log.func },
             };
-            platform.run(desc, windowOption.disableIME);
+            platform.run(desc, option.ime, option.gamepad);
         }
 
         fn init() callconv(.c) void {
-            platform.init();
+            if (option.ime) platform.textInput.init();
             const gpa = windowInit(pack);
             if (option.gamepad) gamepad.init();
             if (onInit) |func| func(gpa);
@@ -129,7 +125,7 @@ pub fn App(
 
         fn frame() callconv(.c) void {
             const start = sk.time.now();
-            const delta = beginFrame();
+            const delta = beginFrame(option.ime);
             if (option.gamepad) gamepad.update(delta);
             onFrame(delta);
             endFrame(start);
@@ -137,7 +133,7 @@ pub fn App(
 
         fn deinit() callconv(.c) void {
             // 关闭原生编辑器时可能触发事件，须在游戏释放资源前完成。
-            if (platform.textInput.isActive()) stopTextInput();
+            if (option.ime and platform.textInput.isActive()) stopTextInput();
             // 先停止混音，游戏才能安全释放音效缓冲区和自定义回调依赖的数据。
             if (sk.audio.isvalid()) audio.deinit();
             if (onDeinit) |func| func();
@@ -165,7 +161,7 @@ fn applyViewSettings() void {
     pendingScaleMode, pendingAlignment = .{ null, null };
 }
 
-fn beginFrame() f32 {
+fn beginFrame(comptime ime: bool) f32 {
     if (resized) pixelSize = .xy(sk.app.widthf(), sk.app.heightf());
     var viewChanged = resized;
     if (resized or pendingScaleMode != null or pendingAlignment != null) {
@@ -179,7 +175,7 @@ fn beginFrame() f32 {
     const delta: f32 = @floatCast(sk.app.frameDuration());
     text.update(delta);
     fetch.update();
-    platform.update();
+    if (ime) platform.textInput.update();
     updateInput(viewChanged);
     return delta;
 }
@@ -205,7 +201,7 @@ pub var resized: bool = false;
 
 var textRect: ?math.Rect = null;
 
-/// 需设置 disableIME = false。开始接收输入法提交的文字，重复调用不打断当前组词。
+/// 需设置 AppOption.ime = true。开始接收输入法提交的文字，重复调用不打断当前组词。
 pub const startTextInput = platform.textInput.start;
 
 /// 用默认画面的逻辑坐标指定插入光标矩形。可在绘制光标时每帧调用。

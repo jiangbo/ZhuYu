@@ -460,7 +460,7 @@ const GlyphSlot = extern struct {
     bitmap_top: c_int,
 };
 
-// Sokol 的 X11 后端仅提供转换后的键码，XIM 必须先收到原始 XEvent。
+// XIM 先处理原始 XEvent，未消费的事件交回 Sokol。
 pub const textInput = struct {
     const app = @import("sokol").app;
     const Ptr = *anyopaque;
@@ -469,7 +469,6 @@ pub const textInput = struct {
     var im: ?Ptr = null;
     var ic: ?Ptr = null;
 
-    extern fn XNextEvent(Ptr, *Event) c_int;
     extern fn XFilterEvent(*Event, c_ulong) c_int;
     extern fn XSetLocaleModifiers([*:0]const u8) ?[*:0]const u8;
     extern fn XOpenIM(Ptr, ?Ptr, ?Ptr, ?Ptr) ?Ptr;
@@ -521,40 +520,34 @@ pub const textInput = struct {
         im = null;
     }
 
-    // Sokol 按 XPending 的计数取事件，消费后清空类型，不能多取一次。
-    fn next(display: Ptr, event: *Event) callconv(.c) c_int {
-        const result = XNextEvent(display, event);
-        const context = ic orelse return result;
+    pub fn handleEvent(raw: ?*const anyopaque) callconv(.c) bool {
+        const context = ic orelse return false;
+        const event: *Event = @ptrCast(@alignCast(@constCast(raw.?)));
         switch (event.kind) {
             9 => XSetICFocus(context),
             10 => XUnsetICFocus(context),
-            33 => return result, // Sokol 已对 ClientMessage 调用 XFilterEvent。
+            33 => return false, // Sokol 已对 ClientMessage 调用 XFilterEvent。
             else => {},
         }
-        if (XFilterEvent(event, 0) != 0) {
-            event.kind = 0;
-        } else if (event.kind == 2) {
-            var buf: [128]u8 = undefined;
-            var status: c_int = 0;
-            var len = Xutf8LookupString(context, event, &buf, buf.len, null, &status);
-            const overflow = status == -1;
-            const bytes = if (overflow)
-                std.heap.c_allocator.alloc(u8, @intCast(len)) catch return result
-            else
-                buf[0..];
-            defer if (overflow) std.heap.c_allocator.free(bytes);
-            if (overflow) {
-                len = Xutf8LookupString(context, event, bytes.ptr, len, null, &status);
-            }
-            if ((status == 2 or status == 4) and len > 0 and bytes[0] >= 32) {
-                platform.textInput.commit(bytes[0..@intCast(len)]);
-                event.kind = 0;
-            }
-        }
-        return result;
-    }
+        if (XFilterEvent(event, 0) != 0) return true;
+        if (event.kind != 2) return false;
 
-    comptime {
-        @export(&next, .{ .name = "zhu_next_event" });
+        var buf: [128]u8 = undefined;
+        var status: c_int = 0;
+        var len = Xutf8LookupString(context, event, &buf, buf.len, null, &status);
+        const overflow = status == -1;
+        const bytes = if (overflow)
+            std.heap.c_allocator.alloc(u8, @intCast(len)) catch return false
+        else
+            buf[0..];
+        defer if (overflow) std.heap.c_allocator.free(bytes);
+        if (overflow) {
+            len = Xutf8LookupString(context, event, bytes.ptr, len, null, &status);
+        }
+        if ((status == 2 or status == 4) and len > 0 and bytes[0] >= 32) {
+            platform.textInput.commit(bytes[0..@intCast(len)]);
+            return true;
+        }
+        return false;
     }
 };

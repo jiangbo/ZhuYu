@@ -992,7 +992,6 @@ pub const textInput = struct {
     const IACE_DEFAULT = 0x0010;
     var previous: ?Proc = null;
     var spot: ?Point = null;
-    var high: u16 = 0;
 
     extern "user32" fn SetWindowLongW(Win.HWND, i32, Proc) callconv(.winapi) ?Proc;
     extern "user32" fn SetWindowLongPtrW(Win.HWND, i32, Proc) callconv(.winapi) ?Proc;
@@ -1048,21 +1047,6 @@ pub const textInput = struct {
             0x0100, 0x0101 => if (key == 0xE5) {
                 return DefWindowProcW(hwnd, msg, key, data);
             },
-            0x0102 => {
-                // WM_CHAR 按 UTF-16 码元到达，补充平面字符需要合并。
-                const unit: u16 = @truncate(key);
-                if (std.unicode.utf16IsHighSurrogate(unit)) {
-                    high = unit;
-                    return 0;
-                }
-                const first = high;
-                high = 0;
-                if (first != 0 and std.unicode.utf16IsLowSurrogate(unit)) {
-                    const cp = std.unicode.utf16DecodeSurrogatePair(&.{ first, unit });
-                    platform.textInput.send(cp catch unreachable);
-                    return 0;
-                }
-            },
             else => {},
         }
         return CallWindowProcW(previous.?, hwnd, msg, key, data);
@@ -1096,6 +1080,5 @@ pub const textInput = struct {
         _ = ImmAssociateContextEx(hwnd, null, 0);
         if (previous) |proc| _ = setProc(hwnd, wndProc, proc);
         previous = null;
-        high = 0;
     }
 };

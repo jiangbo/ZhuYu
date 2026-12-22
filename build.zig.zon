@@ -40,8 +40,8 @@
             .lazy = true,
         },
         .sokol = .{
-            .url = "git+https://github.com/floooh/sokol-zig.git#e4ee0484746cafa923f9d1b92a6f543c085e9b9f",
-            .hash = "sokol-0.1.0-pb1HK0gPRADSqSYrOOJxCMul-YJw4w0JUG19Qew6w5qS",
+            .url = "git+https://github.com/floooh/sokol-zig.git#58d7e22ad73643677251e5c33d8b4849fbe9329b",
+            .hash = "sokol-0.1.0-pb1HK3ZxRABkhaiB-68vxklUdYgIbJuBfvEQnJWVIEDA",
         },
     },
     .paths = .{

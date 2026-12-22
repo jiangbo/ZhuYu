@@ -455,7 +455,7 @@ const TextInputStyle = struct {
 };
 
 /// capacity 限制 UTF-8 字节数，maxLength 可另行限制码点数。
-/// 窗口需设置 disableIME = false，获得焦点后保持地址稳定，移除前调用 blur。
+/// 需设置 AppOption.ime = true，获得焦点后保持地址稳定，移除前调用 blur。
 pub fn TextInputN(comptime capacity: usize) type {
     return struct {
         const Self = @This();
