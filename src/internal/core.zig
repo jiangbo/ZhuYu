@@ -502,13 +502,15 @@ pub const enums = struct {
         unreachable;
     }
 
-    /// 按标签名转换枚举值或字符串。目标枚举须包含源标签。
+    /// 按标签名转换枚举值、带标签联合体或字符串。目标枚举须包含源标签。
     pub fn fromTag(E: type, value: anytype) E {
-        const isEnum = @typeInfo(@TypeOf(value)) == .@"enum";
-        if (isEnum) return switch (value) {
-            inline else => |tag| @field(E, @tagName(tag)),
+        return switch (@typeInfo(@TypeOf(value))) {
+            .@"enum" => switch (value) {
+                inline else => |tag| @field(E, @tagName(tag)),
+            },
+            .@"union" => fromTag(E, std.meta.activeTag(value)),
+            else => std.meta.stringToEnum(E, value).?,
         };
-        return std.meta.stringToEnum(E, value).?;
     }
 
     pub const array = struct {
