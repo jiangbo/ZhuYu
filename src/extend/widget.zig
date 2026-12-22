@@ -1160,6 +1160,12 @@ pub const ButtonGroup = struct {
         return null;
     }
 
+    /// 更新按钮组，并将事件编号转为指定枚举。
+    pub fn updateEnum(self: *ButtonGroup, E: type, origin: Vector2, option: Option) ?E {
+        const event = self.update(origin, option) orelse return null;
+        return std.enums.fromInt(E, event).?;
+    }
+
     fn hit(self: ButtonGroup, origin: Vector2, clip: ?Rect, pos: Vector2) ?usize {
         for (self.items, 0..) |button, i| {
             if (clipped(button.shape, origin, clip).contains(pos)) return i;
@@ -1380,8 +1386,7 @@ pub const Menu = struct {
     /// 更新菜单，并将事件编号转为指定枚举。
     pub fn updateEnum(self: *Menu, E: type, option: ButtonGroup.Option) ?E {
         const event = self.update(option) orelse return null;
-        const Tag = @typeInfo(E).@"enum".tag_type;
-        return @fromBackingInt(zhu.toIndex(Tag, event));
+        return std.enums.fromInt(E, event).?;
     }
 
     pub fn draw(self: Menu) void {
