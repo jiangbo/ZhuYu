@@ -28,22 +28,17 @@ pub var lastDevice: InputDevice = .keyboard;
 pub const ScaleMode = camera.ScaleMode;
 
 pub const Option = struct {
+    /// 借用 path 和 files，须保持有效直到资源包加载完成或窗口清理。
     pack: ?fetch.Pack = null,
     logicSize: ?Vector2 = null, // 默认游戏逻辑尺寸，省略时使用请求的窗口尺寸。
     disableIME: bool = true, // 禁用输入法
     enableClipboard: bool = false, // 启用系统剪贴板
-    gamepad: bool = false, // 启用实体手柄输入。
-    callbacks: Callbacks,
 };
 
-pub const Callbacks = struct {
-    init: ?fn (std.mem.Allocator) void = null,
+pub const AppOption = struct {
+    gamepad: bool = false, // 启用实体手柄输入。
     /// 输入法合成的事件直接调用此回调，不可对其调用 Sokol 的 consumeEvent。
     event: fn (*const Event) void = handleEvent,
-    frame: fn (f32) void,
-    /// 进入清理回调时音频已关闭，仍可调用音乐和音效的停止接口。
-    /// 资产和图形设备仍然有效，可释放游戏持有的资源。
-    deinit: ?fn () void = null,
 };
 
 var pixelSize: Vector2 = .zero;
@@ -66,41 +61,50 @@ pub fn setAlignment(alignment: Vector2) void {
     pendingAlignment = alignment;
 }
 
-// 请求的窗口尺寸在高 DPI 下不等于实际渲染像素。
-pub fn run(title: [:0]const u8, size_: Vector2, comptime option: Option) void {
-    sk.time.setup();
-    camera.init(option.logicSize orelse size_);
-
-    const cb = Handler(option);
-    const desc: sk.app.Desc = .{
-        .window_title = title,
-        .width = @intFromFloat(size_.x),
-        .height = @intFromFloat(size_.y),
-        .depth_format = .NONE,
-        .init_cb = cb.init,
-        .event_cb = cb.event,
-        .frame_cb = cb.frame,
-        .cleanup_cb = cb.deinit,
-        .android = if (builtin.abi.isAndroid() and option.gamepad)
-            .{ .native_event_cb = platform.backend.gamepad.handleEvent }
-        else
-            .{},
-        .allocator = platform.sokolAllocator(sk.app.Allocator),
-        .high_dpi = true,
-        .enable_clipboard = option.enableClipboard and !platform.isMobile,
-        .logger = .{ .func = sk.log.func },
-    };
-    platform.run(desc, option.disableIME);
-}
-
-fn Handler(comptime option: Option) type {
-    const callbacks = option.callbacks;
+/// 编译期绑定应用回调和实体手柄支持，窗口参数在 run 时传入。
+/// 调用 onDeinit 时音频已关闭，仍可停止音乐和音效，资产和图形设备仍然有效。
+pub fn App(
+    comptime onInit: ?fn (std.mem.Allocator) void,
+    comptime onFrame: fn (f32) void,
+    comptime onDeinit: ?fn () void,
+    comptime option: AppOption,
+) type {
     return struct {
+        // Android 在 run 返回后才调用 init。
+        var pack: ?fetch.Pack = null;
+
+        /// 请求的窗口尺寸在高 DPI 下不等于实际渲染像素。
+        pub fn run(title: [:0]const u8, size_: Vector2, windowOption: Option) void {
+            pack = windowOption.pack;
+            sk.time.setup();
+            camera.init(windowOption.logicSize orelse size_);
+
+            const desc: sk.app.Desc = .{
+                .window_title = title,
+                .width = @intFromFloat(size_.x),
+                .height = @intFromFloat(size_.y),
+                .depth_format = .NONE,
+                .init_cb = init,
+                .event_cb = event,
+                .frame_cb = frame,
+                .cleanup_cb = deinit,
+                .android = if (builtin.abi.isAndroid() and option.gamepad)
+                    .{ .native_event_cb = platform.backend.gamepad.handleEvent }
+                else
+                    .{},
+                .allocator = platform.sokolAllocator(sk.app.Allocator),
+                .high_dpi = true,
+                .enable_clipboard = windowOption.enableClipboard and !platform.isMobile,
+                .logger = .{ .func = sk.log.func },
+            };
+            platform.run(desc, windowOption.disableIME);
+        }
+
         fn init() callconv(.c) void {
             platform.init();
-            const gpa = windowInit(option.pack);
+            const gpa = windowInit(pack);
             if (option.gamepad) gamepad.init();
-            if (callbacks.init) |func| func(gpa);
+            if (onInit) |func| func(gpa);
             graphics.atlas.loadStatic();
         }
 
@@ -120,14 +124,14 @@ fn Handler(comptime option: Option) type {
                 .RESUMED => if (platform.isMobile) audio.setSuspended(false),
                 else => {},
             }
-            callbacks.event(ev);
+            option.event(ev);
         }
 
         fn frame() callconv(.c) void {
             const start = sk.time.now();
             const delta = beginFrame();
             if (option.gamepad) gamepad.update(delta);
-            callbacks.frame(delta);
+            onFrame(delta);
             endFrame(start);
         }
 
@@ -136,7 +140,7 @@ fn Handler(comptime option: Option) type {
             if (platform.textInput.isActive()) stopTextInput();
             // 先停止混音，游戏才能安全释放音效缓冲区和自定义回调依赖的数据。
             if (sk.audio.isvalid()) audio.deinit();
-            if (callbacks.deinit) |func| func();
+            if (onDeinit) |func| func();
             if (option.gamepad) gamepad.deinit();
             windowDeinit();
         }

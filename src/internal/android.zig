@@ -320,7 +320,7 @@ const Activity = extern struct {
     obbPath: ?[*:0]const u8,
 };
 
-// 游戏回调继续使用 IO，窗口配置由 window.run 写入后返回给 Sokol。
+// 游戏回调继续使用 IO，窗口配置由 App.run 写入后返回给 Sokol。
 var threaded: std.Io.Threaded = undefined;
 pub var desc: ?sk.app.Desc = null;
 
@@ -439,7 +439,7 @@ pub export fn sokol_main(_: c_int, _: ?*?[*:0]u8) sk.app.Desc {
     if (@typeInfo(@TypeOf(result)) == .error_union) {
         _ = result catch |e| std.debug.panic("android main: {}", .{e});
     }
-    return desc orelse @panic("android main must call window.run()");
+    return desc orelse @panic("android main must call App.run()");
 }
 
 extern fn __android_log_write(
