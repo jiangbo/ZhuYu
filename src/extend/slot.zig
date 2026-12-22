@@ -144,6 +144,13 @@ pub fn StoreT(T: type, len: usize, limitOf: fn (T) u32) type {
             return total;
         }
 
+        /// 返回已占用的槽位数量。
+        pub fn usedSlots(self: *const @This()) usize {
+            var used: usize = 0;
+            for (self.stacks) |stack| used += @intFromBool(stack != null);
+            return used;
+        }
+
         /// 查找第一个包含该物品的槽位索引。
         pub fn first(self: *const @This(), item: T) ?usize {
             for (self.stacks, 0..) |slot, index| {
@@ -365,6 +372,11 @@ pub fn BagT(
             return self.store.count(item);
         }
 
+        /// 返回背包已占用的槽位数量，不包含快捷栏。
+        pub fn usedSlots(self: *const Self) usize {
+            return self.store.usedSlots();
+        }
+
         /// 查找第一个包含该物品的槽位索引。
         pub fn first(self: *const Self, item: T) ?usize {
             return self.store.first(item);
@@ -460,11 +472,18 @@ pub fn BagT(
             return if (stack.count == 0) null else stack;
         }
 
+        /// 返回背包槽或快捷槽中的可用物品，空槽或库存为 0 时返回 null。
+        pub fn slotItem(self: *const Self, slot: Slot) ?T {
+            return switch (slot) {
+                .bag => |index| if (self.get(index)) |s| s.item else null,
+                .bar => |index| if (self.barStack(index)) |s| s.item else null,
+            };
+        }
+
         /// 返回当前选中快捷槽的可用物品（未绑定或库存为 0 时返回 null）。
         pub fn active(self: *const Self) ?T {
             const bar = self.selected orelse return null;
-            const stack = self.barStack(bar) orelse return null;
-            return stack.item;
+            return self.slotItem(.{ .bar = bar });
         }
     };
 }
@@ -474,8 +493,11 @@ pub const Panel = struct {
     position: Vector2 = .zero,
     size: Vector2,
     slotSize: Vector2,
+    /// 规则网格对槽位排列和间距的限制过多，面板不提供自动网格布局。
+    /// 每个槽位的左上角坐标由调用方相对面板原点指定。
     slots: []const Vector2,
-    columns: usize = 0, // 0 表示单行。
+    /// 仅用于背包焦点的方向导航，0 表示单行。绘制和命中检测均使用 slots。
+    columns: usize = 0,
     draggable: bool = false,
     panel: widget.Paint = .{},
     slot: widget.Paint = .{},
@@ -531,7 +553,13 @@ pub const Panel = struct {
 
 pub const Owner = enum { bag, bar };
 pub const Slot = union(Owner) { bag: usize, bar: usize };
-pub const Click = union(enum) { left: Slot, right: Slot, button: u16 };
+pub const Event = union(enum) {
+    left: Slot,
+    right: Slot,
+    button: u16,
+    /// 有效物品落在所有槽位之外，由调用方按窗口逻辑坐标处理。
+    drop: struct { slot: Slot, pos: Vector2 },
+};
 
 pub const PageText = struct {
     position: Vector2,
@@ -585,7 +613,7 @@ pub fn BagView(Bag: type) type {
         updatedFrame: u64 = 0,
         hoveredSlot: ?Slot = null,
 
-        /// 重置页码、显隐、焦点、按钮与拖拽状态。
+        /// 重置页码、显隐、焦点、悬停、按钮与拖拽状态。
         pub fn reset(self: *Self) void {
             self.page = 0;
             self.bagVisible = false;
@@ -595,6 +623,7 @@ pub fn BagView(Bag: type) type {
             self.drag = .{};
             self.dragState = null;
             self.updatedFrame = 0;
+            self.hoveredSlot = null;
         }
 
         /// 关闭背包并重置菜单及归属于背包的拖拽。
@@ -660,8 +689,8 @@ pub fn BagView(Bag: type) type {
             self.focus = first + @min(y * cols + x, count - 1);
         }
 
-        /// 每帧更新面板按钮、拖动、槽位拖放与点击；直接更新 bag 并返回点击结果。
-        pub fn update(self: *Self, bag: *Bag) ?Click {
+        /// 每帧处理按钮、点击和拖放。槽位间拖放直接结算，槽位外拖放返回 drop。
+        pub fn update(self: *Self, bag: *Bag) ?Event {
             self.updatedFrame = zhu.frameCount();
             self.hoveredSlot = null;
             const useButtons = self.bagVisible and !self.drag.active();
@@ -691,11 +720,11 @@ pub fn BagView(Bag: type) type {
                     .panel => |o| .{ .panel = o },
                     .bag => |i| .{ .bag = .{
                         .index = i,
-                        .item = if (bag.get(i)) |s| s.item else null,
+                        .item = bag.slotItem(.{ .bag = i }),
                     } },
                     .bar => |i| .{ .bar = .{
                         .index = i,
-                        .item = if (bag.barStack(i)) |s| s.item else null,
+                        .item = bag.slotItem(.{ .bar = i }),
                     } },
                     .ui => unreachable,
                 };
@@ -726,9 +755,8 @@ pub fn BagView(Bag: type) type {
                     .drop => {
                         self.dragState = null;
                         const to = self.hitAt(self.drag.position);
-                        self.finishDrop(bag, state, to);
-                        requestGrab(bag, self.hitAt(zhu.mouse.pos));
-                        return null;
+                        defer requestGrab(bag, self.hitAt(zhu.mouse.pos));
+                        return self.finishDrop(bag, state, to);
                     },
                     .cancelled => {
                         self.dragState = null;
@@ -909,31 +937,40 @@ pub fn BagView(Bag: type) type {
             return slot;
         }
 
-        fn finishDrop(self: *Self, bag: *Bag, state: DragState, to: ?Hit) void {
-            switch (state) {
-                .panel => |o| switch (o) {
-                    .bag => self.bag.position.move(self.drag.offset),
-                    .bar => self.bar.position.move(self.drag.offset),
-                },
-                .bag => |s| {
-                    self.focus = null;
-                    const stack = validStack(bag, state) orelse return;
-                    switch (to orelse .ui) {
-                        .bag => |dst| _ = bag.move(s.index, dst),
-                        .bar => |bar| bag.bindAt(bar, stack.item),
-                        else => {},
+        fn finishDrop(self: *Self, bag: *Bag, state: DragState, to: ?Hit) ?Event {
+            const from: Slot = switch (state) {
+                .panel => |owner| {
+                    switch (owner) {
+                        .bag => self.bag.position.move(self.drag.offset),
+                        .bar => self.bar.position.move(self.drag.offset),
                     }
+                    return null;
                 },
-                .bar => |s| {
-                    self.focus = null;
-                    _ = validStack(bag, state) orelse return;
-                    switch (to orelse .ui) {
-                        .bar => |dst| bag.moveBar(s.index, dst),
-                        .bag => {},
-                        else => bag.unbind(s.index),
-                    }
+                .bag => |s| .{ .bag = s.index },
+                .bar => |s| .{ .bar = s.index },
+            };
+            self.focus = null;
+            const stack = validStack(bag, state) orelse return null;
+            switch (to orelse .ui) {
+                .bag => |dst| {
+                    if (from == .bag) _ = bag.move(from.bag, dst);
                 },
+                .bar => |dst| switch (from) {
+                    .bag => bag.bindAt(dst, stack.item),
+                    .bar => |index| bag.moveBar(index, dst),
+                },
+                .panel, .ui => return .{ .drop = .{
+                    .slot = from,
+                    .pos = self.drag.position,
+                } },
             }
+            return null;
+        }
+
+        /// 正在拖动有效物品时，返回当前触点的窗口逻辑坐标。
+        pub fn draggingPos(self: Self, bag: *const Bag) ?Vector2 {
+            _ = self.activeDragStack(bag) orelse return null;
+            return self.drag.position;
         }
 
         fn activeDragStack(self: Self, bag: *const Bag) ?DragStack {
