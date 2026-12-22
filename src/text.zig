@@ -132,6 +132,15 @@ pub const Option = struct {
 pub const Line = struct { text: String, option: Option = .{} };
 pub const Lines = []const Line;
 
+pub const LinesOption = struct {
+    spacing: f32 = 0, // 段间距，不影响段内换行。
+    max: f32 = std.math.floatMax(f32), // 与每段自身的最大宽度取较小值。
+
+    fn forLine(self: LinesOption, line: Line) Option {
+        return line.option.with(.max, @min(self.max, line.option.max));
+    }
+};
+
 // 数值绘制复用格式化文字的缓冲区。
 pub fn drawNumber(number: anytype, pos: Vector2, option: Option) void {
     drawFmt("{d}", .{number}, pos, option);
@@ -180,12 +189,12 @@ pub fn drawVertices(image: Image, items: []const Vertex, opt: batch.ModifyOption
 // 把文字画进矩形：宽度超出换行，高度超出停止，
 // count 控制本页显示进度，返回的 next 始终指向下一页。
 pub fn drawIn(text: String, rect: Rect, option: Option) Layout {
-    return layout(text, rect.min, rect.size, option, true);
+    return layout(text, rect.min, rect.size, 0, option, true);
 }
 
 // 无高度限制的点对齐绘制：文字的 anchor 点压在 position 上。
 fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
-    return layout(text, position, null, option, true).size;
+    return layout(text, position, null, 0, option, true).size;
 }
 
 // 异步加载静态字体描述期间，测量返回零，绘制跳过排版。
@@ -218,18 +227,19 @@ fn layout(
     text: String,
     position: Vector2,
     bounds: ?Vector2,
+    top: f32,
     option: Option,
     comptime render: bool,
 ) Layout {
     if (text.len == 0 or missingMetrics()) return .{};
     const scale = option.scale.scale(fontScale);
-    const height = font.lineHeight * scale.y;
+    const height = lineHeight(option);
     const widthLimit = if (bounds) |size| @min(size.x, option.max) else option.max;
     const maxHeight = if (bounds) |size| size.y else std.math.floatMax(f32);
-    std.debug.assert(height <= maxHeight);
+    std.debug.assert(top + height <= maxHeight);
 
     // offset 只移动最终位置，不参与宽高、分页和 anchor 计算。
-    const start = position.add(option.offset);
+    const start = position.addY(top).add(option.offset);
     const snapGlyphs = option.snap orelse defaultSnap;
 
     var next: ?usize = null;
@@ -244,7 +254,7 @@ fn layout(
 
         if (code == '\n') {
             // 换行导致分页时，页边界已经完成换行，直接消费它。
-            if ((line + 1) * height > maxHeight) {
+            if (top + (line + 1) * height > maxHeight) {
                 if (iterator.i < text.len) next = iterator.i;
                 break;
             }
@@ -265,7 +275,7 @@ fn layout(
                 const following = text[iterator.i];
                 if (following == ' ' or following == '\n') continue;
             }
-            if ((line + 1) * height > maxHeight) {
+            if (top + (line + 1) * height > maxHeight) {
                 next = if (space) iterator.i else offset;
                 break;
             }
@@ -314,32 +324,50 @@ fn layout(
     return .{ .size = size, .count = pageCount, .next = next };
 }
 
-pub fn drawLines(lines: Lines, position: Vector2, spacing: f32) void {
+pub fn drawLines(lines: Lines, position: Vector2, option: LinesOption) void {
     var y: f32 = 0;
-    for (lines) |line| {
-        const size = drawAt(line.text, position.addY(y), line.option);
-        y += size.y + spacing;
+    for (lines, 0..) |line, i| {
+        if (i > 0) y += option.spacing;
+        const size = drawAt(line.text, position.addY(y), option.forLine(line));
+        y += size.y;
+    }
+}
+
+/// 按段水平对齐，按测量时的顺序累加高度和间距，只绘制完整行。
+pub fn drawLinesIn(lines: Lines, rect: Rect, option: LinesOption) void {
+    if (rect.size.x <= 0 or rect.size.y <= 0) return;
+    var y: f32 = 0;
+    for (lines, 0..) |line, i| {
+        if (i > 0) y += option.spacing;
+        if (line.text.len == 0) continue;
+        var style = option.forLine(line);
+        if (y + lineHeight(style) > rect.size.y) break;
+        if (style.anchor) |*anchor| anchor.y = 0;
+        const result = layout(line.text, rect.min, rect.size, y, style, true);
+        if (result.next != null) break;
+        y += result.size.y;
     }
 }
 
 pub fn measure(text: String, option: Option) Vector2 {
-    return layout(text, .zero, null, option, false).size;
+    return layout(text, .zero, null, 0, option, false).size;
 }
 
-pub fn measureLines(lines: Lines, spacing: f32) Vector2 {
+/// 按各段的有效宽度换行，测量完整高度。
+pub fn measureLines(lines: Lines, option: LinesOption) Vector2 {
     if (missingMetrics()) return .zero;
     var size: Vector2 = .zero;
     for (lines, 0..) |line, i| {
-        const lineSize = measure(line.text, line.option);
+        if (i > 0) size.y += option.spacing;
+        const lineSize = measure(line.text, option.forLine(line));
         size.x = @max(size.x, lineSize.x);
         size.y += lineSize.y;
-        if (i + 1 < lines.len) size.y += spacing;
     }
     return size;
 }
 
 pub fn lineHeight(option: Option) f32 {
-    return font.lineHeight * fontScale * option.scale.y;
+    return font.lineHeight * (option.scale.y * fontScale);
 }
 
 pub fn sizeToScale(size: f32) Vector2 {

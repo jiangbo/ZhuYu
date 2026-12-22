@@ -86,6 +86,63 @@ pub const Label = struct {
     }
 };
 
+/// 只读文本面板。position 相对调用方提供的原点，size 包含内边距。
+pub const TextPanel = struct {
+    position: Vector2 = .zero,
+    size: Vector2,
+    paint: Paint = .{},
+    border: ?Color = null,
+    padding: Vector2 = .zero,
+    spacing: f32 = 0, // 段间距，自动换行时仍使用字体行高。
+    option: text.Option = .{}, // 单段文字样式。
+
+    /// 按面板内宽换行，返回包含内边距的内容尺寸，不受面板高度限制。
+    pub fn measure(self: TextPanel, value: []const u8) Vector2 {
+        return self.measureLines(&.{.{ .text = value, .option = self.option }});
+    }
+
+    pub fn measureLines(self: TextPanel, lines: text.Lines) Vector2 {
+        const inset = self.padding.scale(2);
+        const width = self.size.x - inset.x;
+        std.debug.assert(width >= 0);
+        const size = text.measureLines(lines, .{
+            .spacing = self.spacing,
+            .max = width,
+        });
+        return .xy(padded(size.x, inset.x), padded(size.y, inset.y));
+    }
+
+    // 仅在扣回内边距会缩小内容区时向上补一个浮点间隔。
+    fn padded(content: f32, inset: f32) f32 {
+        const outer = content + inset;
+        if (outer - inset >= content) return outer;
+        return std.math.nextAfter(f32, outer, std.math.inf(f32));
+    }
+
+    /// 单段文字按 option.anchor 在内容区内对齐。
+    pub fn draw(self: TextPanel, value: []const u8, origin: Vector2) void {
+        const area = self.drawPanel(origin) orelse return;
+        if (area.size.y < text.lineHeight(self.option)) return;
+        _ = text.drawIn(value, area, self.option);
+    }
+
+    /// 各段使用自己的样式和水平对齐，从上往下绘制到最后一个完整行。
+    pub fn drawLines(self: TextPanel, lines: text.Lines, origin: Vector2) void {
+        const area = self.drawPanel(origin) orelse return;
+        text.drawLinesIn(lines, area, .{ .spacing = self.spacing });
+    }
+
+    fn drawPanel(self: TextPanel, origin: Vector2) ?Rect {
+        const rect = Rect.init(origin.add(self.position), self.size);
+        const area = rect.pad(self.padding);
+        std.debug.assert(area.size.x >= 0 and area.size.y >= 0);
+        self.paint.draw(.{ .rect = rect }, null);
+        if (self.border) |color| batch.drawRectBorder(rect, .{ .color = color });
+        if (area.size.x == 0 or area.size.y == 0) return null;
+        return area;
+    }
+};
+
 /// 控件共用的默认主题，可用于快速搭建未贴图的界面。
 pub const Theme = struct {
     overlay: Color = .gray(0, 140),
