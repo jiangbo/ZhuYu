@@ -765,6 +765,30 @@ pub const Shape = union(enum) {
         };
     }
 
+    /// 正数内缩，负数外扩。保持中心不变，尺寸和半径最小为零。
+    pub fn pad(self: Shape, padding: f32) Shape {
+        if (padding == 0) return self;
+        switch (self) {
+            .circle => |circle| {
+                const radius = @max(0, circle.radius - padding);
+                return .{ .circle = .init(circle.center, radius) };
+            },
+            .rect => |rect| return .{ .rect = padRect(rect, padding) },
+            .roundRect => |round| {
+                const rect = padRect(round.rect, padding);
+                const limit = @min(rect.size.x, rect.size.y) * 0.5;
+                const radius = std.math.clamp(round.radius - padding, 0, limit);
+                const corner = if (round.radius == 0) 0 else radius;
+                return .{ .roundRect = .init(rect, corner) };
+            },
+        }
+    }
+
+    fn padRect(rect: Rect, padding: f32) Rect {
+        const half = rect.size.scale(0.5);
+        return rect.pad(half.min(.all(padding)));
+    }
+
     pub fn toRect(self: Shape) Rect {
         return switch (self) {
             .rect => |rect| rect,

@@ -19,12 +19,6 @@ const Direction = math.Direction;
 
 pub const Event = sk.app.Event;
 
-pub const InputDevice = enum { keyboard, mouse, touch, gamepad };
-
-/// 最近的输入设备。键盘仅在实体按键状态变化时更新，鼠标移动受 wakeDistance 限制。
-/// 实体手柄在窗口事件之后采样。
-pub var lastDevice: InputDevice = .keyboard;
-
 pub const ScaleMode = camera.ScaleMode;
 
 pub const Option = struct {
@@ -115,7 +109,7 @@ pub fn App(
                 },
                 .SUSPENDED => if (platform.isMobile) {
                     audio.setSuspended(true);
-                    resetInput();
+                    input.reset();
                 },
                 .RESUMED => if (platform.isMobile) audio.setSuspended(false),
                 else => {},
@@ -252,7 +246,7 @@ pub fn handleEvent(ev: *const Event) void {
             // 键盘编号保持 Sokol 原值。
             const code: key.Code = @fromBackingInt(@backingInt(ev.key_code));
             const down = ev.type == .KEY_DOWN;
-            if (key.set(code, down)) lastDevice = .keyboard;
+            if (key.set(code, down)) input.lastDevice = .keyboard;
             if (down and code == .BACKSPACE) appendTextEvent(.backspace);
         },
         .CHAR => {
@@ -260,7 +254,7 @@ pub fn handleEvent(ev: *const Event) void {
             if (value < 0x20 or (value >= 0x7F and value <= 0x9F)) return;
             const code = std.math.cast(u21, value) orelse return;
             if (!std.unicode.utf8ValidCodepoint(code)) return;
-            lastDevice = .keyboard;
+            input.lastDevice = .keyboard;
             appendTextEvent(.{ .char = code });
         },
         .MOUSE_MOVE => {
@@ -268,7 +262,7 @@ pub fn handleEvent(ev: *const Event) void {
             mouse.raw = .xy(ev.mouse_x, ev.mouse_y);
             const distance = mouse.wakeDistance;
             std.debug.assert(distance >= 0);
-            if (lastDevice == .mouse or distance == 0 or
+            if (input.lastDevice == .mouse or distance == 0 or
                 mouse.raw.sub(mouse.wakeOrigin).length2() > distance * distance)
             {
                 mouse.activate();
@@ -287,7 +281,7 @@ pub fn handleEvent(ev: *const Event) void {
             mouse.rawScrollY += ev.scroll_y;
             mouse.scrollY += ev.scroll_y;
         },
-        .ICONIFIED, .UNFOCUSED => resetInput(),
+        .ICONIFIED, .UNFOCUSED => input.reset(),
         else => {},
     }
 }
@@ -392,35 +386,118 @@ pub fn useWindowIcon(path: []const u8) void {
     }.callback);
 }
 
-// 当前帧收到的按压变化。
-pub const Press = struct {
-    pressed: bool = false,
-    released: bool = false,
-    cancelled: bool = false, // 触摸被取消，单独记录，不作为正常释放。
+pub const input = struct {
+    pub const Device = enum { keyboard, mouse, touch, gamepad };
 
-    // 本帧是否收到按下、释放或取消。
-    pub fn changed(self: Press) bool {
-        return self.pressed or self.released or self.cancelled;
+    /// 最近的输入设备。键盘仅在实体按键状态变化时更新，鼠标移动受 wakeDistance 限制。
+    /// 实体手柄在窗口事件之后采样。
+    pub var lastDevice: Device = .keyboard;
+
+    /// 可绑定实体按键或逻辑动作。
+    pub const Binding = union(enum) {
+        key: key.Code,
+        action: action.Action,
+
+        pub fn held(self: Binding) bool {
+            return switch (self) {
+                .key => |code| key.held(code),
+                .action => |id| action.held(id),
+            };
+        }
+
+        pub fn pressed(self: Binding) bool {
+            return switch (self) {
+                .key => |code| key.pressed(code),
+                .action => |id| action.pressed(id),
+            };
+        }
+
+        pub fn released(self: Binding) bool {
+            return switch (self) {
+                .key => |code| key.released(code),
+                .action => |id| action.released(id),
+            };
+        }
+
+        pub fn takePressed(self: Binding) bool {
+            return switch (self) {
+                .key => |code| key.takePressed(code),
+                .action => |id| action.takePressed(id),
+            };
+        }
+
+        pub fn takeReleased(self: Binding) bool {
+            return switch (self) {
+                .key => |code| key.takeReleased(code),
+                .action => |id| action.takeReleased(id),
+            };
+        }
+
+        pub fn submit(self: Binding) void {
+            switch (self) {
+                .key => |code| key.submit(code),
+                .action => |id| action.submit(id),
+            }
+        }
+    };
+
+    // 当前帧收到的按压变化。
+    pub const Press = struct {
+        pressed: bool = false,
+        released: bool = false,
+        cancelled: bool = false, // 触摸被取消，单独记录，不作为正常释放。
+
+        // 本帧是否收到按下、释放或取消。
+        pub fn changed(self: Press) bool {
+            return self.pressed or self.released or self.cancelled;
+        }
+    };
+
+    // 当前帧的键盘、鼠标、手柄和触屏按下、松开，以及触摸取消。
+    pub var press: Press = .{};
+
+    // 本帧是否有鼠标或触点移动。
+    pub fn anyMoved() bool {
+        return mouse.moved or touch.anyMoved();
+    }
+
+    // 本帧是否有按压变化、鼠标或触点移动、文本输入或文本溢出。
+    pub fn changed() bool {
+        const textChanged = textEvents.items.len != 0 or textOverflowed;
+        return press.changed() or anyMoved() or textChanged;
+    }
+
+    pub fn reset() void {
+        touch.resetInput();
+        gamepad.reset();
+        textEvents.clearRetainingCapacity();
+        textOverflowed = false;
+        key.physicalState = .empty;
+        key.pressedState = .empty;
+        key.releasedState = .empty;
+        key.blockedState = .empty;
+        key.virtualState = .empty;
+        key.virtualNext = .empty;
+        action.previous = .empty;
+        action.state = .empty;
+        action.next = .empty;
+        action.blocked = .empty;
+        action.stickState = .zero;
+        action.stickNext = .zero;
+        mouse.wakeOrigin = mouse.raw;
+        mouse.rawScrollY = 0;
+        mouse.scrollY = 0;
+        mouse.blocked = false;
+        mouse.hoverTaken = false;
+        mouse.requestedStyle = .default;
+        press = .{};
+        mouse.moved = false;
     }
 };
 
-// 当前帧的键盘、鼠标、手柄和触屏按下、松开，以及触摸取消。
-pub var press: Press = .{};
-
-// 本帧是否有鼠标或触点移动。
-pub fn anyMoved() bool {
-    return mouse.moved or touch.anyMoved();
-}
-
-// 本帧是否有按压变化、鼠标或触点移动、文本输入或文本溢出。
-pub fn inputChanged() bool {
-    const textChanged = textEvents.items.len != 0 or textOverflowed;
-    return press.changed() or anyMoved() or textChanged;
-}
-
 fn updateInput(viewChanged: bool) void {
     mouse.moved = mouse.moved or viewChanged;
-    if (anyMoved()) mouse.pos = camera.pixel.toLogic(mouse.raw);
+    if (input.anyMoved()) mouse.pos = camera.pixel.toLogic(mouse.raw);
     touch.beginInput(viewChanged);
 }
 
@@ -432,7 +509,7 @@ fn finishInput() void {
     textOverflowed = false;
     mouse.rawScrollY = 0;
     mouse.scrollY = 0;
-    press = .{};
+    input.press = .{};
     mouse.moved = false;
     touch.endInput();
     key.blockedState = .empty;
@@ -450,8 +527,8 @@ fn finishInput() void {
 
     const previous = action.state;
     const next = action.next;
-    press.pressed = press.pressed or !next.subsetOf(previous);
-    press.released = press.released or !previous.subsetOf(next);
+    input.press.pressed = input.press.pressed or !next.subsetOf(previous);
+    input.press.released = input.press.released or !previous.subsetOf(next);
     action.previous = previous;
     action.state = next;
     action.next = .empty;
@@ -475,33 +552,6 @@ pub const testing = if (builtin.is_test) struct {
 
     pub const endInput = finishInput;
 } else struct {};
-
-pub fn resetInput() void {
-    touch.resetInput();
-    gamepad.reset();
-    textEvents.clearRetainingCapacity();
-    textOverflowed = false;
-    key.physicalState = .empty;
-    key.pressedState = .empty;
-    key.releasedState = .empty;
-    key.blockedState = .empty;
-    key.virtualState = .empty;
-    key.virtualNext = .empty;
-    action.previous = .empty;
-    action.state = .empty;
-    action.next = .empty;
-    action.blocked = .empty;
-    action.stickState = .zero;
-    action.stickNext = .zero;
-    mouse.wakeOrigin = mouse.raw;
-    mouse.rawScrollY = 0;
-    mouse.scrollY = 0;
-    mouse.blocked = false;
-    mouse.hoverTaken = false;
-    mouse.requestedStyle = .default;
-    press = .{};
-    mouse.moved = false;
-}
 
 pub const key = struct {
     const gamepadStart = 4;
@@ -564,8 +614,8 @@ pub const key = struct {
     }
 
     fn recordEdge(code: usize, down: bool) void {
-        press.pressed = press.pressed or down;
-        press.released = press.released or !down;
+        input.press.pressed = input.press.pressed or down;
+        input.press.released = input.press.released or !down;
         if (down) pressedState.set(code) else releasedState.set(code);
     }
 
@@ -757,8 +807,8 @@ pub const action = struct {
         if (state.contains(id) == down) return;
         state.setPresent(id, down);
         previous.setPresent(id, !down);
-        press.pressed = press.pressed or down;
-        press.released = press.released or !down;
+        input.press.pressed = input.press.pressed or down;
+        input.press.released = input.press.released or !down;
     }
 
     /// 屏蔽本帧后续对这些动作及其绑定按键的查询。
@@ -869,7 +919,7 @@ pub const gamepad = struct {
 
         if (next.buttons & ~state.buttons != 0 or
             !next.leftStick.equal(.zero) or
-            !next.rightStick.equal(.zero)) lastDevice = .gamepad;
+            !next.rightStick.equal(.zero)) input.lastDevice = .gamepad;
         setState(next);
     }
 
@@ -911,7 +961,7 @@ pub const mouse = struct {
     }
 
     fn applyCursor() void {
-        const kind = if (lastDevice == .mouse) requestedStyle else .default;
+        const kind = if (input.lastDevice == .mouse) requestedStyle else .default;
         const cursor = styles.get(kind) orelse styles.get(.default);
         if (cursor) |value| {
             if (restoreCursor == null) restoreCursor = sk.app.getMouseCursor();
@@ -938,7 +988,7 @@ pub const mouse = struct {
     var hoverTaken: bool = false;
 
     fn activate() void {
-        lastDevice, wakeOrigin = .{ .mouse, raw };
+        input.lastDevice, wakeOrigin = .{ .mouse, raw };
     }
 
     /// 拦截本帧后续鼠标交互：标记 blocked、消费滚轮并屏蔽鼠标按键。

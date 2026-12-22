@@ -104,6 +104,7 @@ pub const assets = struct {
     pub const retry = fetchMod.retry;
 };
 
+pub const input = window.input;
 pub const key = window.key;
 pub const mouse = window.mouse;
 pub const action = window.action;
@@ -360,7 +361,7 @@ pub fn setup(info: std.process.Init, option: SetupOption) void {
     audioMod.setup(info.io, gpa);
     textMod.setup(gpa);
     window.key.mayNotHave = platform.mayNotHaveKeyboard();
-    if (window.key.mayNotHave) window.lastDevice = .touch;
+    if (window.key.mayNotHave) input.lastDevice = .touch;
 }
 
 test "compile zhu modules" {

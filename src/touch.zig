@@ -11,6 +11,7 @@ const batch = @import("batch.zig");
 const text = @import("text.zig");
 const graphics = @import("graphics.zig");
 
+const Binding = window.input.Binding;
 const Color = graphics.Color;
 const Circle = math.Circle;
 const RoundRect = math.RoundRect;
@@ -376,7 +377,7 @@ pub fn handleWindowEvent(ev: *const window.Event) void {
         },
         .TOUCHES_BEGAN, .TOUCHES_MOVED, .TOUCHES_ENDED, .TOUCHES_CANCELLED => {
             if (!hasTouch) return;
-            window.lastDevice = .touch;
+            window.input.lastDevice = .touch;
             const time = sk.time.now();
             for (ev.touches[0..@intCast(ev.num_touches)]) |point| {
                 if (!point.changed) continue;
@@ -386,7 +387,7 @@ pub fn handleWindowEvent(ev: *const window.Event) void {
                     const index = for (slots[0..mouseIndex], 0..) |slot, i| {
                         if (slot == null) break i;
                     } else continue;
-                    window.press.pressed = true;
+                    window.input.press.pressed = true;
                     moved = true;
                     slots[index] = .{
                         .id = point.identifier,
@@ -403,12 +404,12 @@ pub fn handleWindowEvent(ev: *const window.Event) void {
                 switch (ev.type) {
                     .TOUCHES_MOVED => {},
                     .TOUCHES_ENDED => {
-                        window.press.released = true;
+                        window.input.press.released = true;
                         saved.endTime = time;
                         saved.state = .ended;
                     },
                     .TOUCHES_CANCELLED => {
-                        window.press.cancelled = true;
+                        window.input.press.cancelled = true;
                         saved.state = .cancelled;
                     },
                     else => unreachable,
@@ -471,13 +472,9 @@ pub const Gamepad = struct {
     // 按钮角色固定，绑定和显示文字由调用方配置。
     pub const Button = enum { enter, menu, action, extra, up, left, right, down };
 
-    pub const Binding = union(enum) {
-        key: window.key.Code,
-        action: window.action.Action,
-    };
-
     pub const Option = struct {
-        binding: ?Binding = null, // 无绑定时仍可直接查询按钮状态。
+        // 无绑定时仍可直接查询按钮状态。
+        binding: ?Binding = null,
         label: text.Ref = .empty,
         image: ?graphics.Image = null, // 缺省绘制默认背景。
         pressedImage: ?graphics.Image = null, // 缺省沿用常态图片。
@@ -760,10 +757,7 @@ pub const Gamepad = struct {
 
     fn submitBinding(self: *const Gamepad, role: Button) void {
         const binding = self.buttons.get(role).binding orelse return;
-        switch (binding) {
-            .key => |code| window.key.submit(code),
-            .action => |id| window.action.submit(id),
-        }
+        binding.submit();
     }
 
     // 摇杆认领在启动区内按下的触点，按住期间沿用同一个中心。

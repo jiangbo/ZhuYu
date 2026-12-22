@@ -204,6 +204,7 @@ pub const Button = struct {
         paint: Paint = .{},
         text: text.Option = .{},
         offset: Vector2 = .zero, // 背景和文字一起移动，命中区域不变。
+        padding: f32 = 0, // 仅调整背景和图片，正数内缩，负数外扩。
 
         /// shape 已包含控件原点，绘制时再应用状态偏移。
         pub fn draw(self: StateStyle, shape: zhu.Shape, label: text.Ref) void {
@@ -212,7 +213,7 @@ pub const Button = struct {
         }
 
         pub fn drawImage(self: StateStyle, shape: zhu.Shape) void {
-            self.paint.draw(shape.offset(self.offset), null);
+            self.paint.draw(shape.pad(self.padding).offset(self.offset), null);
         }
 
         pub fn drawText(self: StateStyle, shape: zhu.Shape, value: []const u8) void {
@@ -243,8 +244,10 @@ pub const Button = struct {
         }
     };
 
-    shape: zhu.Shape, // 命中和绘制共用的区域。
+    shape: zhu.Shape, // 命中区域，也是样式调整前的绘制区域。
     event: u16,
+    /// 按下时消费绑定，触发时机独立于指针的 trigger。
+    shortcut: ?zhu.input.Binding = null,
     // 缺省时沿用按钮组的触发时机。
     trigger: ?Click.Trigger = null,
     label: text.Ref = .empty,
@@ -269,6 +272,7 @@ pub const Button = struct {
 /// 独立的可点击按钮。
 pub const ClickButton = struct {
     shape: zhu.Shape,
+    shortcut: ?zhu.input.Binding = null,
     trigger: Click.Trigger = .release,
     label: text.Ref = .empty,
     /// 供调用方在悬停时读取，按钮不会自动绘制。
@@ -282,7 +286,7 @@ pub const ClickButton = struct {
     click: Click = .{},
     hoverFrame: ?u64 = null,
 
-    /// 处理点击并取得悬停，返回本帧是否触发点击。
+    /// 处理指针和快捷键，返回本帧是否触发按钮。
     pub fn update(self: *ClickButton, origin: Vector2) bool {
         return self.updateWithClip(origin, null);
     }
@@ -305,7 +309,8 @@ pub const ClickButton = struct {
         const clicked = self.click.update(area, self.trigger);
         const previous = self.hoverFrame;
         self.hoverFrame = takeHoverFrame(area, .pointer);
-        if (clicked) {
+        const shortcut = if (self.shortcut) |binding| binding.takePressed() else false;
+        if (shortcut or clicked) {
             if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
             return true;
         }
@@ -313,7 +318,7 @@ pub const ClickButton = struct {
         const sound = self.hoverSound orelse return false;
         const frame = self.hoverFrame orelse return false;
         if (previous == frame -% 1 or self.click.pressed()) return false;
-        if (zhu.window.lastDevice == .mouse and zhu.mouse.moved) {
+        if (zhu.input.lastDevice == .mouse and zhu.mouse.moved) {
             zhu.sound.playPath(sound.toPath());
         }
         return false;
@@ -1108,7 +1113,16 @@ pub const ButtonGroup = struct {
         self.pressed, self.touchPress = .{ null, null };
     }
 
-    /// 处理点击、悬停与导航；组内靠前的按钮优先命中。
+    /// 只消费首个可用按钮的快捷键，返回按钮索引，不执行点击反馈。
+    pub fn takeShortcut(self: *const ButtonGroup) ?usize {
+        for (self.items, 0..) |button, index| {
+            const binding = button.shortcut orelse continue;
+            if (!self.isDisabled(index) and binding.takePressed()) return index;
+        }
+        return null;
+    }
+
+    /// 同帧触发时，快捷键优先于导航确认和指针点击。
     pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) ?u16 {
         const previousHover = self.hover;
         self.hover = null;
@@ -1123,7 +1137,7 @@ pub const ButtonGroup = struct {
         for (self.items, 0..) |button, index| {
             const area = clipped(button.shape, origin, option.clip);
             if (!zhu.mouse.takeHover(area)) continue;
-            if (zhu.window.lastDevice != .mouse) break;
+            if (zhu.input.lastDevice != .mouse) break;
             if (self.isDisabled(index)) {
                 zhu.mouse.style(.disabled);
                 break;
@@ -1148,6 +1162,7 @@ pub const ButtonGroup = struct {
         if (nav.confirm) if (self.selected) |index| {
             if (!self.isDisabled(index)) clicked = index;
         };
+        if (self.takeShortcut()) |index| clicked = index;
 
         if (clicked) |index| {
             self.selected = index;
