@@ -1368,7 +1368,7 @@ pub const Menu = struct {
 
     pub fn update(self: *Menu, option: ButtonGroup.Option) ?u16 {
         var opts = option;
-        const nav = opts.nav orelse self.navKeys.read(self.buttons.trigger);
+        const nav = opts.nav orelse self.navKeys.read(.press);
         if (nav.cancel) if (self.cancelEvent) |event| return event;
         opts.nav = nav;
         opts.selectOnHover = option.selectOnHover orelse true;
