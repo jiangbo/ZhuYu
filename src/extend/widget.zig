@@ -11,8 +11,9 @@ const Color = zhu.Color;
 
 /// 控件共用的视觉填充，支持纯色、图片、图集子区域和九宫格。
 pub const Paint = struct {
-    color: ?Color = null,
+    background: ?Color = null, // 绘制在图片下方的纯色填充。
     image: ?zhu.Image.Ref = null,
+    color: Color = .white, // 图片乘色，不影响背景。
     source: ?Rect = null,
     patch: ?zhu.NineImage.Patch = null,
 
@@ -20,15 +21,16 @@ pub const Paint = struct {
     pub fn draw(self: Paint, shape: zhu.Shape, clip: ?Rect) void {
         const rect = shape.toRect();
         if (rect.size.x <= 0 or rect.size.y <= 0) return;
-        if (self.color) |color| {
+        if (self.background) |color| {
             batch.drawShape(shape, .{ .color = color, .clip = clip });
         }
         var image = zhu.Image.fromRef(self.image) orelse return;
         if (self.source) |source| image = image.sub(source);
+        const option = batch.ShapeOption{ .color = self.color, .clip = clip };
         if (self.patch) |patch| {
-            return batch.drawNine(.init(image, patch), rect, .{ .clip = clip });
+            return batch.drawNine(.init(image, patch), rect, option);
         }
-        batch.drawImageRect(image, rect, .{ .clip = clip });
+        batch.drawImageRect(image, rect, option);
     }
 };
 
@@ -86,50 +88,50 @@ pub const Label = struct {
 /// 控件共用的默认主题，可用于快速搭建未贴图的界面。
 pub const Theme = struct {
     overlay: Color = .gray(0, 140),
-    panel: Paint = .{ .color = .rgb(32, 36, 44) },
+    panel: Paint = .{ .background = .rgb(32, 36, 44) },
     text: Color = .white,
     button: Button.Style = .{
         .normal = .{
-            .paint = .{ .color = .rgb(56, 62, 74) },
+            .paint = .{ .background = .rgb(56, 62, 74) },
             .text = .{ .color = .white },
         },
         .hover = .{
-            .paint = .{ .color = .rgb(72, 80, 96) },
+            .paint = .{ .background = .rgb(72, 80, 96) },
             .text = .{ .color = .white },
         },
         .selected = .{
-            .paint = .{ .color = .rgb(56, 88, 136) },
+            .paint = .{ .background = .rgb(56, 88, 136) },
             .text = .{ .color = .white },
         },
         .pressed = .{
-            .paint = .{ .color = .rgb(42, 46, 56) },
+            .paint = .{ .background = .rgb(42, 46, 56) },
             .text = .{ .color = .white },
         },
         .disabled = .{
-            .paint = .{ .color = .rgb(40, 44, 52) },
+            .paint = .{ .background = .rgb(40, 44, 52) },
             .text = .{ .color = .gray(140, 255) },
         },
     },
     textInput: TextInput.Style = .{
-        .paint = .{ .color = .rgb(36, 40, 50) },
+        .paint = .{ .background = .rgb(36, 40, 50) },
         .border = .rgb(110, 124, 148),
         .focusBorder = .rgb(92, 168, 255),
         .padding = .all(4),
     },
     slider: Slider.Style = .{
-        .track = .{ .color = .rgb(48, 52, 62) },
-        .fill = .{ .color = .rgb(92, 168, 255) },
-        .knob = .{ .color = .gray(230, 255) },
-        .knobHover = .{ .color = .white },
-        .knobPressed = .{ .color = .rgb(190, 220, 255) },
+        .track = .{ .background = .rgb(48, 52, 62) },
+        .fill = .{ .background = .rgb(92, 168, 255) },
+        .knob = .{ .background = .gray(230, 255) },
+        .knobHover = .{ .background = .white },
+        .knobPressed = .{ .background = .rgb(190, 220, 255) },
         .trackRadius = 5,
         .knobRadius = 5,
     },
     scrollBar: Scroll.Bar.Style = .{
-        .track = .{ .color = .rgb(36, 40, 50) },
-        .thumb = .{ .color = .rgb(110, 124, 148) },
-        .thumbHover = .{ .color = .rgb(150, 168, 198) },
-        .thumbPressed = .{ .color = .white },
+        .track = .{ .background = .rgb(36, 40, 50) },
+        .thumb = .{ .background = .rgb(110, 124, 148) },
+        .thumbHover = .{ .background = .rgb(150, 168, 198) },
+        .thumbPressed = .{ .background = .white },
         .radius = 5,
     },
 
