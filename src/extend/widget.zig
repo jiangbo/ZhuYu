@@ -1,6 +1,7 @@
 const std = @import("std");
 const zhu = @import("../zhu.zig");
 
+const Binding = zhu.input.Binding;
 const touch = zhu.touch;
 const camera = zhu.camera;
 const batch = zhu.batch;
@@ -247,7 +248,8 @@ pub const Button = struct {
     shape: zhu.Shape, // 命中区域，也是样式调整前的绘制区域。
     event: u16,
     /// 按下时消费绑定，触发时机独立于指针的 trigger。
-    shortcut: ?zhu.input.Binding = null,
+    shortcut: ?Binding = null,
+    cursor: zhu.mouse.Style = .pointer,
     // 缺省时沿用按钮组的触发时机。
     trigger: ?Click.Trigger = null,
     label: text.Ref = .empty,
@@ -272,7 +274,8 @@ pub const Button = struct {
 /// 独立的可点击按钮。
 pub const ClickButton = struct {
     shape: zhu.Shape,
-    shortcut: ?zhu.input.Binding = null,
+    shortcut: ?Binding = null,
+    cursor: zhu.mouse.Style = .pointer,
     trigger: Click.Trigger = .release,
     label: text.Ref = .empty,
     /// 供调用方在悬停时读取，按钮不会自动绘制。
@@ -308,7 +311,7 @@ pub const ClickButton = struct {
 
         const clicked = self.click.update(area, self.trigger);
         const previous = self.hoverFrame;
-        self.hoverFrame = takeHoverFrame(area, .pointer);
+        self.hoverFrame = takeHoverFrame(area, self.cursor);
         const shortcut = if (self.shortcut) |binding| binding.takePressed() else false;
         if (shortcut or clicked) {
             if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
@@ -1015,21 +1018,20 @@ pub const ButtonGroup = struct {
         pub const none: Nav = .{};
 
         /// null 沿用导航动作和默认按键，空列表禁用对应项。
-        pub const Keys = struct {
-            left: ?[]const zhu.key.Code = null,
-            right: ?[]const zhu.key.Code = null,
-            up: ?[]const zhu.key.Code = null,
-            down: ?[]const zhu.key.Code = null,
-            confirm: ?[]const zhu.key.Code = null,
-            cancel: ?[]const zhu.key.Code = null,
+        pub const Bindings = struct {
+            left: ?[]const Binding = null,
+            right: ?[]const Binding = null,
+            up: ?[]const Binding = null,
+            down: ?[]const Binding = null,
+            confirm: ?[]const Binding = null,
+            cancel: ?[]const Binding = null,
 
-            pub fn read(self: Keys, trigger: Click.Trigger) Nav {
+            pub fn read(self: Bindings, trigger: Click.Trigger) Nav {
                 var result: Nav = .none;
                 inline for (std.enums.values(zhu.action.Nav)) |nav| {
                     const name = @tagName(nav);
-                    const keys = @field(self, name);
-                    if (keys) |codes| {
-                        @field(result, name) = keysTriggered(codes, trigger);
+                    if (@field(self, name)) |bindings| {
+                        @field(result, name) = anyTriggered(bindings, trigger);
                     } else {
                         @field(result, name) = Nav.triggered(nav, trigger);
                     }
@@ -1047,7 +1049,7 @@ pub const ButtonGroup = struct {
 
         /// 按导航动作读取输入，未映射的项使用默认按键。
         pub fn read(trigger: Click.Trigger) Nav {
-            return Keys.read(.{}, trigger);
+            return Bindings.read(.{}, trigger);
         }
 
         /// 单独读取一项导航输入，触发时机可与其他项不同。
@@ -1066,14 +1068,21 @@ pub const ButtonGroup = struct {
                 .confirm => &.{ .ENTER, .SPACE, .F, .PAD_SOUTH },
                 .cancel => &.{ .ESCAPE, .PAD_EAST },
             };
-            return keysTriggered(defaults, trigger);
+            return switch (trigger) {
+                .press => zhu.key.anyPressed(defaults),
+                .release => zhu.key.anyReleased(defaults),
+            };
         }
 
-        fn keysTriggered(codes: []const zhu.key.Code, trigger: Click.Trigger) bool {
-            return switch (trigger) {
-                .press => zhu.key.anyPressed(codes),
-                .release => zhu.key.anyReleased(codes),
-            };
+        fn anyTriggered(bindings: []const Binding, trigger: Click.Trigger) bool {
+            for (bindings) |binding| {
+                const active = switch (trigger) {
+                    .press => binding.pressed(),
+                    .release => binding.released(),
+                };
+                if (active) return true;
+            }
+            return false;
         }
     };
 
@@ -1142,7 +1151,7 @@ pub const ButtonGroup = struct {
                 zhu.mouse.style(.disabled);
                 break;
             }
-            zhu.mouse.style(.pointer);
+            zhu.mouse.style(button.cursor);
             const frame = zhu.frameCount();
             self.hover = .{ .index = index, .frame = frame };
             if (zhu.mouse.moved and !touchBusy) {
@@ -1370,7 +1379,7 @@ pub const Menu = struct {
     panel: Panel = .{},
     title: Label = .{},
     buttons: ButtonGroup = .{},
-    navKeys: ButtonGroup.Nav.Keys = .{},
+    navBindings: ButtonGroup.Nav.Bindings = .{},
     cancelEvent: ?u16 = null,
 
     pub fn init(position: Vector2, menu: Menu) Menu {
@@ -1391,7 +1400,7 @@ pub const Menu = struct {
 
     pub fn update(self: *Menu, option: ButtonGroup.Option) ?u16 {
         var opts = option;
-        const nav = opts.nav orelse self.navKeys.read(.press);
+        const nav = opts.nav orelse self.navBindings.read(.press);
         if (nav.cancel) if (self.cancelEvent) |event| return event;
         opts.nav = nav;
         opts.selectOnHover = option.selectOnHover orelse true;
