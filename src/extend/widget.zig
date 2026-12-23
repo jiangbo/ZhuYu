@@ -76,13 +76,13 @@ pub const Label = struct {
         text.drawI18n(name, origin.add(self.position), self.option);
     }
 
-    pub fn drawI18nFmt(
+    pub fn drawI18nNamed(
         self: Label,
         name: zhu.i18n.Name,
         args: anytype,
         origin: Vector2,
     ) void {
-        text.drawI18nFmt(name, args, origin.add(self.position), self.option);
+        text.drawI18nNamed(name, args, origin.add(self.position), self.option);
     }
 };
 

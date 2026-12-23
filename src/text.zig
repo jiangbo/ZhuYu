@@ -161,7 +161,8 @@ pub fn drawI18n(name: I18nName, pos: Vector2, option: Option) void {
     draw(assets.i18n.get(name), pos, option);
 }
 
-pub fn drawI18nFmt(name: I18nName, args: anytype, pos: Vector2, o: Option) void {
+/// 用命名参数替换当前语言译文中的 {字段名} 占位符后绘制。
+pub fn drawI18nNamed(name: I18nName, args: anytype, pos: Vector2, o: Option) void {
     drawNamed(assets.i18n.get(name), args, pos, o);
 }
 
