@@ -8,6 +8,49 @@ const Vector2 = zhu.Vector2;
 const Rect = zhu.Rect;
 const Shape = zhu.Shape;
 
+/// 沿指定方向搜索，先比较侧向间距，间距相等时再比较圆锥距离。
+pub const DirectionalSearch = struct {
+    origin: Rect,
+    direction: zhu.Direction,
+    bestLateral: f32 = std.math.inf(f32),
+    bestScore: f32 = std.math.inf(f32),
+
+    pub fn init(origin: Rect, direction: zhu.Direction) DirectionalSearch {
+        std.debug.assert(origin.size.x > 0 and origin.size.y > 0);
+        return .{ .origin = origin, .direction = direction };
+    }
+
+    /// 候选只在优于此前所有候选时返回 true，同分保留先提交者。
+    /// 按中心点判定目标方向，允许局部重叠的矩形互相切换。
+    pub fn consider(self: *DirectionalSearch, rect: Rect) bool {
+        std.debug.assert(rect.size.x > 0 and rect.size.y > 0);
+        const delta = rect.center().sub(self.origin.center());
+        const forward = switch (self.direction) {
+            .left => -delta.x,
+            .right => delta.x,
+            .up => -delta.y,
+            .down => delta.y,
+        };
+        if (forward <= 0) return false;
+
+        // 侧向投影重叠或相接时，间距为 0。
+        const positive = rect.min.sub(self.origin.max());
+        const negative = self.origin.min.sub(rect.max());
+        const lateral = switch (self.direction) {
+            .left, .right => @max(0, positive.y, negative.y),
+            .up, .down => @max(0, positive.x, negative.x),
+        };
+        if (lateral > self.bestLateral) return false;
+
+        const score = delta.length2() / forward;
+        if (lateral == self.bestLateral and score >= self.bestScore) return false;
+
+        self.bestLateral = lateral;
+        self.bestScore = score;
+        return true;
+    }
+};
+
 pub const Cell = struct {
     x: i32,
     y: i32,
