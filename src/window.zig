@@ -238,6 +238,21 @@ fn appendTextEvent(event: TextEvent) void {
     };
 }
 
+fn isTextCharKey(code: key.Code, modifiers: u32) bool {
+    const shortcuts =
+        sk.app.modifier_ctrl | sk.app.modifier_alt | sk.app.modifier_super;
+    if (modifiers & shortcuts != 0) return false;
+    return switch (@backingInt(code)) {
+        @backingInt(key.Code.SPACE)...@backingInt(key.Code.GRAVE_ACCENT),
+        @backingInt(key.Code.WORLD_1),
+        @backingInt(key.Code.WORLD_2),
+        @backingInt(key.Code.KP_0)...@backingInt(key.Code.KP_ADD),
+        @backingInt(key.Code.KP_EQUAL),
+        => true,
+        else => false,
+    };
+}
+
 // 默认输入处理；应用覆盖 event 后可按需转发。
 pub fn handleEvent(ev: *const Event) void {
     touch.handleWindowEvent(ev);
@@ -246,8 +261,13 @@ pub fn handleEvent(ev: *const Event) void {
             // 键盘编号保持 Sokol 原值。
             const code: key.Code = @fromBackingInt(@backingInt(ev.key_code));
             const down = ev.type == .KEY_DOWN;
-            if (key.set(code, down)) input.lastDevice = .keyboard;
+            // 只过滤按下，确保进入编辑前按住的键仍能释放。
+            if (down and platform.textInput.isActive() and
+                isTextCharKey(code, ev.modifiers)) return;
             if (down and code == .BACKSPACE) appendTextEvent(.backspace);
+            // 退出编辑后，自动重复不能算作一次新的按下。
+            if (down and ev.key_repeat) return;
+            if (key.set(code, down)) input.lastDevice = .keyboard;
         },
         .CHAR => {
             const value = ev.char_code;
@@ -585,6 +605,14 @@ pub const key = struct {
         }
 
         break :code @Enum(i32, .exhaustive, &names, &values);
+    };
+
+    /// 键盘左右两侧的 Shift、Ctrl、Alt 和 Super 键。
+    pub const modifiers: []const Code = &.{
+        .LEFT_SHIFT,   .RIGHT_SHIFT,
+        .LEFT_CONTROL, .RIGHT_CONTROL,
+        .LEFT_ALT,     .RIGHT_ALT,
+        .LEFT_SUPER,   .RIGHT_SUPER,
     };
 
     // 引擎初始化时根据平台和主要指针类型推测可能没有实体键盘。

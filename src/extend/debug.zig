@@ -11,9 +11,12 @@ const Vector2 = zhu.Vector2;
 // 是否启用调试面板绘制。
 pub var enabled: bool = false;
 
-// 每帧调用，松开指定按键时切换调试面板。
+// 每帧调用，单独按下指定按键时切换调试面板。
 pub fn toggle(key: window.key.Code) void {
-    if (window.key.released(key)) enabled = !enabled;
+    if (!window.key.pressed(key)) return;
+    if (window.key.anyHeld(window.key.modifiers)) return;
+    if (window.key.anyReleased(window.key.modifiers)) return;
+    enabled = !enabled;
 }
 
 /// 用半透明品红色绘制形状，不受调试面板开关影响。

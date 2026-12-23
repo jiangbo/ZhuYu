@@ -544,10 +544,9 @@ pub const textInput = struct {
         if (overflow) {
             len = Xutf8LookupString(context, event, bytes.ptr, len, null, &status);
         }
-        if ((status == 2 or status == 4) and len > 0 and bytes[0] >= 32) {
-            platform.textInput.commit(bytes[0..@intCast(len)]);
-            return true;
-        }
-        return false;
+        if ((status != 2 and status != 4) or len <= 0) return false;
+        if (bytes[0] < 0x20 or bytes[0] == 0x7F) return false;
+        platform.textInput.commit(bytes[0..@intCast(len)]);
+        return true;
     }
 };
