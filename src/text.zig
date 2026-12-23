@@ -107,13 +107,19 @@ pub const Shadow = struct {
     color: Color = .black, // 透明度跟随正文。
 };
 
+pub const Overflow = enum {
+    wrap, // 优先保留 ASCII 单词，超长词按字符换行。
+    ellipsis, // 单行显示，超宽或遇到换行时以三个点结尾，不分页。
+};
+
 pub const Option = struct {
     offset: Vector2 = .zero, // 文字位置偏移
     scale: Vector2 = .one, // 基于默认字号的缩放
     color: Color = .white, // 文字的颜色
     shadow: ?Shadow = null, // 不参与测量、对齐和分页。
     snap: ?bool = null, // null 使用 text 的默认设置。
-    max: f32 = std.math.floatMax(f32), // 最大宽度，优先保留 ASCII 单词，超长词按字符换行
+    max: f32 = std.math.floatMax(f32), // 最大宽度
+    overflow: Overflow = .wrap,
     spacing: f32 = 0, // 文字间的间距
     anchor: ?Vector2 = null, // 锚点
     count: usize = std.math.maxInt(usize), // 显示字符数，换行不计
@@ -171,11 +177,11 @@ const Utf8View = std.unicode.Utf8View;
 // 文字布局不受 option.count 影响，next 是下一页的 UTF-8 字节位置。
 pub const Layout = struct {
     size: Vector2 = .zero, // 本次排版尺寸
-    count: usize = 0, // 本页字符总数，换行不计。
+    count: usize = 0, // 本页排版字符数，包含省略点，不计换行。
     next: ?usize = null, // 下一页起点，最后一页为 null。
 };
 
-// 绘制文字，宽度超出 option.max 换行，高度不限。
+// 绘制文字，超出 option.max 时按 overflow 处理。
 pub fn draw(text: String, position: Vector2, option: Option) void {
     _ = drawAt(text, position, option);
 }
@@ -187,15 +193,17 @@ pub fn drawVertices(image: Image, items: []const Vertex, opt: batch.ModifyOption
     graphics.frameTextCount += items.len;
 }
 
-// 把文字画进矩形：宽度超出换行，高度超出停止，
-// count 控制本页显示进度，返回的 next 始终指向下一页。
+// 矩形内只排完整行。wrap 返回下一页起点，ellipsis 的 next 始终为 null。
+// option.count 仅控制显示进度，不改变排版尺寸和分页。
 pub fn drawIn(text: String, rect: Rect, option: Option) Layout {
-    return layout(text, rect.min, rect.size, 0, option, true);
+    const layout = Layouter.init(text, rect.min, rect.size, option) orelse return .{};
+    return layout.run(true);
 }
 
 // 无高度限制的点对齐绘制：文字的 anchor 点压在 position 上。
 fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
-    return layout(text, position, null, 0, option, true).size;
+    const layout = Layouter.init(text, position, null, option) orelse return .zero;
+    return layout.run(true).size;
 }
 
 fn hasMetrics() bool {
@@ -212,114 +220,197 @@ pub fn isReady() bool {
     return options.font == .static or DynamicFont.atlasImage.isReady();
 }
 
-// 只在空格或非 ASCII 字符后的词首预读，当前字符的宽度已计入 right。
-fn needsWrap(text: String, offset: usize, right: f32, limit: f32, option: Option) bool {
-    if (right > limit) return true;
-    if (limit == std.math.floatMax(f32)) return false;
-    if (text[offset] != ' ') {
-        if (!std.ascii.isGraphical(text[offset])) return false;
-        if (std.ascii.isAscii(text[offset - 1])) return false;
-    }
-
-    const scale = option.scale.x * fontScale;
-    var end = right;
-    for (text[offset + 1 ..]) |byte| {
-        if (!std.ascii.isGraphical(byte)) break;
-        end += option.spacing;
-        end += font.findGlyph(byte).advance * scale;
-        if (end > limit) return true;
-    }
-    return false;
-}
-
-// bounds 是矩形排版的尺寸，点绘制和测量传 null。
-fn layout(
+const Layouter = struct {
     text: String,
-    position: Vector2,
-    bounds: ?Vector2,
-    top: f32,
     option: Option,
-    comptime render: bool,
-) Layout {
-    if (text.len == 0 or !isReady()) return .{};
-    const scale = option.scale.scale(fontScale);
-    const height = lineHeight(option);
-    const widthLimit = if (bounds) |size| @min(size.x, option.max) else option.max;
-    const maxHeight = if (bounds) |size| size.y else std.math.floatMax(f32);
-    std.debug.assert(top + height <= maxHeight);
+    start: Vector2,
+    area: Vector2,
+    scale: Vector2,
+    height: f32,
+    widthLimit: f32,
+    maxHeight: f32,
+    snap: bool,
 
-    // offset 只移动最终位置，不参与宽高、分页和 anchor 计算。
-    const start = position.addY(top).add(option.offset);
-    const snapGlyphs = option.snap orelse defaultSnap;
+    // 点绘制和测量不传 bounds，锚点相对原点对齐。
+    fn init(
+        text: String,
+        position: Vector2,
+        bounds: ?Vector2,
+        option: Option,
+    ) ?Layouter {
+        if (text.len == 0 or !isReady()) return null;
+        const height = lineHeight(option);
+        const maxHeight = if (bounds) |size| size.y else std.math.floatMax(f32);
+        std.debug.assert(height <= maxHeight);
+        return .{
+            .text = text,
+            .option = option,
+            .start = position.add(option.offset),
+            .area = bounds orelse .zero,
+            .scale = option.scale.scale(fontScale),
+            .height = height,
+            .widthLimit = if (bounds) |size| @min(size.x, option.max) else option.max,
+            .maxHeight = maxHeight,
+            .snap = option.snap orelse defaultSnap,
+        };
+    }
 
-    var next: ?usize = null;
-    var pageCount: usize = 0;
-    const vertexStart = if (render) batch.vertexCount() else 0;
-    var width: f32, var line: f32 = .{ 0, 1 };
-    var maxWidth: f32 = 0;
-    var iterator = Utf8View.initUnchecked(text).iterator();
-    while (iterator.i < text.len) {
-        const offset = iterator.i;
-        const code = iterator.nextCodepoint().?;
+    fn run(self: *const Layouter, comptime render: bool) Layout {
+        const vertexStart = if (render) batch.vertexCount() else 0;
+        const result = switch (self.option.overflow) {
+            .wrap => self.wrap(render),
+            .ellipsis => self.ellipsis(render),
+        };
+        if (render) self.finish(vertexStart, result.size);
+        return result;
+    }
 
-        if (code == '\n') {
-            // 换行导致分页时，页边界已经完成换行，直接消费它。
-            if (top + (line + 1) * height > maxHeight) {
-                if (iterator.i < text.len) next = iterator.i;
-                break;
+    fn wrap(self: *const Layouter, comptime render: bool) Layout {
+        const text = self.text;
+        var next: ?usize = null;
+        var pageCount: usize = 0;
+        var width: f32, var line: f32 = .{ 0, 1 };
+        var maxWidth: f32 = 0;
+        var iterator = Utf8View.initUnchecked(text).iterator();
+        while (iterator.i < text.len) {
+            const offset = iterator.i;
+            const code = iterator.nextCodepoint().?;
+
+            if (code == '\n') {
+                // 换行导致分页时，页边界已经完成换行，直接消费它。
+                if ((line + 1) * self.height > self.maxHeight) {
+                    if (iterator.i < text.len) next = iterator.i;
+                    break;
+                }
+                width, line = .{ 0, line + 1 };
+                continue;
             }
-            width, line = .{ 0, line + 1 };
-            continue;
+
+            // 测量和绘制共用字形度量，字形查询按字体模式分派。
+            const glyph = font.findGlyph(code);
+            const advance = glyph.advance * self.scale.x;
+            const right = width + self.option.spacing + advance;
+            if (width > 0 and self.needsWrap(offset, right)) {
+                // 断行空格计入当前页的字符数，不占行宽。
+                const space = code == ' ';
+                if (space) {
+                    pageCount += 1;
+                    if (iterator.i == text.len) continue;
+                    const following = text[iterator.i];
+                    if (following == ' ' or following == '\n') continue;
+                }
+                if ((line + 1) * self.height > self.maxHeight) {
+                    next = if (space) iterator.i else offset;
+                    break;
+                }
+                width, line = .{ 0, line + 1 };
+                if (space) continue;
+            } else if (width > 0) width += self.option.spacing;
+
+            const x = width;
+            width += advance;
+            maxWidth = @max(maxWidth, width);
+
+            pageCount += 1;
+            if (render and pageCount <= self.option.count) {
+                self.drawGlyph(glyph, x, (line - 1) * self.height);
+            }
         }
 
-        // 测量和绘制共用字形度量，字形查询按字体模式分派。
-        const glyph = font.findGlyph(code);
-        const advance = glyph.advance * scale.x;
-        const right = width + option.spacing + advance;
-        if (width > 0 and needsWrap(text, offset, right, widthLimit, option)) {
-            // 断行空格计入当前页的字符数，不占行宽。
-            const space = code == ' ';
-            if (space) {
-                pageCount += 1;
-                if (iterator.i == text.len) continue;
-                const following = text[iterator.i];
-                if (following == ' ' or following == '\n') continue;
+        const size = Vector2.xy(maxWidth, line * self.height);
+        return .{ .size = size, .count = pageCount, .next = next };
+    }
+
+    // 同时记录完整行和能放下省略号的最长前缀，避免截短恰好放得下的文字。
+    fn ellipsis(self: *const Layouter, comptime render: bool) Layout {
+        const dot = font.findGlyph('.');
+        const spacing = self.option.spacing;
+        const dotWidth = dot.advance * self.scale.x;
+        const dotsWidth = 3 * dotWidth + 2 * spacing;
+        var width: f32 = 0;
+        var length: usize = 0;
+        var prefixWidth: f32 = 0;
+        var prefixLength: usize = 0;
+        var iterator = Utf8View.initUnchecked(self.text).iterator();
+        while (iterator.nextCodepoint()) |code| {
+            if (code == '\n') break;
+            const advance = font.findGlyph(code).advance * self.scale.x;
+            const x = if (length == 0) 0 else width + spacing;
+            width = x + advance;
+            if (width > self.widthLimit) break;
+            length += 1;
+            if (width + spacing + dotsWidth <= self.widthLimit) {
+                prefixWidth = width;
+                prefixLength = length;
             }
-            if (top + (line + 1) * height > maxHeight) {
-                next = if (space) iterator.i else offset;
-                break;
+        } else {
+            if (render) self.drawPrefix(length);
+            return .{ .size = .xy(width, self.height), .count = length };
+        }
+
+        if (dotsWidth > self.widthLimit) return .{};
+        const start = if (prefixLength == 0) 0 else prefixWidth + spacing;
+        if (render) {
+            self.drawPrefix(prefixLength);
+            for (0..3) |i| {
+                if (prefixLength + i >= self.option.count) break;
+                const offset: f32 = @floatFromInt(i);
+                self.drawGlyph(dot, start + offset * (dotWidth + spacing), 0);
             }
-            width, line = .{ 0, line + 1 };
-            if (space) continue;
-        } else if (width > 0) width += option.spacing;
+        }
+        const size = Vector2.xy(start + dotsWidth, self.height);
+        return .{ .size = size, .count = prefixLength + 3 };
+    }
 
-        const x = width;
-        width += advance;
-        maxWidth = @max(maxWidth, width);
-
-        pageCount += 1;
-        if (!render or pageCount > option.count) continue;
-
-        if (glyph.rect.size.x > 0 and glyph.rect.size.y > 0) {
-            const drawPos = start.add(.xy(x, (line - 1) * height));
-            const charPos = drawPos.add(glyph.rect.min.mul(scale));
-            batch.drawImage(glyph.image, charPos, .{
-                .size = glyph.rect.size.mul(scale),
-                .color = option.color,
-                .snap = snapGlyphs,
-            });
+    fn drawPrefix(self: *const Layouter, length: usize) void {
+        var iterator = Utf8View.initUnchecked(self.text).iterator();
+        var x: f32 = 0;
+        for (0..@min(length, self.option.count)) |_| {
+            const glyph = font.findGlyph(iterator.nextCodepoint().?);
+            self.drawGlyph(glyph, x, 0);
+            x += glyph.advance * self.scale.x;
+            x += self.option.spacing;
         }
     }
 
-    const size = Vector2.xy(maxWidth, line * height);
-    if (render) {
-        if (option.anchor) |anchor| {
-            const area = bounds orelse Vector2.zero;
-            const offset = area.sub(size).mul(anchor);
+    // 只在空格或非 ASCII 字符后的词首预读，当前字符的宽度已计入 right。
+    fn needsWrap(self: *const Layouter, offset: usize, right: f32) bool {
+        if (right > self.widthLimit) return true;
+        if (self.widthLimit == std.math.floatMax(f32)) return false;
+        const text = self.text;
+        if (text[offset] != ' ') {
+            if (!std.ascii.isGraphical(text[offset])) return false;
+            if (std.ascii.isAscii(text[offset - 1])) return false;
+        }
+
+        var end = right;
+        for (text[offset + 1 ..]) |byte| {
+            if (!std.ascii.isGraphical(byte)) break;
+            end += self.option.spacing;
+            end += font.findGlyph(byte).advance * self.scale.x;
+            if (end > self.widthLimit) return true;
+        }
+        return false;
+    }
+
+    fn drawGlyph(self: *const Layouter, glyph: Glyph, x: f32, y: f32) void {
+        if (glyph.rect.size.x <= 0 or glyph.rect.size.y <= 0) return;
+        const drawPos = self.start.add(.xy(x, y));
+        const charPos = drawPos.add(glyph.rect.min.mul(self.scale));
+        batch.drawImage(glyph.image, charPos, .{
+            .size = glyph.rect.size.mul(self.scale),
+            .color = self.option.color,
+            .snap = self.snap,
+        });
+    }
+
+    fn finish(self: *const Layouter, vertexStart: u32, size: Vector2) void {
+        if (self.option.anchor) |anchor| {
+            const offset = self.area.sub(size).mul(anchor);
             batch.modifyVertices(vertexStart, null, .{ .offset = offset });
         }
-        if (option.shadow) |shadow| {
-            const color = shadow.color.scaleAlpha(option.color.toFloat().a);
+        if (self.option.shadow) |shadow| {
+            const color = shadow.color.scaleAlpha(self.option.color.toFloat().a);
             if (color.a != 0) {
                 // 副本保留正文，将前一段改为阴影，避免遮挡正文。
                 const end = batch.duplicateVertices(vertexStart);
@@ -331,8 +422,7 @@ fn layout(
         }
         graphics.frameTextCount += batch.vertexCount() - vertexStart;
     }
-    return .{ .size = size, .count = pageCount, .next = next };
-}
+};
 
 pub fn drawLines(lines: Lines, position: Vector2, option: LinesOption) void {
     var y: f32 = 0;
@@ -351,16 +441,19 @@ pub fn drawLinesIn(lines: Lines, rect: Rect, option: LinesOption) void {
         if (i > 0) y += option.spacing;
         if (line.text.len == 0) continue;
         var style = option.forLine(line);
-        if (y + lineHeight(style) > rect.size.y) break;
+        const remaining = rect.size.y - y;
+        if (lineHeight(style) > remaining) break;
         if (style.anchor) |*anchor| anchor.y = 0;
-        const result = layout(line.text, rect.min, rect.size, y, style, true);
+        const area = Rect.init(rect.min.addY(y), .xy(rect.size.x, remaining));
+        const result = drawIn(line.text, area, style);
         if (result.next != null) break;
         y += result.size.y;
     }
 }
 
 pub fn measure(text: String, option: Option) Vector2 {
-    return layout(text, .zero, null, 0, option, false).size;
+    const layout = Layouter.init(text, .zero, null, option) orelse return .zero;
+    return layout.run(false).size;
 }
 
 /// 按各段的有效宽度换行，测量完整高度。
