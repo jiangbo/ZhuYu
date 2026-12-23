@@ -197,9 +197,18 @@ fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
     return layout(text, position, null, 0, option, true).size;
 }
 
-// 异步加载静态字体描述期间，测量返回零，绘制跳过排版。
-fn missingMetrics() bool {
-    return options.font == .static and static.pages.len == 0;
+fn hasMetrics() bool {
+    return switch (options.font) {
+        .static => static.pages.len > 0,
+        .system, .custom => DynamicFont.atlasImage.isValid(),
+    };
+}
+
+/// 是否可以测量和排版文字。静态字体只需描述就绪，动态字体还需图集可写。
+/// 未就绪时测量返回零，绘制跳过排版。
+pub fn isReady() bool {
+    if (!hasMetrics()) return false;
+    return options.font == .static or DynamicFont.atlasImage.isReady();
 }
 
 // 只在空格或非 ASCII 字符后的词首预读，当前字符的宽度已计入 right。
@@ -231,7 +240,7 @@ fn layout(
     option: Option,
     comptime render: bool,
 ) Layout {
-    if (text.len == 0 or missingMetrics()) return .{};
+    if (text.len == 0 or !isReady()) return .{};
     const scale = option.scale.scale(fontScale);
     const height = lineHeight(option);
     const widthLimit = if (bounds) |size| @min(size.x, option.max) else option.max;
@@ -355,7 +364,7 @@ pub fn measure(text: String, option: Option) Vector2 {
 
 /// 按各段的有效宽度换行，测量完整高度。
 pub fn measureLines(lines: Lines, option: LinesOption) Vector2 {
-    if (missingMetrics()) return .zero;
+    if (!isReady()) return .zero;
     var size: Vector2 = .zero;
     for (lines, 0..) |line, i| {
         if (i > 0) size.y += option.spacing;
@@ -371,7 +380,7 @@ pub fn lineHeight(option: Option) f32 {
 }
 
 pub fn sizeToScale(size: f32) Vector2 {
-    if (missingMetrics()) return .zero;
+    if (!hasMetrics()) return .zero;
     return .all(size / (font.size * fontScale));
 }
 
@@ -478,11 +487,6 @@ pub const static = if (options.font == .static) struct {
             .bitmap => |opt| initBitmap(decoded, opt),
             .msdf => |opt| initMsdf(decoded, opt),
         }
-    }
-
-    /// 字体描述就绪后即可测量文字，图集图片可能仍在加载。
-    pub fn isReady() bool {
-        return pages.len > 0;
     }
 
     /// 借用位图字体描述，名称和字形数据在字体使用期间须保持有效。
@@ -654,8 +658,8 @@ const DynamicFont = struct {
     var option: Config = undefined;
     var pending: ?struct { size: f32, wait: f32 } = null;
     var metrics: platform.font.Metrics = undefined;
-    var size: f32 = 18;
-    var lineHeight: f32 = 18;
+    var size: f32 = undefined;
+    var lineHeight: f32 = 0;
     var atlasImage: Image = .empty;
     var cache: std.AutoHashMapUnmanaged(u32, Glyph) = .empty;
     var cacheFrame: u64 = 0;
@@ -723,10 +727,6 @@ const DynamicFont = struct {
 
     fn findGlyph(code: u32) Glyph {
         if (cache.get(code)) |item| return item;
-        // 图集就绪前返回空字形，不写入缓存，以便就绪后重新查询。
-        if (!atlasImage.isReady()) {
-            return .{ .image = .{}, .rect = .zero, .advance = 0 };
-        }
         const char = backend.pixels(code, &buffer);
         // 图集保留实际像素，排版用的偏移、尺寸和前进距离换算为逻辑单位。
         const factor = size / fontStats.size;
