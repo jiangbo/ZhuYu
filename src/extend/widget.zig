@@ -1045,29 +1045,43 @@ pub const Scroll = struct {
     }
 };
 
-pub const Popup = struct {
-    anchor: Vector2,
-    size: Vector2, // 实际尺寸：贴边定位 + clamp
-    maxSize: ?Vector2 = null, // 翻转判断用的最大预期尺寸，缺省用 size
+/// 按内容自动调整尺寸的浮动提示。调用方决定显示时机和锚点。
+pub const Tooltip = struct {
+    paint: Paint = .{},
+    minSize: Vector2 = .zero,
     offset: Vector2 = .zero,
-    bounds: ?Vector2 = null,
+    padding: Vector2 = .zero,
+    lines: text.LinesOption = .{},
+    option: text.Option = .{},
+
+    pub fn draw(self: Tooltip, value: []const u8, anchor: Vector2) void {
+        self.drawLines(&.{.{ .text = value, .option = self.option }}, anchor);
+    }
+
+    /// 设置 lines.max 时按最大宽度判断翻转，避免内容变化时提示框左右跳动。
+    pub fn drawLines(self: Tooltip, lines: text.Lines, anchor: Vector2) void {
+        const inset = self.padding.scale(2);
+        const measured = text.measureLines(lines, self.lines);
+        const size = measured.add(inset).max(self.minSize);
+        const pos = self.position(anchor, size);
+        self.paint.draw(.{ .rect = .init(pos, size) }, null);
+        // 沿用测量时的换行宽度，避免按实测宽度再次换行。
+        text.drawLines(lines, pos.add(self.padding), self.lines);
+    }
+
+    fn position(self: Tooltip, anchor: Vector2, size: Vector2) Vector2 {
+        const bounds = camera.size();
+        var width = size.x;
+        if (self.lines.max < std.math.floatMax(f32)) {
+            width = @max(size.x, self.lines.max + self.padding.x * 2);
+        }
+
+        var pos = anchor.add(self.offset);
+        if (pos.x + width > bounds.x) pos.x = anchor.x - self.offset.x - size.x;
+        if (pos.y + size.y > bounds.y) pos.y = anchor.y - self.offset.y - size.y;
+        return pos.clamp(.zero, bounds.sub(size).max(.zero));
+    }
 };
-
-pub fn popupPosition(popup: Popup) Vector2 {
-    const bounds = popup.bounds orelse camera.size();
-    const max = popup.maxSize orelse popup.size;
-    var pos = popup.anchor.add(popup.offset);
-
-    // 方向判断用 max（缺省为 size），贴边位置用 size（实际）
-    if (pos.x + max.x > bounds.x) {
-        pos.x = popup.anchor.x - popup.offset.x - popup.size.x;
-    }
-    if (pos.y + max.y > bounds.y) {
-        pos.y = popup.anchor.y - popup.offset.y - popup.size.y;
-    }
-
-    return pos.clamp(.zero, bounds.sub(popup.size).max(.zero));
-}
 
 /// 可嵌入面板的按钮组，原点由宿主提供，不读取默认导航按键。
 pub const ButtonGroup = struct {
