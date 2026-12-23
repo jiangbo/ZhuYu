@@ -520,6 +520,12 @@ pub const Panel = struct {
         return .init(self.position, self.size);
     }
 
+    fn contains(self: Panel, pos: Vector2) bool {
+        // Rect.contains 包含边界，零尺寸面板不能拦截原点处的输入。
+        if (self.size.x <= 0 or self.size.y <= 0) return false;
+        return self.bounds().contains(pos);
+    }
+
     /// 返回包含指定逻辑坐标的槽位索引。
     pub fn hitSlot(self: Panel, pos: Vector2) ?usize {
         const local = pos.sub(self.position);
@@ -597,7 +603,8 @@ pub fn BagView(Bag: type) type {
             }
         };
 
-        bag: Panel,
+        /// 仅显示快捷栏时只需配置 bar。
+        bag: Panel = .{ .size = .zero, .slotSize = .zero, .slots = &.{} },
         bar: Panel,
         buttons: widget.ButtonGroup = .{},
         pageText: ?PageText = null,
@@ -1016,7 +1023,7 @@ pub fn BagView(Bag: type) type {
                 for (self.buttons.items) |button| {
                     if (button.shape.contains(local)) return .ui;
                 }
-                if (self.bag.bounds().contains(pos)) {
+                if (self.bag.contains(pos)) {
                     if (self.bag.hitSlot(pos)) |i| {
                         if (i < self.pageSlots()) {
                             return .{ .bag = self.page * self.bag.slots.len + i };
@@ -1025,7 +1032,7 @@ pub fn BagView(Bag: type) type {
                     return if (self.bag.draggable) .{ .panel = .bag } else .ui;
                 }
             }
-            if (self.barVisible and self.bar.bounds().contains(pos)) {
+            if (self.barVisible and self.bar.contains(pos)) {
                 if (self.bar.hitSlot(pos)) |i| {
                     if (i < @min(self.bar.slots.len, barLen)) return .{ .bar = i };
                 }
