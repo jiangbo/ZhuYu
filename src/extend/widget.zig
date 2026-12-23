@@ -1178,6 +1178,8 @@ pub const ButtonGroup = struct {
     clickSound: ?zhu.audio.Ref = null,
     /// 拦截指针输入，跳过选择与触发。
     disabled: []const usize = &.{},
+    /// 是否显示选中样式，不影响选中项和导航。
+    showSelected: bool = true,
     selected: ?usize = 0,
     hover: ?Mark = null,
     pressed: ?Mark = null,
@@ -1379,13 +1381,14 @@ pub const ButtonGroup = struct {
         return &self.styles[self.items[index].style];
     }
 
+    /// 返回绘制状态，实际选中项见 selected。
     pub fn buttonState(self: ButtonGroup, index: usize) Button.State {
         if (self.isDisabled(index)) return .disabled;
         if (self.pressed) |mark| {
             const current = mark.frame == zhu.frameCount();
             if (current and mark.index == index) return .pressed;
         }
-        if (self.selected == index) return .selected;
+        if (self.showSelected and self.selected == index) return .selected;
         if (self.hovered() == index) return .hover;
         return .normal;
     }
