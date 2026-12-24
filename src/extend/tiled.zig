@@ -210,6 +210,7 @@ pub const PropertyValue = union(PropertyEnum) {
         if (T == bool) return self.bool;
         if (T == ClassProperty) return self.class;
         if (T == ObjectId) return ObjectId.fromInt(self.object);
+        if (@typeInfo(T) == .@"enum") return zhu.enums.fromTag(T, self.string);
         if (@typeInfo(T) == .int) return @intCast(self.int);
         if (@typeInfo(T) == .float) return @floatCast(self.float);
         @compileError("unsupported property type: " ++ @typeName(T));
