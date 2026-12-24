@@ -86,6 +86,17 @@ pub const Label = struct {
     }
 };
 
+// 仅在扣回内边距会缩小内容区时向上补一个浮点间隔。
+fn padded(content: Vector2, padding: Vector2) Vector2 {
+    const inset = padding.scale(2);
+    var outer = content.add(inset);
+    const inner = outer.sub(inset);
+    const infinity = std.math.inf(f32);
+    if (inner.x < content.x) outer.x = std.math.nextAfter(f32, outer.x, infinity);
+    if (inner.y < content.y) outer.y = std.math.nextAfter(f32, outer.y, infinity);
+    return outer;
+}
+
 /// 只读文本面板。position 相对调用方提供的原点，size 包含内边距。
 pub const TextPanel = struct {
     position: Vector2 = .zero,
@@ -102,21 +113,13 @@ pub const TextPanel = struct {
     }
 
     pub fn measureLines(self: TextPanel, lines: text.Lines) Vector2 {
-        const inset = self.padding.scale(2);
-        const width = self.size.x - inset.x;
+        const width = self.size.x - self.padding.x * 2;
         std.debug.assert(width >= 0);
         const size = text.measureLines(lines, .{
             .spacing = self.spacing,
             .max = width,
         });
-        return .xy(padded(size.x, inset.x), padded(size.y, inset.y));
-    }
-
-    // 仅在扣回内边距会缩小内容区时向上补一个浮点间隔。
-    fn padded(content: f32, inset: f32) f32 {
-        const outer = content + inset;
-        if (outer - inset >= content) return outer;
-        return std.math.nextAfter(f32, outer, std.math.inf(f32));
+        return padded(size, self.padding);
     }
 
     /// 单段文字按 option.anchor 在内容区内对齐。
@@ -1060,13 +1063,11 @@ pub const Tooltip = struct {
 
     /// 设置 lines.max 时按最大宽度判断翻转，避免内容变化时提示框左右跳动。
     pub fn drawLines(self: Tooltip, lines: text.Lines, anchor: Vector2) void {
-        const inset = self.padding.scale(2);
         const measured = text.measureLines(lines, self.lines);
-        const size = measured.add(inset).max(self.minSize);
-        const pos = self.position(anchor, size);
-        self.paint.draw(.{ .rect = .init(pos, size) }, null);
-        // 沿用测量时的换行宽度，避免按实测宽度再次换行。
-        text.drawLines(lines, pos.add(self.padding), self.lines);
+        const size = padded(measured, self.padding).max(self.minSize);
+        const rect = Rect.init(self.position(anchor, size), size);
+        self.paint.draw(.{ .rect = rect }, null);
+        text.drawLinesIn(lines, rect.pad(self.padding), self.lines);
     }
 
     fn position(self: Tooltip, anchor: Vector2, size: Vector2) Vector2 {

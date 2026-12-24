@@ -129,7 +129,6 @@ pub const text = struct {
     pub const cacheVersion = textMod.cacheVersion;
     pub const String = textMod.String;
     pub const Ref = textMod.Ref;
-    pub const Shadow = textMod.Shadow;
     pub const Option = textMod.Option;
     pub const Line = textMod.Line;
     pub const Lines = textMod.Lines;

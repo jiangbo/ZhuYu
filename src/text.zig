@@ -102,18 +102,18 @@ pub fn setDefaultSnap(enabled: bool) void {
     defaultSnap = enabled;
 }
 
-pub const Shadow = struct {
-    offset: Vector2 = .xy(1, 1), // 绘制坐标中的偏移，不随字号缩放。
-    color: Color = .black, // 透明度跟随正文。
-};
-
-pub const Overflow = enum {
-    word, // 优先保留 ASCII 单词，超长词按字符换行。
-    char, // 直接按字符换行。
-    ellipsis, // 单行显示，超宽或遇到换行时以三个点结尾，不分页。
-};
-
 pub const Option = struct {
+    pub const Shadow = struct {
+        offset: Vector2 = .xy(1, 1), // 绘制坐标中的偏移，不随字号缩放。
+        color: Color = .black, // 透明度跟随正文。
+    };
+
+    pub const Overflow = enum {
+        word, // 优先保留 ASCII 单词，超长词按字符换行。
+        char, // 直接按字符换行。
+        ellipsis, // 单行显示，超宽或遇到换行时以三个点结尾，不分页。
+    };
+
     offset: Vector2 = .zero, // 文字位置偏移
     scale: Vector2 = .one, // 基于默认字号的缩放
     color: Color = .white, // 文字的颜色
@@ -144,7 +144,9 @@ pub const LinesOption = struct {
     max: f32 = std.math.floatMax(f32), // 与每段自身的最大宽度取较小值。
 
     fn forLine(self: LinesOption, line: Line) Option {
-        return line.option.with(.max, @min(self.max, line.option.max));
+        var style = line.option.with(.max, @min(self.max, line.option.max));
+        if (style.anchor) |*anchor| anchor.y = 0;
+        return style;
     }
 };
 
@@ -438,12 +440,16 @@ const Layouter = struct {
     }
 };
 
+/// 各段的水平锚点落在 position.x，从 position.y 向下排列，忽略 anchor.y。
 pub fn drawLines(lines: Lines, position: Vector2, option: LinesOption) void {
+    if (!isReady()) return;
     var y: f32 = 0;
     for (lines, 0..) |line, i| {
         if (i > 0) y += option.spacing;
-        const size = drawAt(line.text, position.addY(y), option.forLine(line));
-        y += size.y;
+        if (line.text.len == 0) continue;
+        const style = option.forLine(line);
+        const layout = Layouter.init(line.text, position.addY(y), style);
+        y += layout.run(true).size.y;
     }
 }
 
@@ -454,8 +460,7 @@ pub fn drawLinesIn(lines: Lines, rect: Rect, option: LinesOption) void {
     for (lines, 0..) |line, i| {
         if (i > 0) y += option.spacing;
         if (line.text.len == 0) continue;
-        var style = option.forLine(line);
-        if (style.anchor) |*anchor| anchor.y = 0;
+        const style = option.forLine(line);
         const layout = Layouter.initIn(line.text, rect, y, style);
         if (!layout.fits(1)) break;
         const result = layout.run(true);
