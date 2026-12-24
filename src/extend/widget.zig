@@ -1067,31 +1067,35 @@ pub const Scroll = struct {
 
 /// 按内容自动调整尺寸的浮动提示。调用方决定显示时机和锚点。
 pub const Tooltip = struct {
-    paint: Paint = .{},
-    minSize: Vector2 = .zero,
     offset: Vector2 = .zero,
+    minSize: Vector2 = .zero,
+    paint: Paint = .{},
+    border: ?Color = null,
     padding: Vector2 = .zero,
-    lines: text.LinesOption = .{},
+    spacing: f32 = 0, // 段间距，不影响段内换行。
+    maxWidth: f32 = std.math.floatMax(f32), // 文字最大宽度，不含内边距。
     option: text.Option = .{},
 
     pub fn draw(self: Tooltip, value: []const u8, anchor: Vector2) void {
         self.drawLines(&.{.{ .text = value, .option = self.option }}, anchor);
     }
 
-    /// 设置 lines.max 时按最大宽度判断翻转，避免内容变化时提示框左右跳动。
+    /// 设置 maxWidth 时按最大宽度判断翻转，避免内容变化时提示框左右跳动。
     pub fn drawLines(self: Tooltip, lines: text.Lines, anchor: Vector2) void {
-        const measured = text.measureLines(lines, self.lines);
+        const opt = text.LinesOption{ .spacing = self.spacing, .max = self.maxWidth };
+        const measured = text.measureLines(lines, opt);
         const size = padded(measured, self.padding).max(self.minSize);
         const rect = Rect.init(self.position(anchor, size), size);
         self.paint.draw(.{ .rect = rect }, null);
-        text.drawLinesIn(lines, rect.pad(self.padding), self.lines);
+        if (self.border) |color| batch.drawRectBorder(rect, .{ .color = color });
+        text.drawLinesIn(lines, rect.pad(self.padding), opt);
     }
 
     fn position(self: Tooltip, anchor: Vector2, size: Vector2) Vector2 {
         const bounds = camera.size();
         var width = size.x;
-        if (self.lines.max < std.math.floatMax(f32)) {
-            width = @max(size.x, self.lines.max + self.padding.x * 2);
+        if (self.maxWidth < std.math.floatMax(f32)) {
+            width = @max(size.x, self.maxWidth + self.padding.x * 2);
         }
 
         var pos = anchor.add(self.offset);
