@@ -260,7 +260,14 @@ pub const Fade = struct {
 
 /// 按钮组中的按钮，可指定状态样式单独绘制。
 pub const Button = struct {
-    pub const State = enum { normal, hover, selected, pressed, disabled };
+    pub const State = enum {
+        normal,
+        hover,
+        selected,
+        selectedHover,
+        pressed,
+        disabled,
+    };
     pub const StateStyle = struct {
         paint: Paint = .{},
         text: text.Option = .{},
@@ -289,21 +296,28 @@ pub const Button = struct {
         }
     };
 
-    /// 一套完整的按钮样式。仅 selected 缺省时沿用 hover。
+    /// 缺省时整套回退，不合并字段。
+    /// selectedHover → selected → hover → normal
+    /// pressed → hover → normal
+    /// disabled → normal
     pub const Style = struct {
         normal: StateStyle = .{},
-        hover: StateStyle = .{},
+        hover: ?StateStyle = null,
         selected: ?StateStyle = null,
-        pressed: StateStyle = .{},
-        disabled: StateStyle = .{},
+        selectedHover: ?StateStyle = null,
+        pressed: ?StateStyle = null,
+        disabled: ?StateStyle = null,
 
         pub fn get(self: *const Style, state: State) StateStyle {
+            const hover = self.hover orelse self.normal;
+            const selected = self.selected orelse hover;
             return switch (state) {
                 .normal => self.normal,
-                .hover => self.hover,
-                .selected => self.selected orelse self.hover,
-                .pressed => self.pressed,
-                .disabled => self.disabled,
+                .hover => hover,
+                .selected => selected,
+                .selectedHover => self.selectedHover orelse selected,
+                .pressed => self.pressed orelse hover,
+                .disabled => self.disabled orelse self.normal,
             };
         }
     };
@@ -1182,7 +1196,7 @@ pub const ButtonGroup = struct {
     clickSound: ?zhu.audio.Ref = null,
     /// 拦截指针输入，跳过选择与触发。
     disabled: []const usize = &.{},
-    /// 是否显示选中样式，不影响选中项和导航。
+    /// 是否显示 selected 和 selectedHover，不影响选中项和导航。
     showSelected: bool = true,
     selected: ?usize = 0,
     hover: ?Mark = null,
@@ -1392,9 +1406,11 @@ pub const ButtonGroup = struct {
             const current = mark.frame == zhu.frameCount();
             if (current and mark.index == index) return .pressed;
         }
-        if (self.showSelected and self.selected == index) return .selected;
-        if (self.hovered() == index) return .hover;
-        return .normal;
+        const hover = self.hovered() == index;
+        if (self.showSelected and self.selected == index) {
+            return if (hover) .selectedHover else .selected;
+        }
+        return if (hover) .hover else .normal;
     }
 
     fn isDisabled(self: ButtonGroup, index: usize) bool {
