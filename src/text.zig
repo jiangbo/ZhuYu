@@ -186,9 +186,11 @@ pub const Layout = struct {
     next: ?usize = null, // 下一页起点，最后一页为 null。
 };
 
-// 绘制文字，超出 option.max 时按 overflow 处理。
+/// 以 position 为锚点绘制文字，不限制高度，超出 option.max 时按 overflow 处理。
 pub fn draw(text: String, position: Vector2, option: Option) void {
-    _ = drawAt(text, position, option);
+    if (text.len == 0 or !isReady()) return;
+    const layout = Layouter.init(text, position, option);
+    _ = layout.run(true);
 }
 
 // 提交已排版的文字顶点，每个实例计为一个字形。
@@ -205,13 +207,6 @@ pub fn drawIn(text: String, rect: Rect, option: Option) Layout {
     const layout = Layouter.initIn(text, rect, 0, option);
     std.debug.assert(layout.fits(1));
     return layout.run(true);
-}
-
-// 无高度限制的点对齐绘制：文字的 anchor 点压在 position 上。
-fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
-    if (text.len == 0 or !isReady()) return .zero;
-    const layout = Layouter.init(text, position, option);
-    return layout.run(true).size;
 }
 
 fn hasMetrics() bool {
@@ -448,6 +443,7 @@ const Layouter = struct {
     }
 
     fn finish(self: *const Layouter, vertexStart: u32, size: Vector2) void {
+        if (batch.vertexCount() == vertexStart) return;
         if (self.option.anchor) |anchor| {
             var offset = self.area.sub(size).mul(anchor);
             if (size.y != self.height) offset.x = 0;

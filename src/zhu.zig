@@ -126,6 +126,7 @@ pub const touch = struct {
 
 pub const text = struct {
     pub const setDefaultSnap = textMod.setDefaultSnap;
+    pub const isReady = textMod.isReady;
     pub const cacheVersion = textMod.cacheVersion;
     pub const String = textMod.String;
     pub const Ref = textMod.Ref;
