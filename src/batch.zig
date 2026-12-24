@@ -55,6 +55,8 @@ pub const Command = union(enum) {
     target: TargetCommand, // 渲染目标
     viewport: math.Rect, // 目标像素区域。
     scissor: math.Rect, // 目标像素裁剪，离屏翻转在提交时处理。
+    uniform: UniformCommand,
+    uniformRef: struct { slot: u3, data: sk.gfx.Range },
     draw: DrawCommand, // 绘制命令
     custom: CustomCommand, // 自定义绘制回调
 };
@@ -62,6 +64,14 @@ pub const Command = union(enum) {
 pub const CustomFn = *const fn (?*anyopaque) void;
 const CustomCommand = struct { ctx: ?*anyopaque, func: CustomFn };
 const TargetCommand = struct { clearColor: ?Color, pass: RenderPass };
+
+const UniformCommand = struct {
+    const capacity = 48;
+    slot: u3,
+    size: u8,
+    data: [capacity]u8 align(4) = undefined,
+};
+
 const DrawCommand = struct {
     start: u32 = 0, // 起始顶点索引
     end: ?u32 = null, // 结束顶点索引，null 表示未结束。
@@ -69,6 +79,7 @@ const DrawCommand = struct {
     pipeline: graphics.Pipeline, // 本批次使用的流水线。
     camera: Camera, // 本批次的实际渲染相机快照。
     filter: graphics.Filter, // 单采样器模式下使用的采样方式。
+    uniformMask: u8, // 本批次使用的自定义参数槽位。
     size: Vector2, // 本批次绘制的逻辑尺寸。
 };
 
@@ -93,6 +104,7 @@ var commandPeak: usize = 0;
 /// 返回容量更大的列表，保留已有命令及顺序。新旧缓冲区均由调用方管理。
 pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
+var activeUniformMask: u8 = 0;
 var viewState: ViewState = undefined;
 var localCamera: ?Camera = null;
 var localTransform: ?Transform = null;
@@ -164,17 +176,45 @@ pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
     std.debug.assert(clearColor != null or pass.target != null);
     endDrawCommand();
     currentPipeline = null;
+    activeUniformMask = 0;
     appendCommand(.{ .target = .{ .clearColor = clearColor, .pass = pass } });
     setViewport(pass.queryViewport(), pass.querySize());
 }
 
-// 切换后续批次使用的流水线；null 恢复纹理或默认流水线。
+/// null 恢复纹理或默认流水线。切换流水线会清除所有自定义参数，切回时需重新设置。
 pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
     const previous = currentPipeline;
     if (std.meta.eql(previous, pipeline)) return previous;
     endDrawCommand();
+    activeUniformMask = 0;
     currentPipeline = pipeline;
     return previous;
+}
+
+/// 复制显式流水线的参数块（最多 48 字节），槽位 0～7。
+/// 设置槽位 0 会覆盖默认投影参数。
+/// 绘制前必须设置着色器需要的所有参数块。
+pub fn useUniform(slot: u3, params: anytype) void {
+    std.debug.assert(currentPipeline != null);
+    const size = @sizeOf(@TypeOf(params));
+    const isPointer = @typeInfo(@TypeOf(params)) == .pointer;
+    if (isPointer) @compileError("pass pointers and slices to useUniformRef");
+    if (size > UniformCommand.capacity) @compileError("useUniformRef");
+    var value = UniformCommand{ .slot = slot, .size = size };
+    @memcpy(value.data[0..size], std.mem.asBytes(&params));
+    endDrawCommand();
+    appendCommand(.{ .uniform = value });
+    activeUniformMask |= @as(u8, 1) << slot;
+}
+
+/// 槽位规则同 useUniform。借用的参数块指针或切片须保持有效且内容不变直到 flush 完成。
+pub fn useUniformRef(slot: u3, params: anytype) void {
+    std.debug.assert(currentPipeline != null);
+    const data = sk.gfx.asRange(params);
+    std.debug.assert(data.size != 0);
+    endDrawCommand();
+    appendCommand(.{ .uniformRef = .{ .slot = slot, .data = data } });
+    activeUniformMask |= @as(u8, 1) << slot;
 }
 
 // use* 接口会切换 GPU 批次状态并打断合批；不切批的局部变换请用 batch.swapLocal。
@@ -336,6 +376,7 @@ fn ensureDraw(image: Image) *DrawCommand {
         .start = vertexCount(),
         .view = image.view,
         .pipeline = pip,
+        .uniformMask = activeUniformMask,
         .camera = alignCamera(viewState.camera),
         .filter = image.filter,
         .size = viewState.size,
@@ -397,7 +438,7 @@ pub fn captureVertices(start: u32, out: []Vertex) Image {
 
 /// 在批次坐标中以原点为中心等比缩放，再平移并提交顶点。
 /// 通过 usePipeline 选择无纹理流水线后，可传入 Image.empty。
-/// 自定义着色器使用 batch 的顶点和投影 uniform 布局。
+/// 使用 batch 的顶点布局，默认投影参数可通过 useUniform 或 useUniformRef 覆盖。
 pub fn drawVertices(image: Image, items: []const Vertex, opt: ModifyOption) void {
     _ = ensureDraw(image);
     const start = graphics.vertex.count();
@@ -616,8 +657,9 @@ pub fn flush() void {
     var activePass, var flipY = .{ false, false };
     var viewport: math.Rect = undefined;
     var scissor: math.Rect = undefined;
-    for (commands.items) |cmd| {
-        switch (cmd) {
+    var uniforms: [sk.gfx.max_uniformblock_bindslots]sk.gfx.Range = undefined;
+    for (commands.items) |*cmd| {
+        switch (cmd.*) {
             .target => |target| {
                 if (activePass) sk.gfx.endPass();
                 flipY = target.pass.target != null and
@@ -643,7 +685,13 @@ pub fn flush() void {
                 scissor = .init(pos, clip.size);
                 applyScissor(scissor);
             },
-            .draw => |draw| doDraw(draw, buffer, viewport.size, flipY, &pipeline),
+            .uniform => |*value| {
+                uniforms[value.slot] = sk.gfx.asRange(value.data[0..value.size]);
+            },
+            .uniformRef => |ref| uniforms[ref.slot] = ref.data,
+            .draw => |draw| {
+                doDraw(draw, buffer, viewport.size, flipY, &pipeline, &uniforms);
+            },
             .custom => |custom| {
                 custom.func(custom.ctx);
                 pipeline = .{};
@@ -711,6 +759,7 @@ fn doDraw(
     viewport: Vector2,
     flipY: bool,
     pipeline: *sk.gfx.Pipeline,
+    custom: []const sk.gfx.Range,
 ) void {
     // 只缓存流水线。
     // bindings 包含实例起点 offset，每个命令可能不同。
@@ -723,17 +772,10 @@ fn doDraw(
     // Sokol 将浮点视口截断为整数，对齐必须使用同样的实际像素尺寸。
     const pixels = Vector2.xy(@trunc(viewport.x), @trunc(viewport.y));
     if (pixels.x <= 0 or pixels.y <= 0) return;
-    var scale = cmd.camera.scale.mul(.xy(2, -2)).div(cmd.size);
-    var offset = cmd.camera.position.mul(scale).neg().addXY(-1, 1);
-    if (flipY) scale.y, offset.y = .{ -scale.y, -offset.y };
-
     var bindings = sk.gfx.Bindings{};
     bindings.vertex_buffers[0] = vertexBuffer;
     bindings.vertex_buffer_offsets[0] = @intCast(cmd.start * @sizeOf(Vertex));
-    var invTexSize: Vector2 = .zero;
     if (cmd.view.id != 0) {
-        const size = graphics.queryViewSize(cmd.view);
-        invTexSize = Vector2.one.div(size);
         bindings.views[0] = cmd.view;
         if (options.samplers) {
             bindings.samplers[0] = graphics.sampler.nearest;
@@ -743,12 +785,28 @@ fn doDraw(
         }
     }
 
-    const uniforms = sk.gfx.asRange(&shader.VsParams{
-        .transform = .{ scale.x, scale.y, offset.x, offset.y },
-        // xy 为纹理尺寸倒数，zw 为半视口像素尺寸。
-        .textureVec = .{ invTexSize.x, invTexSize.y, pixels.x / 2, pixels.y / 2 },
-    });
-    sk.gfx.applyUniforms(shader.UB_vs_params, uniforms);
+    const projectionBit = @as(u8, 1) << shader.UB_vs_params;
+    if (cmd.uniformMask & projectionBit == 0) {
+        var scale = cmd.camera.scale.mul(.xy(2, -2)).div(cmd.size);
+        var offset = cmd.camera.position.mul(scale).neg().addXY(-1, 1);
+        if (flipY) scale.y, offset.y = .{ -scale.y, -offset.y };
+
+        var invTexSize: Vector2 = .zero;
+        if (cmd.view.id != 0) {
+            invTexSize = Vector2.one.div(graphics.queryViewSize(cmd.view));
+        }
+        const uniforms = sk.gfx.asRange(&shader.VsParams{
+            .transform = .{ scale.x, scale.y, offset.x, offset.y },
+            // xy 为纹理尺寸倒数，zw 为半视口像素尺寸。
+            .textureVec = .{ invTexSize.x, invTexSize.y, pixels.x / 2, pixels.y / 2 },
+        });
+        sk.gfx.applyUniforms(shader.UB_vs_params, uniforms);
+    }
+    var mask = cmd.uniformMask;
+    while (mask != 0) : (mask &= mask - 1) {
+        const slot = @ctz(mask);
+        sk.gfx.applyUniforms(slot, custom[slot]);
+    }
     sk.gfx.applyBindings(bindings);
 
     // 绘制
