@@ -121,8 +121,9 @@ pub const Option = struct {
     snap: ?bool = null, // null 使用 text 的默认设置。
     max: f32 = std.math.floatMax(f32), // 最大宽度
     overflow: Overflow = .word,
-    spacing: f32 = 0, // 文字间的间距
-    anchor: ?Vector2 = null, // 锚点
+    spacing: f32 = 0, // 字符间距。
+    lineSpacing: f32 = 0, // 段内相邻两行之间的额外间距，不随字号缩放。
+    anchor: ?Vector2 = null, // 水平逐行对齐，垂直按整段对齐。
     count: usize = std.math.maxInt(usize), // 显示字符数，换行不计
 
     pub fn with(
@@ -240,12 +241,14 @@ const Layouter = struct {
 
     fn init(text: String, position: Vector2, option: Option) Layouter {
         std.debug.assert(text.len > 0 and isReady());
+        const height = lineHeight(option);
+        std.debug.assert(height + option.lineSpacing > 0);
         return .{
             .text = text,
             .option = option,
             .start = position.add(option.offset),
             .scale = option.scale.scale(fontScale),
-            .height = lineHeight(option),
+            .height = height,
             .widthLimit = option.max,
             .snap = option.snap orelse defaultSnap,
         };
@@ -273,12 +276,21 @@ const Layouter = struct {
         return result;
     }
 
+    fn lineTop(self: *const Layouter, line: f32) f32 {
+        return (line - 1) * (self.height + self.option.lineSpacing);
+    }
+
+    fn linesHeight(self: *const Layouter, lines: f32) f32 {
+        return self.lineTop(lines) + self.height;
+    }
+
     // 与测量保持相同的累加顺序，避免相减时舍入导致末行放不下。
     fn fits(self: *const Layouter, lines: f32) bool {
-        return self.top + lines * self.height <= self.maxHeight;
+        return self.top + self.linesHeight(lines) <= self.maxHeight;
     }
 
     fn wrap(self: *const Layouter, comptime render: bool) Layout {
+        var lineStart: u32 = if (render) batch.vertexCount() else 0;
         const text = self.text;
         var next: ?usize = null;
         var pageCount: usize = 0;
@@ -295,6 +307,7 @@ const Layouter = struct {
                     if (iterator.i < text.len) next = iterator.i;
                     break;
                 }
+                if (render) lineStart = self.alignLine(lineStart, width);
                 width, line = .{ 0, line + 1 };
                 continue;
             }
@@ -316,6 +329,7 @@ const Layouter = struct {
                     next = if (space) iterator.i else offset;
                     break;
                 }
+                if (render) lineStart = self.alignLine(lineStart, width);
                 width, line = .{ 0, line + 1 };
                 if (space) continue;
             } else if (width > 0) width += self.option.spacing;
@@ -326,12 +340,13 @@ const Layouter = struct {
 
             pageCount += 1;
             if (render and pageCount <= self.option.count) {
-                const y = (line - 1) * self.height;
-                self.drawGlyph(glyph, x, y);
+                self.drawGlyph(glyph, x, self.lineTop(line));
             }
         }
 
-        const size = Vector2.xy(maxWidth, line * self.height);
+        // 单行留给 finish 一次完成水平和垂直对齐。
+        if (render and line > 1) _ = self.alignLine(lineStart, width);
+        const size = Vector2.xy(maxWidth, self.linesHeight(line));
         return .{ .size = size, .count = pageCount, .next = next };
     }
 
@@ -420,9 +435,21 @@ const Layouter = struct {
         });
     }
 
+    fn alignLine(self: *const Layouter, start: u32, width: f32) u32 {
+        const anchor = self.option.anchor orelse return start;
+        if (anchor.x == 0) return start;
+        const end = batch.vertexCount();
+        const x = (self.area.x - width) * anchor.x;
+        if (start < end and x != 0) {
+            batch.modifyVertices(start, end, .{ .offset = .xy(x, 0) });
+        }
+        return end;
+    }
+
     fn finish(self: *const Layouter, vertexStart: u32, size: Vector2) void {
         if (self.option.anchor) |anchor| {
-            const offset = self.area.sub(size).mul(anchor);
+            var offset = self.area.sub(size).mul(anchor);
+            if (size.y != self.height) offset.x = 0;
             batch.modifyVertices(vertexStart, null, .{ .offset = offset });
         }
         if (self.option.shadow) |shadow| {
@@ -479,11 +506,13 @@ pub fn measure(text: String, option: Option) Vector2 {
 pub fn measureLines(lines: Lines, option: LinesOption) Vector2 {
     if (!isReady()) return .zero;
     var size: Vector2 = .zero;
+    var y: f32 = 0;
     for (lines, 0..) |line, i| {
-        if (i > 0) size.y += option.spacing;
+        if (i > 0) y += option.spacing;
         const lineSize = measure(line.text, option.forLine(line));
+        y += lineSize.y;
         size.x = @max(size.x, lineSize.x);
-        size.y += lineSize.y;
+        size.y = @max(size.y, y);
     }
     return size;
 }
