@@ -631,8 +631,9 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
         .snap = option.snap orelse defaultSnap,
     };
     if (options.trim and image.isValid()) {
+        // 只跳过裁剪后没有像素的空帧，缩放为零时仍保留顶点。
+        if (vertex.uvRect.z == 0 or vertex.uvRect.w == 0) return;
         vertex.applyTrim(image);
-        if (vertex.size.equal(.zero)) return;
     }
     _ = ensureDraw(image);
     graphics.vertex.append(vertex);

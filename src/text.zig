@@ -102,8 +102,10 @@ pub fn setDefaultSnap(enabled: bool) void {
     defaultSnap = enabled;
 }
 
+/// 调用方可能缓存文字顶点范围。即使透明度、缩放或绘制尺寸为零，
+/// 也不得因不可见而跳过排版应生成的任何正文或阴影顶点。
 pub const Option = struct {
-    /// 配置阴影后，前半段顶点为阴影，后半段为正文。透明度不影响顶点数量。
+    /// 配置阴影后，前半段顶点为阴影，后半段为正文，两段按字形一一对应。
     pub const Shadow = struct {
         offset: Vector2 = .xy(1, 1), // 绘制坐标中的偏移，不随字号缩放。
         color: Color = .black, // 透明度跟随正文。
@@ -238,7 +240,8 @@ const Layouter = struct {
     fn init(text: String, position: Vector2, option: Option) Layouter {
         std.debug.assert(text.len > 0 and isReady());
         const height = lineHeight(option);
-        std.debug.assert(height + option.lineSpacing > 0);
+        const step = height + option.lineSpacing;
+        std.debug.assert(step > 0 or (height == 0 and step == 0));
         return .{
             .text = text,
             .option = option,
@@ -421,6 +424,7 @@ const Layouter = struct {
     }
 
     fn drawGlyph(self: *const Layouter, glyph: Glyph, x: f32, y: f32) void {
+        // 只检查原始字形。按缩放后尺寸或透明度剔除顶点会使缓存的顶点偏移失效。
         if (glyph.rect.size.x <= 0 or glyph.rect.size.y <= 0) return;
         const drawPos = self.start.add(.xy(x, y));
         const charPos = drawPos.add(glyph.rect.min.mul(self.scale));
