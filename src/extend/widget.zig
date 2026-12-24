@@ -282,6 +282,9 @@ pub const Button = struct {
             var option = self.text;
             const position = shape.center().add(self.offset);
             if (option.anchor == null) option.anchor = .center;
+            if (option.overflow == .ellipsis) {
+                option.max = @min(option.max, shape.toRect().size.x);
+            }
             text.draw(value, position, option);
         }
     };
