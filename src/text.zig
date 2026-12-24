@@ -108,7 +108,8 @@ pub const Shadow = struct {
 };
 
 pub const Overflow = enum {
-    wrap, // 优先保留 ASCII 单词，超长词按字符换行。
+    word, // 优先保留 ASCII 单词，超长词按字符换行。
+    char, // 直接按字符换行。
     ellipsis, // 单行显示，超宽或遇到换行时以三个点结尾，不分页。
 };
 
@@ -119,7 +120,7 @@ pub const Option = struct {
     shadow: ?Shadow = null, // 不参与测量、对齐和分页。
     snap: ?bool = null, // null 使用 text 的默认设置。
     max: f32 = std.math.floatMax(f32), // 最大宽度
-    overflow: Overflow = .wrap,
+    overflow: Overflow = .word,
     spacing: f32 = 0, // 文字间的间距
     anchor: ?Vector2 = null, // 锚点
     count: usize = std.math.maxInt(usize), // 显示字符数，换行不计
@@ -193,16 +194,19 @@ pub fn drawVertices(image: Image, items: []const Vertex, opt: batch.ModifyOption
     graphics.frameTextCount += items.len;
 }
 
-// 矩形内只排完整行。wrap 返回下一页起点，ellipsis 的 next 始终为 null。
+// 矩形内只排完整行。两种换行模式返回下一页起点，ellipsis 的 next 始终为 null。
 // option.count 仅控制显示进度，不改变排版尺寸和分页。
 pub fn drawIn(text: String, rect: Rect, option: Option) Layout {
-    const layout = Layouter.init(text, rect.min, rect.size, option) orelse return .{};
+    if (text.len == 0 or !isReady()) return .{};
+    const layout = Layouter.initIn(text, rect, 0, option);
+    std.debug.assert(layout.fits(1));
     return layout.run(true);
 }
 
 // 无高度限制的点对齐绘制：文字的 anchor 点压在 position 上。
 fn drawAt(text: String, position: Vector2, option: Option) Vector2 {
-    const layout = Layouter.init(text, position, null, option) orelse return .zero;
+    if (text.len == 0 or !isReady()) return .zero;
+    const layout = Layouter.init(text, position, option);
     return layout.run(true).size;
 }
 
@@ -224,45 +228,52 @@ const Layouter = struct {
     text: String,
     option: Option,
     start: Vector2,
-    area: Vector2,
+    area: Vector2 = .zero,
     scale: Vector2,
     height: f32,
     widthLimit: f32,
-    maxHeight: f32,
+    top: f32 = 0,
+    maxHeight: f32 = std.math.floatMax(f32),
     snap: bool,
 
-    // 点绘制和测量不传 bounds，锚点相对原点对齐。
-    fn init(
-        text: String,
-        position: Vector2,
-        bounds: ?Vector2,
-        option: Option,
-    ) ?Layouter {
-        if (text.len == 0 or !isReady()) return null;
-        const height = lineHeight(option);
-        const maxHeight = if (bounds) |size| size.y else std.math.floatMax(f32);
-        std.debug.assert(height <= maxHeight);
+    fn init(text: String, position: Vector2, option: Option) Layouter {
+        std.debug.assert(text.len > 0 and isReady());
         return .{
             .text = text,
             .option = option,
             .start = position.add(option.offset),
-            .area = bounds orelse .zero,
             .scale = option.scale.scale(fontScale),
-            .height = height,
-            .widthLimit = if (bounds) |size| @min(size.x, option.max) else option.max,
-            .maxHeight = maxHeight,
+            .height = lineHeight(option),
+            .widthLimit = option.max,
             .snap = option.snap orelse defaultSnap,
         };
+    }
+
+    fn initIn(text: String, rect: Rect, top: f32, option: Option) Layouter {
+        if (option.anchor) |anchor| {
+            std.debug.assert(top == 0 or anchor.y == 0);
+        }
+        var layout = init(text, rect.min.addY(top), option);
+        layout.area = rect.size;
+        layout.widthLimit = @min(rect.size.x, option.max);
+        layout.top = top;
+        layout.maxHeight = rect.size.y;
+        return layout;
     }
 
     fn run(self: *const Layouter, comptime render: bool) Layout {
         const vertexStart = if (render) batch.vertexCount() else 0;
         const result = switch (self.option.overflow) {
-            .wrap => self.wrap(render),
+            .word, .char => self.wrap(render),
             .ellipsis => self.ellipsis(render),
         };
         if (render) self.finish(vertexStart, result.size);
         return result;
+    }
+
+    // 与测量保持相同的累加顺序，避免相减时舍入导致末行放不下。
+    fn fits(self: *const Layouter, lines: f32) bool {
+        return self.top + lines * self.height <= self.maxHeight;
     }
 
     fn wrap(self: *const Layouter, comptime render: bool) Layout {
@@ -278,7 +289,7 @@ const Layouter = struct {
 
             if (code == '\n') {
                 // 换行导致分页时，页边界已经完成换行，直接消费它。
-                if ((line + 1) * self.height > self.maxHeight) {
+                if (!self.fits(line + 1)) {
                     if (iterator.i < text.len) next = iterator.i;
                     break;
                 }
@@ -299,7 +310,7 @@ const Layouter = struct {
                     const following = text[iterator.i];
                     if (following == ' ' or following == '\n') continue;
                 }
-                if ((line + 1) * self.height > self.maxHeight) {
+                if (!self.fits(line + 1)) {
                     next = if (space) iterator.i else offset;
                     break;
                 }
@@ -313,7 +324,8 @@ const Layouter = struct {
 
             pageCount += 1;
             if (render and pageCount <= self.option.count) {
-                self.drawGlyph(glyph, x, (line - 1) * self.height);
+                const y = (line - 1) * self.height;
+                self.drawGlyph(glyph, x, y);
             }
         }
 
@@ -355,7 +367,8 @@ const Layouter = struct {
             for (0..3) |i| {
                 if (prefixLength + i >= self.option.count) break;
                 const offset: f32 = @floatFromInt(i);
-                self.drawGlyph(dot, start + offset * (dotWidth + spacing), 0);
+                const x = start + offset * (dotWidth + spacing);
+                self.drawGlyph(dot, x, 0);
             }
         }
         const size = Vector2.xy(start + dotsWidth, self.height);
@@ -376,6 +389,7 @@ const Layouter = struct {
     // 只在空格或非 ASCII 字符后的词首预读，当前字符的宽度已计入 right。
     fn needsWrap(self: *const Layouter, offset: usize, right: f32) bool {
         if (right > self.widthLimit) return true;
+        if (self.option.overflow == .char) return false;
         if (self.widthLimit == std.math.floatMax(f32)) return false;
         const text = self.text;
         if (text[offset] != ' ') {
@@ -435,24 +449,24 @@ pub fn drawLines(lines: Lines, position: Vector2, option: LinesOption) void {
 
 /// 按段水平对齐，按测量时的顺序累加高度和间距，只绘制完整行。
 pub fn drawLinesIn(lines: Lines, rect: Rect, option: LinesOption) void {
-    if (rect.size.x <= 0 or rect.size.y <= 0) return;
+    if (rect.size.x <= 0 or rect.size.y <= 0 or !isReady()) return;
     var y: f32 = 0;
     for (lines, 0..) |line, i| {
         if (i > 0) y += option.spacing;
         if (line.text.len == 0) continue;
         var style = option.forLine(line);
-        const remaining = rect.size.y - y;
-        if (lineHeight(style) > remaining) break;
         if (style.anchor) |*anchor| anchor.y = 0;
-        const area = Rect.init(rect.min.addY(y), .xy(rect.size.x, remaining));
-        const result = drawIn(line.text, area, style);
+        const layout = Layouter.initIn(line.text, rect, y, style);
+        if (!layout.fits(1)) break;
+        const result = layout.run(true);
         if (result.next != null) break;
         y += result.size.y;
     }
 }
 
 pub fn measure(text: String, option: Option) Vector2 {
-    const layout = Layouter.init(text, .zero, null, option) orelse return .zero;
+    if (text.len == 0 or !isReady()) return .zero;
+    const layout = Layouter.init(text, .zero, option);
     return layout.run(false).size;
 }
 
