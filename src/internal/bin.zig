@@ -26,12 +26,28 @@ pub fn encodeZlib(w: *Writer, value: anytype) !void {
     var window: [flate.max_window_len]u8 = undefined;
     var counter = Writer.Discarding.init(&window);
     try encode(&counter.writer, value);
-    const size = std.math.cast(u32, counter.fullCount()) orelse return error.FileTooBig;
-
-    try w.writeAll(zlibMagic);
-    try w.writeInt(u32, size, .little);
+    try writeZlibHeader(w, counter.fullCount());
     var compressor = try flate.Compress.init(w, &window, .zlib, .best);
     try encode(&compressor.writer, value);
+    try compressor.finish();
+}
+
+fn writeZlibHeader(w: *Writer, len: u64) !void {
+    const size = std.math.cast(u32, len) orelse return error.FileTooBig;
+    try w.writeAll(zlibMagic);
+    try w.writeInt(u32, size, .little);
+}
+
+/// 将已编码的字节压缩为 ZLB0，供 inflateFile 还原。
+pub fn deflateFile(w: *Writer, bytes: []const u8, gpa: Allocator) !void {
+    try writeZlibHeader(w, bytes.len);
+    const window = try gpa.alloc(u8, flate.max_window_len);
+    defer gpa.free(window);
+    // 压缩器约 224 KiB，避免在调用栈上再保留一份。
+    const compressor = try gpa.create(flate.Compress);
+    defer gpa.destroy(compressor);
+    compressor.* = try flate.Compress.init(w, window, .zlib, .default);
+    try compressor.writer.writeAll(bytes);
     try compressor.finish();
 }
 

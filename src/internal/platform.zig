@@ -379,6 +379,11 @@ pub const storage = struct {
 
     const saveMagic = "ZSV0";
 
+    pub const SaveOption = struct {
+        /// 由游戏解释，默认不区分版本。
+        version: u32 = 0,
+    };
+
     /// 带版本的存档，持有文件内容和读取时分配的数据。
     pub const Save = struct {
         version: u32,
@@ -399,7 +404,19 @@ pub const storage = struct {
         }
     };
 
-    /// 打开带版本的存档，只解析文件头，由游戏按版本选择读取类型。
+    fn readSaveContent(path: []const u8, allocator: Allocator) ![]const u8 {
+        const data = try readAll(gpa, path);
+        defer gpa.free(data);
+        const content = try checkedContent(data);
+        if (!std.mem.startsWith(u8, content, bin.zlibMagic)) {
+            return allocator.dupe(u8, content);
+        }
+        const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
+        defer gpa.free(window);
+        return bin.inflateFile(content, window, allocator);
+    }
+
+    /// 校验并按需解压存档，解析文件头，由游戏按版本选择读取类型。
     pub fn openSave(path: []const u8) !Save {
         if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
         const arena = try gpa.create(ArenaAllocator);
@@ -407,8 +424,7 @@ pub const storage = struct {
         arena.* = ArenaAllocator.init(gpa);
         errdefer arena.deinit();
 
-        const data = try readAll(arena.allocator(), path);
-        const content = try checkedContent(data);
+        const content = try readSaveContent(path, arena.allocator());
         var reader = Reader.fixed(content);
         const magic = try reader.take(saveMagic.len);
         if (!std.mem.eql(u8, magic, saveMagic)) return error.InvalidData;
@@ -420,16 +436,31 @@ pub const storage = struct {
         };
     }
 
-    /// 写入 ZSV0 标识、小端 u32 游戏版本、存档数据和 CRC32。
+    /// 直接按 T 读取，忽略游戏版本。需要按版本迁移时使用 openSave。
+    /// 结果拥有解码数据，使用结束后调用 deinit。
+    pub fn readSave(comptime T: type, path: []const u8) !Loaded(T) {
+        var save = try openSave(path);
+        errdefer save.deinit();
+        const value = try save.read(T);
+        return .{ .value = value, .arena = save.arena };
+    }
+
+    /// 整体压缩 ZSV0 标识、游戏版本和存档数据，仅在更小时采用，最后附加 CRC32。
     /// 字段和枚举成员按名称哈希匹配，改名或改变类型时由游戏迁移。
-    pub fn writeSave(path: []const u8, version: u32, value: anytype) !void {
+    pub fn writeSave(path: []const u8, value: anytype, option: SaveOption) !void {
         if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
         var output = Writer.Allocating.init(gpa);
         defer output.deinit();
         try output.writer.writeAll(saveMagic);
-        try output.writer.writeInt(u32, version, .little);
+        try output.writer.writeInt(u32, option.version, .little);
         try bin.encodeSave(&output, value);
-        try writeChecked(path, &output);
+
+        const raw = output.writer.buffered();
+        var compressed = Writer.Allocating.init(gpa);
+        defer compressed.deinit();
+        try bin.deflateFile(&compressed.writer, raw, gpa);
+        const useCompressed = compressed.writer.end < raw.len;
+        try writeChecked(path, if (useCompressed) &compressed else &output);
     }
 };
 
