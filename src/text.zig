@@ -103,6 +103,7 @@ pub fn setDefaultSnap(enabled: bool) void {
 }
 
 pub const Option = struct {
+    /// 配置阴影后，前半段顶点为阴影，后半段为正文。透明度不影响顶点数量。
     pub const Shadow = struct {
         offset: Vector2 = .xy(1, 1), // 绘制坐标中的偏移，不随字号缩放。
         color: Color = .black, // 透明度跟随正文。
@@ -454,14 +455,12 @@ const Layouter = struct {
         }
         if (self.option.shadow) |shadow| {
             const color = shadow.color.scaleAlpha(self.option.color.toFloat().a);
-            if (color.a != 0) {
-                // 副本保留正文，将前一段改为阴影，避免遮挡正文。
-                const end = batch.duplicateVertices(vertexStart);
-                batch.modifyVertices(vertexStart, end, .{
-                    .offset = shadow.offset,
-                    .color = color,
-                });
-            }
+            // 副本保留正文，将前一段改为阴影，避免遮挡正文。
+            const end = batch.duplicateVertices(vertexStart);
+            batch.modifyVertices(vertexStart, end, .{
+                .offset = shadow.offset,
+                .color = color,
+            });
         }
         graphics.frameTextCount += batch.vertexCount() - vertexStart;
     }
