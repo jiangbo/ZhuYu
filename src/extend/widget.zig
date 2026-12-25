@@ -1229,6 +1229,13 @@ pub const Nav = struct {
         return @as(i8, @intFromBool(next)) - @intFromBool(back);
     }
 
+    /// 返回单个导航方向，同轴反向抵消，横轴优先。
+    pub fn direction(self: Nav) ?zhu.Direction {
+        if (self.left != self.right) return if (self.left) .left else .right;
+        if (self.up != self.down) return if (self.up) .up else .down;
+        return null;
+    }
+
     /// 单独读取一项导航输入，触发时机可与其他项不同。
     pub fn triggered(nav: zhu.action.Nav, trigger: Click.Trigger) bool {
         if (zhu.action.getNav(nav)) |id| {
