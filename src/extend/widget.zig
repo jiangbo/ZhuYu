@@ -1149,80 +1149,109 @@ pub const Tooltip = struct {
     }
 };
 
-/// 可嵌入面板的按钮组，原点由宿主提供，不读取默认导航按键。
-pub const ButtonGroup = struct {
-    pub const Nav = struct {
-        pub const none: Nav = .{};
+/// 无状态的界面导航输入与过滤工具，支持默认动作、按键绑定和外部构造。
+pub const Nav = struct {
+    pub const none: Nav = .{};
 
-        /// null 沿用导航动作和默认按键，空列表禁用对应项。
-        pub const Bindings = struct {
-            left: ?[]const Binding = null,
-            right: ?[]const Binding = null,
-            up: ?[]const Binding = null,
-            down: ?[]const Binding = null,
-            confirm: ?[]const Binding = null,
-            cancel: ?[]const Binding = null,
+    /// null 沿用导航动作和默认按键，空列表禁用对应项。
+    pub const Bindings = struct {
+        left: ?[]const Binding = null,
+        right: ?[]const Binding = null,
+        up: ?[]const Binding = null,
+        down: ?[]const Binding = null,
+        confirm: ?[]const Binding = null,
+        cancel: ?[]const Binding = null,
 
-            pub fn read(self: Bindings, trigger: Click.Trigger) Nav {
-                var result: Nav = .none;
-                inline for (std.enums.values(zhu.action.Nav)) |nav| {
-                    const name = @tagName(nav);
-                    if (@field(self, name)) |bindings| {
-                        @field(result, name) = anyTriggered(bindings, trigger);
-                    } else {
-                        @field(result, name) = Nav.triggered(nav, trigger);
-                    }
+        pub fn read(self: Bindings, trigger: Click.Trigger) Nav {
+            var result: Nav = .none;
+            inline for (std.enums.values(zhu.action.Nav)) |nav| {
+                const name = @tagName(nav);
+                if (@field(self, name)) |bindings| {
+                    @field(result, name) = anyTriggered(bindings, trigger);
+                } else {
+                    @field(result, name) = Nav.triggered(nav, trigger);
                 }
-                return result;
             }
-        };
-
-        left: bool = false,
-        right: bool = false,
-        up: bool = false,
-        down: bool = false,
-        confirm: bool = false,
-        cancel: bool = false,
-
-        /// 按导航动作读取输入，未映射的项使用默认按键。
-        pub fn read(trigger: Click.Trigger) Nav {
-            return Bindings.read(.{}, trigger);
-        }
-
-        /// 单独读取一项导航输入，触发时机可与其他项不同。
-        pub fn triggered(nav: zhu.action.Nav, trigger: Click.Trigger) bool {
-            if (zhu.action.getNav(nav)) |id| {
-                return switch (trigger) {
-                    .press => zhu.action.pressed(id),
-                    .release => zhu.action.released(id),
-                };
-            }
-            const defaults: []const zhu.key.Code = switch (nav) {
-                .left => &.{ .LEFT, .A, .PAD_LEFT },
-                .right => &.{ .RIGHT, .D, .PAD_RIGHT },
-                .up => &.{ .UP, .W, .PAD_UP },
-                .down => &.{ .DOWN, .S, .PAD_DOWN },
-                .confirm => &.{ .ENTER, .SPACE, .F, .PAD_SOUTH },
-                .cancel => &.{ .ESCAPE, .PAD_EAST },
-            };
-            return switch (trigger) {
-                .press => zhu.key.anyPressed(defaults),
-                .release => zhu.key.anyReleased(defaults),
-            };
-        }
-
-        fn anyTriggered(bindings: []const Binding, trigger: Click.Trigger) bool {
-            for (bindings) |binding| {
-                const active = switch (trigger) {
-                    .press => binding.pressed(),
-                    .release => binding.released(),
-                };
-                if (active) return true;
-            }
-            return false;
+            return result;
         }
     };
 
+    left: bool = false,
+    right: bool = false,
+    up: bool = false,
+    down: bool = false,
+    confirm: bool = false,
+    cancel: bool = false,
+
+    /// 按导航动作读取输入，未映射的项使用默认按键。
+    pub fn read(trigger: Click.Trigger) Nav {
+        return Bindings.read(.{}, trigger);
+    }
+
+    /// 过滤上下方向，保留左右、确认和取消。
+    pub fn horizontal(self: Nav) Nav {
+        var nav = self;
+        nav.up, nav.down = .{ false, false };
+        return nav;
+    }
+
+    /// 过滤左右方向，保留上下、确认和取消。
+    pub fn vertical(self: Nav) Nav {
+        var nav = self;
+        nav.left, nav.right = .{ false, false };
+        return nav;
+    }
+
+    /// 条件不成立时关闭全部导航输入，不影响指针交互。
+    pub fn when(self: Nav, enabled: bool) Nav {
+        return if (enabled) self else .none;
+    }
+
+    /// 返回指定轴向的导航步进：-1、0 或 1，反向同按时抵消为 0。
+    pub fn delta(self: Nav, axis: zhu.Axis) i8 {
+        const back, const next = switch (axis) {
+            .horizontal => .{ self.left, self.right },
+            .vertical => .{ self.up, self.down },
+        };
+        return @as(i8, @intFromBool(next)) - @intFromBool(back);
+    }
+
+    /// 单独读取一项导航输入，触发时机可与其他项不同。
+    pub fn triggered(nav: zhu.action.Nav, trigger: Click.Trigger) bool {
+        if (zhu.action.getNav(nav)) |id| {
+            return switch (trigger) {
+                .press => zhu.action.pressed(id),
+                .release => zhu.action.released(id),
+            };
+        }
+        const defaults: []const zhu.key.Code = switch (nav) {
+            .left => &.{ .LEFT, .A, .PAD_LEFT },
+            .right => &.{ .RIGHT, .D, .PAD_RIGHT },
+            .up => &.{ .UP, .W, .PAD_UP },
+            .down => &.{ .DOWN, .S, .PAD_DOWN },
+            .confirm => &.{ .ENTER, .SPACE, .F, .PAD_SOUTH },
+            .cancel => &.{ .ESCAPE, .PAD_EAST },
+        };
+        return switch (trigger) {
+            .press => zhu.key.anyPressed(defaults),
+            .release => zhu.key.anyReleased(defaults),
+        };
+    }
+
+    fn anyTriggered(bindings: []const Binding, trigger: Click.Trigger) bool {
+        for (bindings) |binding| {
+            const active = switch (trigger) {
+                .press => binding.pressed(),
+                .release => binding.released(),
+            };
+            if (active) return true;
+        }
+        return false;
+    }
+};
+
+/// 可嵌入面板的按钮组，原点由宿主提供，不读取默认导航按键。
+pub const ButtonGroup = struct {
     pub const Option = struct {
         nav: ?Nav = null, // 由接收方决定默认导航。
         // 悬停选中，ButtonGroup 默认关闭，Menu 默认开启。
@@ -1529,7 +1558,7 @@ pub const Menu = struct {
     panel: Panel = .{},
     title: Label = .{},
     buttons: ButtonGroup = .{},
-    navBindings: ButtonGroup.Nav.Bindings = .{},
+    navBindings: Nav.Bindings = .{},
     cancelEvent: ?u16 = null,
 
     pub fn init(position: Vector2, menu: Menu) Menu {
