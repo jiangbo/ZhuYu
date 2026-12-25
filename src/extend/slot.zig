@@ -559,12 +559,14 @@ pub const Panel = struct {
 
 pub const Owner = enum { bag, bar };
 pub const Slot = union(Owner) { bag: usize, bar: usize };
+
 pub const Event = union(enum) {
+    /// 有效物品落在所有槽位之外时的来源槽位和窗口逻辑坐标。
+    pub const Drop = struct { slot: Slot, pos: Vector2 };
     left: Slot,
     right: Slot,
     button: u16,
-    /// 有效物品落在所有槽位之外，由调用方按窗口逻辑坐标处理。
-    drop: struct { slot: Slot, pos: Vector2 },
+    drop: Drop,
 };
 
 pub const PageText = struct {
