@@ -1168,6 +1168,7 @@ pub const Nav = struct {
         confirm: ?[]const Binding = null,
         cancel: ?[]const Binding = null,
 
+        /// 同一帧触发的相反方向按轴抵消。
         pub fn read(self: Bindings, trigger: Click.Trigger) Nav {
             var result: Nav = .none;
             inline for (std.enums.values(zhu.action.Nav)) |nav| {
@@ -1177,6 +1178,12 @@ pub const Nav = struct {
                 } else {
                     @field(result, name) = Nav.triggered(nav, trigger);
                 }
+            }
+            if (result.left and result.right) {
+                result.left, result.right = .{ false, false };
+            }
+            if (result.up and result.down) {
+                result.up, result.down = .{ false, false };
             }
             return result;
         }
@@ -1189,7 +1196,7 @@ pub const Nav = struct {
     confirm: bool = false,
     cancel: bool = false,
 
-    /// 按导航动作读取输入，未映射的项使用默认按键。
+    /// 按导航动作读取输入，未映射的项使用默认按键。同帧触发的相反方向按轴抵消。
     pub fn read(trigger: Click.Trigger) Nav {
         return Bindings.read(.{}, trigger);
     }
