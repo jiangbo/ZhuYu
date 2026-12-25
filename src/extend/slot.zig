@@ -536,23 +536,23 @@ pub const Panel = struct {
     }
 
     fn drawFrame(self: Panel, selected: ?usize, count: usize) void {
-        self.panel.draw(.{ .rect = .init(.zero, self.size) }, null);
+        self.panel.draw(.{ .rect = self.bounds() }, null);
         for (0..count) |i| {
-            const r = self.localRect(i);
+            const r = self.rect(i);
             self.slot.draw(.{ .rect = r }, null);
             if (selected == i) self.selected.draw(.{ .rect = r }, null);
         }
     }
 
     fn drawIcon(self: Panel, index: usize, image: zhu.Image) void {
-        batch.drawImage(image, self.localRect(index).center(), .{
+        batch.drawImage(image, self.rect(index).center(), .{
             .size = self.iconSize,
             .anchor = .center,
         });
     }
 
     fn drawCount(self: Panel, index: usize, count: u64) void {
-        const pos = self.localRect(index).max();
+        const pos = self.rect(index).max();
         text.drawNumber(count, pos, self.countOption);
     }
 };
@@ -823,62 +823,58 @@ pub fn BagView(Bag: type) type {
 
         /// 绘制背包面板、槽位、物品图标、数量与可选页码。
         pub fn drawBag(self: Self, bag: *const Bag, icons: anytype) void {
-            const previous = batch.swapLocal(.windowAt(self.panelPos(.bag)));
-            defer _ = batch.swapLocal(previous);
-
-            const pageSize = self.bag.slots.len;
-            const first = self.page * pageSize;
+            var panel = self.bag;
+            panel.position = self.panelPos(.bag);
+            const first = self.page * panel.slots.len;
             const count = self.pageSlots();
             const selected = if (self.focus) |f|
                 if (f >= first and f < first + count) f - first else null
             else
                 null;
-            self.bag.drawFrame(selected, count);
+            panel.drawFrame(selected, count);
 
             const hidden = self.hiddenIndex(bag, .bag);
             for (0..count) |i| {
                 const stack = bag.get(first + i) orelse continue;
                 if (hidden == first + i) continue;
-                self.bag.drawIcon(i, icons.icon(stack.item));
+                panel.drawIcon(i, icons.icon(stack.item));
             }
             for (0..count) |i| {
                 const stack = bag.get(first + i) orelse continue;
                 if (stack.count <= 1 or hidden == first + i) continue;
-                self.bag.drawCount(i, stack.count);
+                panel.drawCount(i, stack.count);
             }
             if (self.pageText) |pt| {
                 const args = .{ self.page + 1, self.pageCount() };
-                text.drawFmt("{d}/{d}", args, pt.position, pt.option);
+                const pos = panel.position.add(pt.position);
+                text.drawFmt("{d}/{d}", args, pos, pt.option);
             }
-            self.buttons.draw(.zero);
+            self.buttons.draw(panel.position);
         }
 
         /// 绘制快捷栏面板、槽位、选中框、物品图标与数量。
         pub fn drawBar(self: Self, bag: *const Bag, icons: anytype) void {
-            const previous = batch.swapLocal(.windowAt(self.panelPos(.bar)));
-            defer _ = batch.swapLocal(previous);
-
-            const count = @min(self.bar.slots.len, barLen);
-            self.bar.drawFrame(bag.selected, count);
+            var panel = self.bar;
+            panel.position = self.panelPos(.bar);
+            const count = @min(panel.slots.len, barLen);
+            panel.drawFrame(bag.selected, count);
 
             const hidden = self.hiddenIndex(bag, .bar);
             for (0..count) |i| {
                 const stack = bag.barStack(i) orelse continue;
                 if (hidden == i) continue;
-                self.bar.drawIcon(i, icons.icon(stack.item));
+                panel.drawIcon(i, icons.icon(stack.item));
             }
             for (0..count) |i| {
                 const stack = bag.barStack(i) orelse continue;
                 if (stack.count <= 1 or hidden == i) continue;
-                self.bar.drawCount(i, stack.count);
+                panel.drawCount(i, stack.count);
             }
         }
 
         /// 绘制正在拖动的物品半透明预览与数量。
         pub fn drawDrag(self: Self, bag: *const Bag, icons: anytype) void {
             const stack = self.activeDragStack(bag) orelse return;
-            const previous = batch.swapLocal(.window);
-            defer _ = batch.swapLocal(previous);
 
             std.debug.assert(std.math.isFinite(self.dragScale) and self.dragScale > 0);
             const panel: *const Panel, const index: usize = switch (self.dragState.?) {

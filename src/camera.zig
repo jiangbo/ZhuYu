@@ -30,10 +30,6 @@ pub const Camera = struct {
 
     pub const window: Camera = .{};
 
-    pub fn isWindow(self: Camera) bool {
-        return self.position.equal(.zero) and self.scale.equal(.one);
-    }
-
     // 重置位置和缩放，保留 snap 设置。
     pub fn reset(self: *Camera) void {
         self.position, self.scale = .{ .zero, .one };

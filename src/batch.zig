@@ -105,8 +105,6 @@ pub var onFull: ?*const fn ([]Command) std.ArrayList(Command) = null;
 var currentPipeline: ?graphics.Pipeline = null;
 var activeUniformMask: u8 = 0;
 var viewState: ViewState = undefined;
-var localCamera: ?Camera = null;
-var localTransform: ?Transform = null;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
@@ -160,7 +158,6 @@ pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
     // 必须先调用 batch.init 创建默认流水线。
     std.debug.assert(defaultPipeline.id != 0);
     std.debug.assert(!camera.drawing);
-    std.debug.assert(localCamera == null);
     camera.drawing = true;
     graphics.beginDraw();
     commands.clearRetainingCapacity();
@@ -219,10 +216,9 @@ pub fn useUniformRef(slot: u3, params: anytype) void {
     activeUniformMask |= @as(u8, 1) << slot;
 }
 
-// use* 接口会切换 GPU 批次状态并打断合批；不切批的局部变换请用 batch.swapLocal。
-// 切换后续批次的基准相机，同值时继续合批。调用前需清除局部相机。
+/// 切换后续批次的相机并返回原相机。相机相同时继续合批。
 pub fn useCamera(next: Camera) Camera {
-    std.debug.assert(!flushed and localCamera == null);
+    std.debug.assert(!flushed);
     const previous = viewState.camera;
     if (std.meta.eql(previous, next)) return previous;
     endDrawCommand();
@@ -235,39 +231,12 @@ pub fn queryViewState() ViewState {
     return viewState;
 }
 
-/// 切换基准相机、视口和裁剪，并返回旧状态。
-/// 调用前需清除局部相机。
+/// 切换相机、视口和裁剪，并返回旧状态。
 pub fn useViewState(state: ViewState) ViewState {
-    std.debug.assert(localCamera == null);
     const previous = useViewport(state.viewRect, state.size);
     viewState.camera = state.camera;
     if (state.scissor != null) _ = useScissor(state.scissor);
     return previous;
-}
-
-fn isBaseCamera(cam: ?Camera) bool {
-    const value = cam orelse return true;
-    return value.isWindow();
-}
-
-/// 替换局部绘制相机，不切批；null 表示关闭，返回旧值供恢复。
-/// 前后至少一个为 null 或窗口相机，禁止两个非基准相机直接切换。
-pub fn swapLocal(next: ?Camera) ?Camera {
-    const previous = localCamera;
-    std.debug.assert(isBaseCamera(previous) or isBaseCamera(next));
-    localCamera = next;
-    localTransform = if (next) |source| computeTransform(source) else null;
-    return previous;
-}
-
-fn computeTransform(source: Camera) Transform {
-    const target = alignCamera(viewState.camera);
-    const active = alignCamera(source);
-    return .{
-        .scale = active.scale.div(target.scale),
-        .source = active.position,
-        .target = target.position,
-    };
 }
 
 fn alignCamera(active: Camera) Camera {
@@ -283,7 +252,7 @@ fn alignCamera(active: Camera) Camera {
 
 // 当前绘制坐标系中每个单位对应的目标像素数。
 pub fn queryPixelScale() Vector2 {
-    return pixelScale(localCamera orelse viewState.camera);
+    return pixelScale(viewState.camera);
 }
 
 /// 指定相机在当前视口内的逻辑单位到目标像素的比例。
@@ -311,7 +280,6 @@ fn setViewport(rect: Rect, size: Vector2) void {
     viewState.viewRect = rect;
     viewState.size = size;
     viewState.scissor = null;
-    if (localCamera) |source| localTransform = computeTransform(source);
 }
 
 // 裁剪使用当前视口的逻辑坐标，不受相机影响；null 恢复完整视口。
@@ -384,12 +352,6 @@ fn ensureDraw(view: graphics.View) void {
     } });
 }
 
-const Transform = struct {
-    scale: Vector2,
-    source: Vector2,
-    target: Vector2,
-};
-
 /// 将当前绘制命令中从 start 到末尾的顶点复制到末尾，返回副本起点。
 pub fn duplicateVertices(start: u32) u32 {
     std.debug.assert(!flushed);
@@ -404,15 +366,13 @@ pub fn duplicateVertices(start: u32) u32 {
 pub const ModifyOption = graphics.vertex.ModifyOption;
 
 /// 修改 [start, end) 内的顶点，end 为 null 时使用当前末尾。
-/// 偏移使用当前绘制坐标，需在切换目标、视口、相机或局部相机前平移。
+/// 偏移使用当前绘制坐标，需在切换目标、视口或相机前平移。
 pub fn modifyVertices(start: u32, end: ?u32, option: ModifyOption) void {
     std.debug.assert(!flushed);
     const count = vertexCount();
     const limit = end orelse count;
     std.debug.assert(start <= limit and limit <= count);
-    var opt = option;
-    if (localTransform) |*t| opt.offset = opt.offset.mul(t.scale);
-    graphics.vertex.modify(start, limit, opt);
+    graphics.vertex.modify(start, limit, option);
 }
 
 pub fn vertexCount() u32 {
@@ -558,10 +518,6 @@ fn drawBox(rect: Rect, radius: f32, option: ShapeOption) void {
         vertex.pivot = clip.min.sub(center);
         vertex.skew = clip.max().sub(center);
     }
-    if (localTransform) |t| {
-        vertex.position = center.sub(t.source).mul(t.scale).add(t.target);
-        vertex.size = rect.size.mul(t.scale);
-    }
     ensureDraw(whiteImage.view);
     graphics.vertex.append(vertex);
 }
@@ -608,16 +564,24 @@ pub fn drawImageRect(image: Image, rect: Rect, option: RectOption) void {
     });
 }
 
-// 使用当前局部相机绘制图片，未设置时直接使用批次坐标。
+/// 使用当前批次的相机绘制图片。
 pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
+    drawCamera(image, pos, null, option);
+}
+
+/// 使用指定相机绘制单张图片，不切换批次相机。null 表示使用当前批次坐标。
+pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, option: Option) void {
     std.debug.assert(!flushed);
     const size = option.size orelse image.size;
     // 中心使用缩放前的尺寸，改变 scale 时保持位置不变。
     var center = pos.add(size.mul(option.pivot.sub(option.anchor)));
     var drawSize = size.mul(option.scale);
-    if (localTransform) |*t| {
-        drawSize = drawSize.mul(t.scale);
-        center = center.sub(t.source).mul(t.scale).add(t.target);
+    if (cam) |source| {
+        const active = alignCamera(source);
+        const target = alignCamera(viewState.camera);
+        const scale = active.scale.div(target.scale);
+        drawSize = drawSize.mul(scale);
+        center = center.sub(active.position).mul(scale).add(target.position);
     }
 
     var vertex = Vertex{
@@ -640,14 +604,6 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
     }
     ensureDraw(image.view);
     graphics.vertex.append(vertex);
-}
-
-// 使用指定的源相机绘制图片，null 直接使用批次坐标。
-pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, opt: Option) void {
-    const previous = localTransform;
-    defer localTransform = previous;
-    localTransform = if (cam) |source| computeTransform(source) else null;
-    drawImage(image, pos, opt);
 }
 
 pub fn flush() void {
@@ -709,7 +665,6 @@ pub fn flush() void {
 
 pub fn endDraw() void {
     std.debug.assert(camera.drawing);
-    std.debug.assert(localCamera == null);
     std.debug.assert(commands.items.len != 0);
 
     if (!flushed) flush();
