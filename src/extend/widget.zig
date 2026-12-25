@@ -1213,9 +1213,12 @@ pub const ButtonGroup = struct {
     items: []const Button = &.{},
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
     styles: []const Button.Style = &.{.default},
-    /// 0 表示顺序导航并首尾回绕，指定列数后不回绕。
+    /// 0 表示顺序导航，指定列数后按布局导航。
     /// 单行或单列按顺序导航，网格中左右按行、上下按列遍历。
     columns: usize = 0,
+    /// 到达遍历顺序的首尾时，是否回绕到另一端。
+    /// ButtonGroup 默认关闭，Menu 默认开启。
+    wrap: ?bool = null,
     trigger: Click.Trigger = .release,
     /// 鼠标移入可用按钮或导航切换选中项时播放。
     hoverSound: ?zhu.audio.Ref = null,
@@ -1482,7 +1485,7 @@ pub const ButtonGroup = struct {
         std.debug.assert(index < count);
 
         const edge = if (back) 0 else last;
-        if (index == edge) return if (self.columns == 0) start else null;
+        if (index == edge) return if (self.wrap orelse false) start else null;
 
         if (!back) {
             if (index + step < count) return index + step;
@@ -1529,6 +1532,10 @@ pub const Menu = struct {
         if (nav.cancel) if (self.cancelEvent) |event| return event;
         opts.nav = nav;
         opts.selectOnHover = option.selectOnHover orelse true;
+
+        const wrap = self.buttons.wrap;
+        defer self.buttons.wrap = wrap;
+        if (wrap == null) self.buttons.wrap = true;
         return self.buttons.update(self.position, opts);
     }
 
