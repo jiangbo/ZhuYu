@@ -1277,8 +1277,8 @@ pub const ButtonGroup = struct {
     items: []const Button = &.{},
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
     styles: []const Button.Style = &.{.default},
-    /// 0 表示顺序导航，指定列数后按布局导航。
-    /// 单行或单列按顺序导航，网格中左右按行、上下按列遍历。
+    /// 0 表示四向顺序导航，1 表示仅上下，单行多列仅左右。
+    /// 网格中左右按行、上下按列遍历，可跨行或跨列。
     columns: usize = 0,
     /// 到达遍历顺序的首尾时，是否回绕到另一端。
     /// ButtonGroup 默认关闭，Menu 默认开启。
@@ -1517,15 +1517,17 @@ pub const ButtonGroup = struct {
     }
 
     fn selectByNav(self: *ButtonGroup, nav: Nav) void {
-        const count = self.items.len;
-        const linear = self.columns <= 1 or self.columns >= count;
-        const byRow = !linear and nav.left != nav.right;
-        const back = if (byRow) nav.left else nav.up or (linear and nav.left);
-        const next = if (byRow) nav.right else nav.down or (linear and nav.right);
-        if (back == next) return;
-
-        const step = if (linear or byRow) 1 else self.columns;
-        self.move(step, back);
+        if (self.columns == 0) {
+            const back = nav.up or nav.left;
+            const next = nav.down or nav.right;
+            if (back != next) self.move(1, back);
+            return;
+        }
+        if (self.columns > 1 and nav.left != nav.right) {
+            return self.move(1, nav.left);
+        }
+        const vertical = self.columns == 1 or self.columns < self.items.len;
+        if (vertical and nav.up != nav.down) self.move(self.columns, nav.up);
     }
 
     // step 为 1 时按行遍历，为列数时按列遍历。
