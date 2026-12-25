@@ -601,16 +601,20 @@ pub fn TextInputN(comptime capacity: usize) type {
             self.len = 0;
         }
 
-        /// 点击时获得焦点并返回 true。结束编辑的按键由调用方处理。
+        /// 本次成功插入或删除过字符时返回 true。结束编辑的按键由调用方处理。
         pub fn update(self: *Self, origin: Vector2) bool {
-            const clicked = self.click.update(self.rect.offset(origin), .release);
-            if (!self.focused()) {
-                if (clicked) self.focus();
-                return clicked;
-            }
-            const events = zhu.window.textEvents.items;
-            if (events.len == 0) return clicked;
+            // 先处理文字，避免刚获得焦点的输入框接收本帧已有的文字事件。
+            const changed = self.updateText();
+            if (self.click.update(self.rect.offset(origin), .release)) self.focus();
+            return changed;
+        }
 
+        fn updateText(self: *Self) bool {
+            if (!self.focused()) return false;
+            const events = zhu.window.textEvents.items;
+            if (events.len == 0) return false;
+
+            var changed = false;
             var count = std.unicode.utf8CountCodepoints(self.value()) catch unreachable;
             for (events) |event| switch (event) {
                 .backspace => {
@@ -620,15 +624,17 @@ pub fn TextInputN(comptime capacity: usize) type {
                         self.len -= 1;
                     }
                     count -= 1;
+                    changed = true;
                 },
                 .char => |cp| {
                     if (self.maxLength) |max| if (count >= max) continue;
                     const rest = self.storage[self.len..];
                     self.len += text.encodeCodepoint(rest, cp) orelse continue;
                     count += 1;
+                    changed = true;
                 },
             };
-            return clicked;
+            return changed;
         }
 
         pub fn draw(self: *const Self, origin: Vector2) void {
