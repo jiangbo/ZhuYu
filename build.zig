@@ -19,8 +19,6 @@ pub fn build(b: *std.Build) !void {
     const fontMode = b.option(FontMode, "font", "Font mode") orelse .static;
     // 仅切换 Linux 桌面后端，Android 和 Web 继续使用各自的默认后端。
     const gles = b.option(bool, "gles3", "Use GLES3 on Linux") orelse false;
-    // 默认按纹理绑定一个采样器，开启后允许实例分别选择过滤方式。
-    const samplers = b.option(bool, "samplers", "Use two samplers") orelse false;
     const trim = b.option(bool, "trim", "Enable image trimming") orelse false;
     const imgui = b.option(bool, "imgui", "Enable ImGui") orelse false;
     const action = b.option(std.Build.LazyPath, "action", "Action bindings zon");
@@ -32,7 +30,6 @@ pub fn build(b: *std.Build) !void {
     options.addOption(bool, "hasAtlas", atlasFile != null);
     options.addOption(bool, "hasI18n", i18nFile != null);
     options.addOption(FontMode, "font", fontMode);
-    options.addOption(bool, "samplers", samplers);
     options.addOption(bool, "trim", trim);
 
     // 参数读取完成后，统一计算平台和构建方式。
@@ -52,7 +49,12 @@ pub fn build(b: *std.Build) !void {
     sokolLibrary.lto = if (useLto) .full else .none;
     b.installArtifact(sokolLibrary);
     const sokolModule = sokolDep.module("sokol");
-    const shader = try createQuadShader(b, sokolDep, target.result, samplers);
+    const shdc = sokolDep.builder.dependency("shdc", .{});
+    const shader = try createShaderModule(b, sokolModule, shdc, target.result, .{
+        .name = "shader",
+        .input = "src/internal/quad.glsl",
+        .output = "quad.glsl.zig",
+    });
 
     const root = b.path("src/zhu.zig");
     const zhu = b.addModule("zhu", .{
@@ -195,24 +197,6 @@ pub fn createShader(
     const shdc = sokolModule.owner.dependency("shdc", .{});
     const target = zhu.resolved_target.?.result;
     return createShaderModule(b, sokolModule, shdc, target, options);
-}
-
-// 生成目标平台的着色器模块。
-fn createQuadShader(
-    b: *std.Build,
-    sokolDep: *std.Build.Dependency,
-    target: std.Target,
-    samplers: bool,
-) !*std.Build.Module {
-    const sokolModule = sokolDep.module("sokol");
-    const shdc = sokolDep.builder.dependency("shdc", .{});
-    var defines = [_][]const u8{"SAMPLERS"};
-    return createShaderModule(b, sokolModule, shdc, target, .{
-        .name = "shader",
-        .input = "src/internal/quad.glsl",
-        .output = "quad.glsl.zig",
-        .defines = if (samplers) &defines else null,
-    });
 }
 
 fn createShaderModule(

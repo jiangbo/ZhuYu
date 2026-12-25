@@ -78,7 +78,6 @@ const DrawCommand = struct {
     view: graphics.View = .{}, // 纹理视图，无纹理时为空。
     pipeline: graphics.Pipeline, // 本批次使用的流水线。
     camera: Camera, // 本批次的实际渲染相机快照。
-    filter: graphics.Filter, // 单采样器模式下使用的采样方式。
     uniformMask: u8, // 本批次使用的自定义参数槽位。
     size: Vector2, // 本批次绘制的逻辑尺寸。
 };
@@ -182,6 +181,7 @@ pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
 }
 
 /// null 恢复纹理或默认流水线。切换流水线会清除所有自定义参数，切回时需重新设置。
+/// 有纹理时，采样器槽位 0 固定为最近邻，槽位 1 固定为线性。
 pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
     const previous = currentPipeline;
     if (std.meta.eql(previous, pipeline)) return previous;
@@ -364,29 +364,22 @@ fn appendCommand(cmd: Command) void {
     };
 }
 
-fn ensureDraw(image: Image) *DrawCommand {
-    std.debug.assert(image.view.id != 0 or currentPipeline != null);
+fn ensureDraw(view: graphics.View) void {
+    std.debug.assert(view.id != 0 or currentPipeline != null);
     if (currentDraw()) |draw| {
-        if (same(draw.view, draw.filter, image)) return draw;
+        if (draw.view.id == view.id) return;
         draw.end = vertexCount();
     }
     const pip = currentPipeline orelse
-        graphics.getViewPipeline(image.view) orelse defaultPipeline;
+        graphics.getViewPipeline(view) orelse defaultPipeline;
     appendCommand(.{ .draw = .{
         .start = vertexCount(),
-        .view = image.view,
+        .view = view,
         .pipeline = pip,
         .uniformMask = activeUniformMask,
         .camera = alignCamera(viewState.camera),
-        .filter = image.filter,
         .size = viewState.size,
     } });
-    return currentDraw().?;
-}
-
-fn same(view: graphics.View, filter: graphics.Filter, image: Image) bool {
-    return view.id == image.view.id and
-        (options.samplers or filter == image.filter);
 }
 
 const Transform = struct {
@@ -424,7 +417,7 @@ pub fn vertexCount() u32 {
     return @intCast(graphics.vertex.count());
 }
 
-/// 复制当前命令中从 start 起的顶点，返回重放所需的视图和采样方式。
+/// 复制当前命令中从 start 起的顶点，返回重放所需的纹理视图。
 /// start 取自本帧的 vertexCount，out 长度为 vertexCount() - start。
 pub fn captureVertices(start: u32, out: []Vertex) Image {
     const end = vertexCount();
@@ -433,14 +426,15 @@ pub fn captureVertices(start: u32, out: []Vertex) Image {
     const draw = currentDraw().?;
     std.debug.assert(start >= draw.start);
     graphics.vertex.copy(start, out);
-    return .{ .view = draw.view, .filter = draw.filter };
+    return .{ .view = draw.view };
 }
 
 /// 在批次坐标中以原点为中心等比缩放，再平移并提交顶点。
+/// 仅使用 image.view，采样方式由每个顶点的 filter 决定。
 /// 通过 usePipeline 选择无纹理流水线后，可传入 Image.empty。
 /// 使用 batch 的顶点布局，默认投影参数可通过 useUniform 或 useUniformRef 覆盖。
 pub fn drawVertices(image: Image, items: []const Vertex, opt: ModifyOption) void {
-    _ = ensureDraw(image);
+    ensureDraw(image.view);
     const start = graphics.vertex.count();
     graphics.vertex.appendSlice(items);
     graphics.vertex.modify(start, start + items.len, opt);
@@ -565,7 +559,7 @@ fn drawBox(rect: Rect, radius: f32, option: ShapeOption) void {
         vertex.position = area.min.sub(t.source).mul(t.scale).add(t.target);
         vertex.size = area.size.mul(t.scale);
     }
-    _ = ensureDraw(whiteImage);
+    ensureDraw(whiteImage.view);
     graphics.vertex.append(vertex);
 }
 
@@ -641,7 +635,7 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
         if (vertex.uvRect.z == 0 or vertex.uvRect.w == 0) return;
         vertex.applyTrim(image);
     }
-    _ = ensureDraw(image);
+    ensureDraw(image.view);
     graphics.vertex.append(vertex);
 }
 
@@ -784,12 +778,8 @@ fn doDraw(
     bindings.vertex_buffer_offsets[0] = @intCast(cmd.start * @sizeOf(Vertex));
     if (cmd.view.id != 0) {
         bindings.views[0] = cmd.view;
-        if (options.samplers) {
-            bindings.samplers[0] = graphics.sampler.nearest;
-            bindings.samplers[1] = graphics.sampler.linear;
-        } else {
-            bindings.samplers[0] = graphics.sampler.get(cmd.filter);
-        }
+        bindings.samplers[0] = graphics.sampler.nearest;
+        bindings.samplers[1] = graphics.sampler.linear;
     }
 
     const projectionBit = @as(u8, 1) << shader.UB_vs_params;

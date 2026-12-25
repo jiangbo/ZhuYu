@@ -35,7 +35,7 @@ pub const Visual = union(enum) {
     /// 使用 zhu.batch.getCircleImage()，绘制前需提供圆形贴图。
     circle,
     image: Image,
-    /// 在生命周期内依次播放一次。帧必须使用同一图集和采样方式。
+    /// 在生命周期内依次播放一次。帧必须使用同一图集。
     frames: []const Image,
 };
 
@@ -258,7 +258,6 @@ pub const Emitter = struct {
             std.debug.assert(frames.len > 0);
             for (frames) |frame| {
                 std.debug.assert(frame.view.id == frames[0].view.id);
-                std.debug.assert(frame.filter == frames[0].filter);
             }
         }
         return .{ .buffer = buffer, .options = options, .prng = .init(seed) };

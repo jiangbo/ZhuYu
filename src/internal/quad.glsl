@@ -71,12 +71,8 @@ void main() {
 @fs fs
 
 layout(binding=0) uniform texture2DArray tex;
-#ifdef SAMPLERS
 layout(binding=0) uniform sampler nearestSmp;
 layout(binding=1) uniform sampler linearSmp;
-#else
-layout(binding=0) uniform sampler smp;
-#endif
 
 flat in vec4 color;
 flat in vec3 add_color;
@@ -112,16 +108,12 @@ void main() {
     }
 
     // 默认 quad 只采样视图的第 0 级 mip，无需计算导数。
-#ifdef SAMPLERS
     vec4 sampled;
     if (extra == 0u) {
         sampled = textureLod(sampler2DArray(tex, nearestSmp), uvw, 0.0);
     } else {
         sampled = textureLod(sampler2DArray(tex, linearSmp), uvw, 0.0);
     }
-#else
-    vec4 sampled = textureLod(sampler2DArray(tex, smp), uvw, 0.0);
-#endif
     frag_color = sampled * color + vec4(add_color * sampled.a, 0.0);
 }
 @end
@@ -129,11 +121,7 @@ void main() {
 @fs msdf_fs
 
 layout(binding=0) uniform texture2DArray tex;
-#ifdef SAMPLERS
 layout(binding=1) uniform sampler linearSmp;
-#else
-layout(binding=0) uniform sampler linearSmp;
-#endif
 
 flat in vec4 color;
 flat in vec3 add_color;

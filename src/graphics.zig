@@ -423,14 +423,6 @@ pub const sampler = struct {
             .wrap_v = .CLAMP_TO_EDGE,
         });
     }
-
-    // 返回过滤方式对应的采样器。
-    pub fn get(filter: Filter) sk.gfx.Sampler {
-        return switch (filter) {
-            .nearest => nearest,
-            .linear => linear,
-        };
-    }
 };
 
 pub const vertex = struct {
