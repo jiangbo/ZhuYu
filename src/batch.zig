@@ -182,6 +182,8 @@ pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
 
 /// null 恢复纹理或默认流水线。切换流水线会清除所有自定义参数，切回时需重新设置。
 /// 有纹理时，采样器槽位 0 固定为最近邻，槽位 1 固定为线性。
+/// 若启用期间调用 drawShape 提交 SDF 形状，自定义着色器需按 Vertex.sdf 区分实例。
+/// graphics.createQuadPipeline 创建的流水线已支持 SDF。
 pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
     const previous = currentPipeline;
     if (std.meta.eql(previous, pipeline)) return previous;
@@ -507,6 +509,8 @@ pub const RectOption = struct {
 };
 
 /// 绘制 Rect、Circle、RoundRect 或 Shape，目标均为轴对齐形状。
+/// 圆形、半径大于零的圆角矩形和同时有填充与描边的直角矩形使用 SDF 实例。
+/// 直角矩形仅填充或仅描边时使用白色纹理绘制。
 pub fn drawShape(shape: anytype, option: ShapeOption) void {
     switch (@TypeOf(shape)) {
         Rect => drawBox(shape, 0, option),

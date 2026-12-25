@@ -174,13 +174,17 @@ fn createShaderPipeline(shaderHandle: sk.gfx.Shader, blend: BlendState) Pipeline
 
 const Vector2 = math.Vector2;
 
-// 图片实例的顶点布局，由图形模块暂存、合批模块提交绘制。
+/// 图片与 SDF 形状共用的实例布局。sdf 为 true 时按以下规则读取字段。
+/// position 和 size 是批次坐标中的形状中心和尺寸，不含抗锯齿外扩。
+/// uvRect 依次存储原始形状的半宽、半高、圆角半径和内描边宽度。
+/// layer 为 0 时不裁剪。为 1 时，pivot 和 skew 分别是裁剪矩形的最小和最大坐标，
+/// 均以原始形状中心为原点，使用缩放前的局部单位。
+/// color 和 addColor 分别是填充色和边框色。filter、snap 和 radian 不参与绘制。
 pub const Vertex = extern struct {
     position: Vector2 = .zero, // 世界坐标中的固定变换中心。
     layer: u8 = 0, // 纹理数组层号，与标记共用一个 UBYTE4 属性。
     filter: Filter = .nearest, // 本实例的采样方式。
     snap: bool = false, // 是否对齐顶点到像素边界。
-    // SDF 用 uvRect 存半宽高、圆角和描边宽度。layer 为 1 时 pivot 和 skew 存局部裁剪上下界。
     sdf: bool = false,
     radian: f32 = 0, // 旋转弧度
     size: Vector2, // 缩放后的绘制尺寸。
