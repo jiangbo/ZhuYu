@@ -156,61 +156,6 @@ pub const TextPanel = struct {
     }
 };
 
-/// 控件共用的默认主题，可用于快速搭建未贴图的界面。
-pub const Theme = struct {
-    overlay: Color = .gray(0, 140),
-    panel: Paint = .{ .background = .rgb(32, 36, 44) },
-    text: Color = .white,
-    button: Button.Style = .{
-        .normal = .{
-            .paint = .{ .background = .rgb(56, 62, 74) },
-            .text = .{ .color = .white },
-        },
-        .hover = .{
-            .paint = .{ .background = .rgb(72, 80, 96) },
-            .text = .{ .color = .white },
-        },
-        .selected = .{
-            .paint = .{ .background = .rgb(56, 88, 136) },
-            .text = .{ .color = .white },
-        },
-        .pressed = .{
-            .paint = .{ .background = .rgb(42, 46, 56) },
-            .text = .{ .color = .white },
-        },
-        .disabled = .{
-            .paint = .{ .background = .rgb(40, 44, 52) },
-            .text = .{ .color = .gray(140, 255) },
-        },
-    },
-    textInput: TextInput.Style = .{
-        .paint = .{
-            .background = .rgb(36, 40, 50),
-            .border = .{ .color = .rgb(110, 124, 148) },
-        },
-        .focusBorder = .rgb(92, 168, 255),
-        .padding = .all(4),
-    },
-    slider: Slider.Style = .{
-        .track = .{ .background = .rgb(48, 52, 62) },
-        .fill = .{ .background = .rgb(92, 168, 255) },
-        .knob = .{ .background = .gray(230, 255) },
-        .knobHover = .{ .background = .white },
-        .knobPressed = .{ .background = .rgb(190, 220, 255) },
-        .trackRadius = 5,
-        .knobRadius = 5,
-    },
-    scrollBar: Scroll.Bar.Style = .{
-        .track = .{ .background = .rgb(36, 40, 50) },
-        .thumb = .{ .background = .rgb(110, 124, 148) },
-        .thumbHover = .{ .background = .rgb(150, 168, 198) },
-        .thumbPressed = .{ .background = .white },
-        .radius = 5,
-    },
-
-    pub const default: Theme = .{};
-};
-
 /// 管理画面淡出和淡入；遮罩绘制使用调用方的相机和渲染目标。
 pub const Fade = struct {
     pub const Event = enum { covered, clear };
@@ -320,6 +265,29 @@ pub const Button = struct {
         pressed: ?StateStyle = null,
         disabled: ?StateStyle = null,
 
+        pub const default: Style = .{
+            .normal = .{
+                .paint = .{ .background = .rgb(56, 62, 74) },
+                .text = .{ .color = .white },
+            },
+            .hover = .{
+                .paint = .{ .background = .rgb(72, 80, 96) },
+                .text = .{ .color = .white },
+            },
+            .selected = .{
+                .paint = .{ .background = .rgb(56, 88, 136) },
+                .text = .{ .color = .white },
+            },
+            .pressed = .{
+                .paint = .{ .background = .rgb(42, 46, 56) },
+                .text = .{ .color = .white },
+            },
+            .disabled = .{
+                .paint = .{ .background = .rgb(40, 44, 52) },
+                .text = .{ .color = .gray(140, 255) },
+            },
+        };
+
         pub fn get(self: *const Style, state: State) StateStyle {
             const hover = self.hover orelse self.normal;
             const selected = self.selected orelse hover;
@@ -369,7 +337,7 @@ pub const ClickButton = struct {
     label: text.Ref = .empty,
     /// 供调用方在悬停时读取，按钮不会自动绘制。
     hint: text.Ref = .empty,
-    style: Button.Style = Theme.default.button,
+    style: Button.Style = .default,
     /// 鼠标移入时播放，点击触发时优先播放点击音效。
     hoverSound: ?zhu.audio.Ref = null,
     clickSound: ?zhu.audio.Ref = null,
@@ -550,6 +518,15 @@ const TextInputStyle = struct {
     rightPadding: ?f32 = null,
     option: text.Option = .{},
     cursorHeight: ?f32 = null, // 默认使用文字行高。
+
+    pub const default: TextInputStyle = .{
+        .paint = .{
+            .background = .rgb(36, 40, 50),
+            .border = .{ .color = .rgb(110, 124, 148) },
+        },
+        .focusBorder = .rgb(92, 168, 255),
+        .padding = .all(4),
+    };
 };
 
 /// capacity 限制 UTF-8 字节数，maxLength 可另行限制码点数。
@@ -560,7 +537,7 @@ pub fn TextInputN(comptime capacity: usize) type {
         pub const Style = TextInputStyle;
 
         rect: Rect,
-        style: Style = Theme.default.textInput,
+        style: Style = .default,
         maxLength: ?usize = null, // 码点上限，字节容量由缓冲区决定。
 
         storage: [capacity]u8 = undefined,
@@ -731,6 +708,16 @@ pub const Slider = struct {
         knobPressed: ?Paint = null,
         trackRadius: f32 = 0,
         knobRadius: f32 = 0,
+
+        pub const default: Style = .{
+            .track = .{ .background = .rgb(48, 52, 62) },
+            .fill = .{ .background = .rgb(92, 168, 255) },
+            .knob = .{ .background = .gray(230, 255) },
+            .knobHover = .{ .background = .white },
+            .knobPressed = .{ .background = .rgb(190, 220, 255) },
+            .trackRadius = 5,
+            .knobRadius = 5,
+        };
     };
 
     // 轨道使用局部坐标，滑动方向上的长度必须大于手柄。
@@ -739,7 +726,7 @@ pub const Slider = struct {
     step: f32 = 0, // 比例步长，0 表示连续滑动，两个端点始终可选。
     axis: zhu.Axis = .horizontal,
     knobSize: ?Vector2 = null, // 缺省按轨道短边生成正方形手柄。
-    style: Style = Theme.default.slider,
+    style: Style = .default,
     drag: Drag = .{},
     dragOrigin: f32 = 0, // 按下时对应的手柄中心坐标。
     hoverFrame: ?u64 = null,
@@ -889,11 +876,19 @@ pub const Scroll = struct {
             thumbHover: ?Paint = null,
             thumbPressed: ?Paint = null,
             radius: f32 = 0,
+
+            pub const default: Style = .{
+                .track = .{ .background = .rgb(36, 40, 50) },
+                .thumb = .{ .background = .rgb(110, 124, 148) },
+                .thumbHover = .{ .background = .rgb(150, 168, 198) },
+                .thumbPressed = .{ .background = .white },
+                .radius = 5,
+            };
         };
 
         track: Rect,
         minLen: f32 = 24,
-        style: Style = Theme.default.scrollBar,
+        style: Style = .default,
     };
 
     const DragTrack = struct { track: Rect, thumb: Rect, travel: f32 };
@@ -1217,7 +1212,7 @@ pub const ButtonGroup = struct {
 
     items: []const Button = &.{},
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
-    styles: []const Button.Style = &.{Theme.default.button},
+    styles: []const Button.Style = &.{.default},
     /// 0 表示顺序导航并首尾回绕，指定列数后不回绕。
     /// 单行或单列按顺序导航，网格中左右按行、上下按列遍历。
     columns: usize = 0,
