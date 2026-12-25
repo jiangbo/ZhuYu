@@ -31,11 +31,19 @@ void main() {
 
     color = vec4(vertex_color.rgb * vertex_color.a, vertex_color.a);
     if (vertex_bytes.w != 0u) {
-        vec2 point = vertex_position + corner * vertex_scale;
+        // 按最终缩放将一个目标像素换算到形状局部坐标。零缩放的轴保持退化。
+        vec2 halfSize = vertex_texture.xy;
+        vec2 scale = vertex_scale / (2.0 * halfSize);
+        vec2 pixels = abs(scale * transform.xy * textureVec.zw);
+        vec2 margin = 1.0 / mix(pixels, vec2(1.0), equal(pixels, vec2(0.0)));
+        vec2 local = (corner * 2.0 - 1.0) * (halfSize + margin);
+        // 先外扩再裁剪，不相交时四边形退化。
+        if (vertex_bytes.x != 0u) {
+            local = clamp(local, vertex_pivot, vertex_skew);
+        }
+        vec2 point = vertex_position + local * scale;
         gl_Position = vec4(point * transform.xy + transform.zw, 0, 1);
-        // SDF 局部坐标以原形状中心为原点。负半宽与非负纹理层号区分。
-        vec2 local = vertex_pivot + corner * vertex_skew;
-        uvw = vec3(local, -vertex_texture.x);
+        uvw = vec3(local, -halfSize.x);
         add_color = vertex_texture.yzw;
         extra = packColor(vertex_add_color);
         return;

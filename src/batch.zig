@@ -538,26 +538,25 @@ fn drawBox(rect: Rect, radius: f32, option: ShapeOption) void {
         if (option.color.a == 0) return drawRectEdges(rect, border, option.clip);
     }
 
-    // 为抗锯齿外扩一个目标像素。裁剪只改变覆盖区域，保留原始距离场。
-    const scale = queryPixelScale().abs();
-    if (scale.x == 0 or scale.y == 0) return;
-    const margin = Vector2.one.div(scale);
-    var area = rect.pad(margin.neg());
-    if (option.clip) |clip| area = area.overlapArea(clip) orelse return;
-
+    // 保留原始形状和局部裁剪边界，重放时由顶点着色器按最终像素比例外扩。
+    const center = rect.center();
     var vertex = Vertex{
         .sdf = true,
-        .position = area.min,
-        .size = area.size,
-        .pivot = area.min.sub(rect.center()),
-        .skew = area.size,
+        .position = center,
+        .size = rect.size,
         .uvRect = .init(half.x, half.y, radius, width),
         .color = option.color,
         .addColor = border.color,
     };
+    if (option.clip) |clip| {
+        if (clip.size.x <= 0 or clip.size.y <= 0) return;
+        vertex.layer = 1;
+        vertex.pivot = clip.min.sub(center);
+        vertex.skew = clip.max().sub(center);
+    }
     if (localTransform) |t| {
-        vertex.position = area.min.sub(t.source).mul(t.scale).add(t.target);
-        vertex.size = area.size.mul(t.scale);
+        vertex.position = center.sub(t.source).mul(t.scale).add(t.target);
+        vertex.size = rect.size.mul(t.scale);
     }
     ensureDraw(whiteImage.view);
     graphics.vertex.append(vertex);

@@ -180,7 +180,8 @@ pub const Vertex = extern struct {
     layer: u8 = 0, // 纹理数组层号，与标记共用一个 UBYTE4 属性。
     filter: Filter = .nearest, // 本实例的采样方式。
     snap: bool = false, // 是否对齐顶点到像素边界。
-    sdf: bool = false, // SDF 复用 pivot、skew 和 uvRect 传递形状参数。
+    // SDF 用 uvRect 存半宽高、圆角和描边宽度。layer 为 1 时 pivot 和 skew 存局部裁剪上下界。
+    sdf: bool = false,
     radian: f32 = 0, // 旋转弧度
     size: Vector2, // 缩放后的绘制尺寸。
     pivot: Vector2 = .zero, // 固定中心在图片中的归一化位置。
