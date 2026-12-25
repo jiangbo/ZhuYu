@@ -926,6 +926,19 @@ pub const Scroll = struct {
         return @max(0, self.content - self.rect.size.axis(self.axis));
     }
 
+    /// 沿滚动轴以最小位移显示相对内容起点的矩形。
+    /// 目标大于视口时，尽量让目标覆盖视口。
+    pub fn reveal(self: *Scroll, local: Rect) void {
+        const start = local.min.axis(self.axis);
+        const end = local.max().axis(self.axis);
+        const length = self.rect.size.axis(self.axis);
+        const limit = end - length;
+        const min = @min(start, limit);
+        const max = @max(start, limit);
+        const offset = std.math.clamp(self.offset, min, max);
+        self.offset = std.math.clamp(offset, 0, self.maxOffset());
+    }
+
     /// 处理拖拽、点击和滚轮，返回滚动偏移是否变化。
     /// 独立认领触点的子控件先更新，使用 press() 的子控件后更新。
     pub fn update(self: *Scroll, origin: Vector2) bool {
