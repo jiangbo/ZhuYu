@@ -191,13 +191,17 @@ pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
 }
 
 /// 复制显式流水线的参数块（最多 48 字节），槽位 0～7。
+/// 参数不能为空，结构体须使用 extern 布局。调用方须保证布局与着色器一致。
 /// 设置槽位 0 会覆盖默认投影参数。
 /// 绘制前必须设置着色器需要的所有参数块。
 pub fn useUniform(slot: u3, params: anytype) void {
     std.debug.assert(currentPipeline != null);
-    const size = @sizeOf(@TypeOf(params));
-    const isPointer = @typeInfo(@TypeOf(params)) == .pointer;
-    if (isPointer) @compileError("pass pointers and slices to useUniformRef");
+    const T = @TypeOf(params);
+    if (@typeInfo(T) == .pointer) {
+        @compileError("pass pointers and slices to useUniformRef");
+    }
+    comptime checkUniform(T);
+    const size = @sizeOf(T);
     if (size > UniformCommand.capacity) @compileError("useUniformRef");
     var value = UniformCommand{ .slot = slot, .size = size };
     @memcpy(value.data[0..size], std.mem.asBytes(&params));
@@ -206,9 +210,21 @@ pub fn useUniform(slot: u3, params: anytype) void {
     activeUniformMask |= @as(u8, 1) << slot;
 }
 
-/// 槽位规则同 useUniform。借用的参数块指针或切片须保持有效且内容不变直到 flush 完成。
+fn checkUniform(comptime T: type) void {
+    if (@sizeOf(T) == 0) @compileError("uniform params cannot be empty");
+    switch (@typeInfo(T)) {
+        .@"struct" => |s| if (s.layout != .@"extern")
+            @compileError("uniform struct must be extern"),
+        .array => |a| checkUniform(a.child),
+        else => {},
+    }
+}
+
+/// 槽位和布局要求同 useUniform，不受 48 字节限制。
+/// 借用的参数块指针或切片须保持有效且内容不变直到 flush 完成。
 pub fn useUniformRef(slot: u3, params: anytype) void {
     std.debug.assert(currentPipeline != null);
+    comptime checkUniform(std.meta.Child(@TypeOf(params)));
     const data = sk.gfx.asRange(params);
     std.debug.assert(data.size != 0);
     endDrawCommand();
