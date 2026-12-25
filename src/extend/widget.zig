@@ -1220,8 +1220,8 @@ pub const ButtonGroup = struct {
     /// 鼠标移入可用按钮或导航切换选中项时播放。
     hoverSound: ?zhu.audio.Ref = null,
     clickSound: ?zhu.audio.Ref = null,
-    /// 拦截指针输入，跳过选择与触发。
-    disabled: []const usize = &.{},
+    /// 仅前 128 项可禁用。禁用项拦截指针输入，跳过选择与触发。
+    disabled: std.StaticBitSet(128) = .empty,
     /// 是否显示 selected 和 selectedHover，不影响选中项和导航。
     showSelected: bool = true,
     selected: ?usize = 0,
@@ -1439,9 +1439,14 @@ pub const ButtonGroup = struct {
         return if (hover) .hover else .normal;
     }
 
-    fn isDisabled(self: ButtonGroup, index: usize) bool {
-        for (self.disabled) |d| if (d == index) return true;
-        return false;
+    /// 修改前 128 项的禁用状态，不改变当前选中项。
+    pub fn setDisabled(self: *ButtonGroup, index: usize, value: bool) void {
+        self.disabled.setValue(index, value);
+    }
+
+    /// 超出位集范围的按钮始终可用。
+    pub fn isDisabled(self: ButtonGroup, index: usize) bool {
+        return index < self.disabled.capacity() and self.disabled.isSet(index);
     }
 
     fn selectByNav(self: *ButtonGroup, nav: Nav) void {
