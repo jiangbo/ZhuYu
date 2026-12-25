@@ -240,5 +240,15 @@ python3 "$patch_dir/verify.py"
 - 放置位置：作为语言层通用小工具放在 `src/internal/core.zig`（与 `enums` 同级），
   是否导出到 `src/zhu.zig` 视后续需要决定。
 
+## 15. Zig 的 `flate.Compress.init` 栈占用过高
+
+- Zig 0.17.1 在 `wasm32-emscripten` 的 ReleaseSafe 构建下，即使压缩器和窗口
+  都分配在堆上，`std.compress.flate.Compress.init` 仍会占用约 97 KiB 栈空间，
+  超过默认的 64 KiB，导致浏览器保存存档时崩溃。
+- `storage.writeSave` 默认关闭 zlib 压缩（`SaveOption.compress = false`）。
+  Web 端暂勿开启。读取时仍支持 ZLB0 压缩存档。
+- 跟踪 [Zig #38121](https://codeberg.org/ziglang/zig/issues/38121)。
+  上游修复后，在默认栈大小下验证 Web 端存档写入，再评估是否默认开启压缩。
+
 [ffmpeg-zig-version]: https://github.com/allyourcodebase/ffmpeg/blob/main/build.zig.zon
 [zig-cache-clean-report]: https://codeberg.org/ziglang/zig/issues/30193#issuecomment-10077444

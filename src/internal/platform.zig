@@ -382,6 +382,8 @@ pub const storage = struct {
     pub const SaveOption = struct {
         /// 由游戏解释，默认不区分版本。
         version: u32 = 0,
+        /// 仅在 zlib 压缩后更小时采用。小栈平台暂勿开启，见 Zig #38121。
+        compress: bool = false,
     };
 
     /// 带版本的存档，持有文件内容和读取时分配的数据。
@@ -445,7 +447,7 @@ pub const storage = struct {
         return .{ .value = value, .arena = save.arena };
     }
 
-    /// 整体压缩 ZSV0 标识、游戏版本和存档数据，仅在更小时采用，最后附加 CRC32。
+    /// 写入 ZSV0 标识、游戏版本和存档数据，文件末尾附加 CRC32。
     /// 字段和枚举成员按名称哈希匹配，改名或改变类型时由游戏迁移。
     pub fn writeSave(path: []const u8, value: anytype, option: SaveOption) !void {
         if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
@@ -454,6 +456,7 @@ pub const storage = struct {
         try output.writer.writeAll(saveMagic);
         try output.writer.writeInt(u32, option.version, .little);
         try bin.encodeSave(&output, value);
+        if (!option.compress) return writeChecked(path, &output);
 
         const raw = output.writer.buffered();
         var compressed = Writer.Allocating.init(gpa);
