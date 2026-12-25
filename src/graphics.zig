@@ -177,10 +177,10 @@ const Vector2 = math.Vector2;
 // 图片实例的顶点布局，由图形模块暂存、合批模块提交绘制。
 pub const Vertex = extern struct {
     position: Vector2 = .zero, // 世界坐标中的固定变换中心。
-    layer: u8 = 0, // 纹理数组层号，与保留字节共用一个 UBYTE4 属性。
+    layer: u8 = 0, // 纹理数组层号，与标记共用一个 UBYTE4 属性。
     filter: Filter = .nearest, // 本实例的采样方式。
     snap: bool = false, // 是否对齐顶点到像素边界。
-    reservedAfter: u8 = 0, // 保留字节，暂不分配用途。
+    sdf: bool = false, // SDF 复用 pivot、skew 和 uvRect 传递形状参数。
     radian: f32 = 0, // 旋转弧度
     size: Vector2, // 缩放后的绘制尺寸。
     pivot: Vector2 = .zero, // 固定中心在图片中的归一化位置。

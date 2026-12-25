@@ -478,40 +478,46 @@ pub fn drawLine(start: Vector2, end: Vector2, option: LineOption) void {
 }
 
 pub fn drawRectBorder(rect: math.Rect, option: LineOption) void {
-    const width = @min(option.width, @min(rect.size.x, rect.size.y) / 2);
-    const color = ShapeOption{ .color = option.color };
-    drawShape(Rect.init(rect.min, .xy(rect.size.x, width)), color); // 上
-    var start = rect.min.addY(rect.size.y - width);
-    drawShape(Rect.init(start, .xy(rect.size.x, width)), color); // 下
-    const size: Vector2 = .xy(width, rect.size.y - 2 * width);
-    drawShape(Rect.init(rect.min.addY(width), size), color); // 左
-    start = rect.min.addXY(rect.size.x - width, width);
-    drawShape(Rect.init(start, size), color); // 右
+    drawRectEdges(rect, option, null);
+}
+
+fn drawRectEdges(rect: Rect, line: LineOption, clip: ?Rect) void {
+    std.debug.assert(line.width >= 0);
+    const width = @min(line.width, @min(rect.size.x, rect.size.y) / 2);
+    if (width <= 0 or line.color.a == 0) return;
+    const paint = RectOption{ .color = line.color, .clip = clip };
+    const horizontal = Vector2.xy(rect.size.x, width);
+    const bottom = rect.min.addY(rect.size.y - width);
+    drawImageRect(whiteImage, .init(rect.min, horizontal), paint);
+    drawImageRect(whiteImage, .init(bottom, horizontal), paint);
+    const vertical = Vector2.xy(width, rect.size.y - 2 * width);
+    const left = rect.min.addY(width);
+    const right = left.addX(rect.size.x - width);
+    drawImageRect(whiteImage, .init(left, vertical), paint);
+    drawImageRect(whiteImage, .init(right, vertical), paint);
 }
 
 /// clip 与目标形状使用同一源坐标系，不参与形状布局计算。
 pub const ShapeOption = struct {
     color: Color = .white,
     clip: ?Rect = null,
+    /// 向内描边，独占边缘区域。全透明边框等同于无边框。
+    border: ?LineOption = null,
 };
 
-fn drawPiece(image: Image, dest: Rect, option: ShapeOption) void {
-    if (dest.size.x <= 0 or dest.size.y <= 0) return;
-    var part = graphics.Clipped{ .image = image, .rect = dest };
-    if (option.clip) |clip| part = image.clipTo(dest, clip) orelse return;
-
-    drawImage(part.image, part.rect.min, .{
-        .size = part.rect.size,
-        .color = option.color,
-    });
-}
+pub const RectOption = struct {
+    color: Color = .white,
+    addColor: Color = .all(0), // 加色规则同 Option.addColor。
+    snap: ?bool = null, // null 使用 batch 的默认设置。
+    clip: ?Rect = null,
+};
 
 /// 绘制 Rect、Circle、RoundRect 或 Shape，目标均为轴对齐形状。
 pub fn drawShape(shape: anytype, option: ShapeOption) void {
     switch (@TypeOf(shape)) {
-        Rect => drawImageRect(whiteImage, shape, option),
-        math.Circle => drawImageRect(circleImage, shape.toRect(), option),
-        math.RoundRect => drawRoundRect(shape, option),
+        Rect => drawBox(shape, 0, option),
+        math.Circle => drawBox(shape.toRect(), shape.radius, option),
+        math.RoundRect => drawBox(shape.rect, shape.radius, option),
         math.Shape => switch (shape) {
             inline else => |s| drawShape(s, option),
         },
@@ -519,60 +525,51 @@ pub fn drawShape(shape: anytype, option: ShapeOption) void {
     }
 }
 
-fn drawRoundRect(shape: math.RoundRect, option: ShapeOption) void {
-    const rect = shape.rect;
-    const diameter = @min(rect.size.x, rect.size.y);
-    if (diameter <= 0) return;
-    const radius = shape.radius;
-    std.debug.assert(radius >= 0 and radius <= diameter * 0.5);
-    if (radius == 0) return drawPiece(whiteImage, rect, option);
-    if (radius * 2 == diameter) {
-        if (rect.size.x == rect.size.y) {
-            return drawPiece(circleImage, rect, option);
+fn drawBox(rect: Rect, radius: f32, option: ShapeOption) void {
+    std.debug.assert(!flushed);
+    if (rect.size.x <= 0 or rect.size.y <= 0) return;
+    const half = rect.size.scale(0.5);
+    std.debug.assert(radius >= 0 and radius <= @min(half.x, half.y));
+    const border = option.border orelse LineOption{ .width = 0 };
+    std.debug.assert(border.width >= 0);
+    const width = if (border.color.a == 0) 0 else border.width;
+    if (width == 0 and option.color.a == 0) return;
+
+    if (radius == 0) {
+        if (width == 0) {
+            const paint = RectOption{ .color = option.color, .clip = option.clip };
+            return drawImageRect(whiteImage, rect, paint);
         }
-        const axis: Vector2 = if (rect.size.x > rect.size.y) .xy(1, 0) else .xy(0, 1);
-        const halfAxis = axis.scale(0.5);
-        const sourceSize = circleImage.size.mul(Vector2.one.sub(halfAxis));
-        const capOffset = halfAxis.scale(diameter);
-        const capSize = Vector2.all(diameter).sub(capOffset);
-        const middleSize = rect.size.sub(axis.scale(diameter));
-        const end = rect.min.add(axis.mul(rect.size).sub(capOffset));
-        const first = circleImage.sub(.init(.zero, sourceSize));
-        const last = circleImage.sub(.init(sourceSize.mul(axis), sourceSize));
-        const middle = Rect.init(rect.min.add(capOffset), middleSize);
-        drawPiece(first, .init(rect.min, capSize), option);
-        drawPiece(whiteImage, middle, option);
-        drawPiece(last, .init(end, capSize), option);
-        return;
+        // 空心矩形只提交四条边，避免整个内部区域执行片元着色器。
+        if (option.color.a == 0) return drawRectEdges(rect, border, option.clip);
     }
 
-    const half = circleImage.size.scale(0.5);
-    const corner = Vector2.all(radius);
-    const min = rect.min;
-    const end = rect.max().sub(.all(radius));
+    // 为抗锯齿外扩一个目标像素。裁剪只改变覆盖区域，保留原始距离场。
+    const scale = queryPixelScale().abs();
+    if (scale.x == 0 or scale.y == 0) return;
+    const margin = Vector2.one.div(scale);
+    var area = rect.pad(margin.neg());
+    if (option.clip) |clip| area = area.overlapArea(clip) orelse return;
 
-    const corners = [_]struct { src: Vector2, pos: Vector2 }{
-        .{ .src = .zero, .pos = min },
-        .{ .src = .xy(half.x, 0), .pos = .xy(end.x, min.y) },
-        .{ .src = .xy(0, half.y), .pos = .xy(min.x, end.y) },
-        .{ .src = half, .pos = end },
+    var vertex = Vertex{
+        .sdf = true,
+        .position = area.min,
+        .size = area.size,
+        .pivot = area.min.sub(rect.center()),
+        .skew = area.size,
+        .uvRect = .init(half.x, half.y, radius, width),
+        .color = option.color,
+        .addColor = border.color,
     };
-    for (corners) |part| {
-        const image = circleImage.sub(.init(part.src, half));
-        drawPiece(image, .init(part.pos, corner), option);
+    if (localTransform) |t| {
+        vertex.position = area.min.sub(t.source).mul(t.scale).add(t.target);
+        vertex.size = area.size.mul(t.scale);
     }
-
-    const midW = rect.size.x - radius * 2;
-    const midH = rect.size.y - radius * 2;
-    const fills = [_]Rect{
-        .init(min.addX(radius), .xy(midW, radius)),
-        .init(min.addY(radius), .xy(rect.size.x, midH)),
-        .init(.xy(min.x + radius, end.y), .xy(midW, radius)),
-    };
-    for (fills) |dest| drawPiece(whiteImage, dest, option);
+    _ = ensureDraw(whiteImage);
+    graphics.vertex.append(vertex);
 }
 
-pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: ShapeOption) void {
+pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: RectOption) void {
     if (rect.size.x <= 0 or rect.size.y <= 0) return;
 
     const border = nine.patch.min.add(nine.patch.max);
@@ -595,14 +592,23 @@ pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: ShapeOption) void 
             const srcMax = Vector2.xy(src[col + 1].x, src[row + 1].y);
             const image = nine.image.sub(.fromMax(srcMin, srcMax));
             const dest = Rect.init(rect.min.add(dstMin), size);
-            drawPiece(image, dest, option);
+            drawImageRect(image, dest, option);
         }
     }
 }
 
 /// 按轴对齐目标矩形绘制图片，clip 与 rect 使用同一源坐标系。
-pub fn drawImageRect(image: Image, rect: Rect, option: ShapeOption) void {
-    drawPiece(image, rect, option);
+pub fn drawImageRect(image: Image, rect: Rect, option: RectOption) void {
+    if (rect.size.x <= 0 or rect.size.y <= 0) return;
+    var part = graphics.Clipped{ .image = image, .rect = rect };
+    if (option.clip) |clip| part = image.clipTo(rect, clip) orelse return;
+
+    drawImage(part.image, part.rect.min, .{
+        .size = part.rect.size,
+        .color = option.color,
+        .addColor = option.addColor,
+        .snap = option.snap,
+    });
 }
 
 // 使用当前局部相机绘制图片，未设置时直接使用批次坐标。

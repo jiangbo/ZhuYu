@@ -5,7 +5,7 @@ layout(binding=0) uniform vs_params {
 };
 
 in vec2 vertex_position; // 世界坐标中的固定变换中心
-in uvec4 vertex_bytes; // x 为层号，y 为采样方式，z 为像素对齐开关，w 保留，不归一化。
+in uvec4 vertex_bytes; // x 为层号，y 为采样方式，z 为像素对齐开关，w 为 SDF 标记，不归一化。
 in float vertex_radian; // 旋转的弧度
 in vec2 vertex_scale; // 缩放后的绘制尺寸
 in vec2 vertex_pivot; // 缩放、斜切和旋转共用的中心，归一化坐标
@@ -14,16 +14,32 @@ in vec4 vertex_color; // 乘色
 in vec4 vertex_add_color; // 加色
 in vec2 vertex_skew; // 斜切弧度，分别改变两条局部轴的方向。
 
-out vec4 color;
-out vec3 add_color;
+flat out vec4 color;
+flat out vec3 add_color;
 out vec3 uvw;
-#ifdef SAMPLERS
-flat out uint filterMode;
-#endif
+flat out uint extra;
+
+// GLSL ES 3.00 / WebGL 2 缺少 packUnorm4x8，统一用位移打包 RGBA8。
+uint packColor(vec4 value) {
+    uvec4 c = uvec4(round(value * 255.0));
+    return c.r | (c.g << 8) | (c.b << 16) | (c.a << 24);
+}
 
 void main() {
     // 顶点
     vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1 & 1);
+
+    color = vec4(vertex_color.rgb * vertex_color.a, vertex_color.a);
+    if (vertex_bytes.w != 0u) {
+        vec2 point = vertex_position + corner * vertex_scale;
+        gl_Position = vec4(point * transform.xy + transform.zw, 0, 1);
+        // SDF 局部坐标以原形状中心为原点。负半宽与非负纹理层号区分。
+        vec2 local = vertex_pivot + corner * vertex_skew;
+        uvw = vec3(local, -vertex_texture.x);
+        add_color = vertex_texture.yzw;
+        extra = packColor(vertex_add_color);
+        return;
+    }
 
     // 以固定中心为原点生成四角，再应用绘制尺寸。
     vec2 scaled = (corner - vertex_pivot) * vertex_scale;
@@ -43,16 +59,12 @@ void main() {
     }
     gl_Position = vec4(clip, 0, 1);
 
-    // 外部颜色保持普通 RGBA，这里转为预乘颜色。
-    color = vec4(vertex_color.rgb * vertex_color.a, vertex_color.a);
     // 加色只增加 RGB，不增加遮挡背景的 Alpha，强度由自己的 Alpha 控制。
     // 不乘 vertex_color.a：它为零时仍能加色，实现只变亮、不遮挡背景的效果。
     add_color = vertex_add_color.rgb * vertex_add_color.a;
     vec2 uv = vertex_texture.xy + corner * vertex_texture.zw;
     uvw = vec3(uv * textureVec.xy, float(vertex_bytes.x));
-#ifdef SAMPLERS
-    filterMode = vertex_bytes.y;
-#endif
+    extra = vertex_bytes.y;
 }
 @end
 
@@ -66,19 +78,43 @@ layout(binding=1) uniform sampler linearSmp;
 layout(binding=0) uniform sampler smp;
 #endif
 
-in vec4 color;
-in vec3 add_color;
+flat in vec4 color;
+flat in vec3 add_color;
 in vec3 uvw;
-#ifdef SAMPLERS
-flat in uint filterMode;
-#endif
+flat in uint extra;
 out vec4 frag_color;
 
+// GLSL ES 3.00 / WebGL 2 缺少 unpackUnorm4x8。
+vec4 unpackColor(uint value) {
+    uvec4 c = uvec4(value) >> uvec4(0, 8, 16, 24);
+    return vec4(c & 255u) / 255.0;
+}
+
+float sdRoundedBox(vec2 p, vec2 halfSize, float radius) {
+    vec2 q = abs(p) - halfSize + radius;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
+}
+
 void main() {
+    // 在分支前求导，保证相邻片元处于一致控制流。
+    vec2 halfSize = vec2(-uvw.z, add_color.x);
+    float d = sdRoundedBox(uvw.xy, halfSize, add_color.y);
+    float aa = max(fwidth(d), 0.0001);
+    if (uvw.z < 0.0) {
+        float width = add_color.z;
+        float outer = clamp(0.5 - d / aa, 0.0, 1.0);
+        float inner = clamp(0.5 - (d + width) / aa, 0.0, 1.0);
+        vec4 edge = unpackColor(extra);
+        edge.rgb *= edge.a;
+        // 边框独占内侧边缘，半透明边框不与填充色叠加。
+        frag_color = color * inner + edge * (outer - inner);
+        return;
+    }
+
     // 默认 quad 只采样视图的第 0 级 mip，无需计算导数。
 #ifdef SAMPLERS
     vec4 sampled;
-    if (filterMode == 0u) {
+    if (extra == 0u) {
         sampled = textureLod(sampler2DArray(tex, nearestSmp), uvw, 0.0);
     } else {
         sampled = textureLod(sampler2DArray(tex, linearSmp), uvw, 0.0);
@@ -99,12 +135,10 @@ layout(binding=1) uniform sampler linearSmp;
 layout(binding=0) uniform sampler linearSmp;
 #endif
 
-in vec4 color;
-in vec3 add_color;
+flat in vec4 color;
+flat in vec3 add_color;
 in vec3 uvw;
-#ifdef SAMPLERS
-flat in uint filterMode;
-#endif
+flat in uint extra;
 out vec4 frag_color;
 
 float median(float red, float green, float blue) {

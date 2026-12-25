@@ -10,28 +10,40 @@ const Vector2 = zhu.Vector2;
 const Rect = zhu.Rect;
 const Color = zhu.Color;
 
-/// 控件共用的视觉填充，支持纯色、图片、图集子区域和九宫格。
+/// 控件共用的背景、图片和内边框。图片可取图集子区域或九宫格。
 pub const Paint = struct {
     background: ?Color = null, // 绘制在图片下方的纯色填充。
     image: ?zhu.Image.Ref = null,
     color: Color = .white, // 图片乘色，不影响背景。
     source: ?Rect = null,
     patch: ?zhu.NineImage.Patch = null,
+    border: ?batch.LineOption = null,
 
     /// clip 与 shape 使用同一源坐标系。
     pub fn draw(self: Paint, shape: zhu.Shape, clip: ?Rect) void {
         const rect = shape.toRect();
         if (rect.size.x <= 0 or rect.size.y <= 0) return;
-        if (self.background) |color| {
-            batch.drawShape(shape, .{ .color = color, .clip = clip });
+        var fill = self.background;
+        if (zhu.Image.fromRef(self.image)) |image| {
+            if (self.background) |color| {
+                batch.drawShape(shape, .{ .color = color, .clip = clip });
+            }
+            const part = if (self.source) |source| image.sub(source) else image;
+            const option = batch.RectOption{ .color = self.color, .clip = clip };
+            if (self.patch) |patch| {
+                batch.drawNine(.init(part, patch), rect, option);
+            } else {
+                batch.drawImageRect(part, rect, option);
+            }
+            fill = null;
         }
-        var image = zhu.Image.fromRef(self.image) orelse return;
-        if (self.source) |source| image = image.sub(source);
-        const option = batch.ShapeOption{ .color = self.color, .clip = clip };
-        if (self.patch) |patch| {
-            return batch.drawNine(.init(image, patch), rect, option);
-        }
-        batch.drawImageRect(image, rect, option);
+        // 纯色填充与描边一起绘制；有图片时仅在最上层绘制边框。
+        if (fill == null and self.border == null) return;
+        batch.drawShape(shape, .{
+            .color = fill orelse .all(0),
+            .border = self.border,
+            .clip = clip,
+        });
     }
 };
 
@@ -102,7 +114,6 @@ pub const TextPanel = struct {
     position: Vector2 = .zero,
     size: Vector2,
     paint: Paint = .{},
-    border: ?Color = null,
     padding: Vector2 = .zero,
     spacing: f32 = 0, // 段间距，自动换行时仍使用字体行高。
     option: text.Option = .{}, // 单段文字样式。
@@ -140,7 +151,6 @@ pub const TextPanel = struct {
         const area = rect.pad(self.padding);
         std.debug.assert(area.size.x >= 0 and area.size.y >= 0);
         self.paint.draw(.{ .rect = rect }, null);
-        if (self.border) |color| batch.drawRectBorder(rect, .{ .color = color });
         if (area.size.x == 0 or area.size.y == 0) return null;
         return area;
     }
@@ -174,8 +184,10 @@ pub const Theme = struct {
         },
     },
     textInput: TextInput.Style = .{
-        .paint = .{ .background = .rgb(36, 40, 50) },
-        .border = .rgb(110, 124, 148),
+        .paint = .{
+            .background = .rgb(36, 40, 50),
+            .border = .{ .color = .rgb(110, 124, 148) },
+        },
         .focusBorder = .rgb(92, 168, 255),
         .padding = .all(4),
     },
@@ -533,7 +545,6 @@ var activeInput: ?*const anyopaque = null;
 
 const TextInputStyle = struct {
     paint: Paint = .{},
-    border: ?Color = null,
     focusBorder: ?Color = null,
     padding: Vector2 = .zero,
     rightPadding: ?f32 = null,
@@ -624,10 +635,15 @@ pub fn TextInputN(comptime capacity: usize) type {
         pub fn draw(self: *const Self, origin: Vector2) void {
             const box = self.rect.offset(origin);
             const style = &self.style;
-            style.paint.draw(.{ .rect = box }, null);
-            const focusedBorder = style.focusBorder orelse style.border;
-            const edge = if (self.focused()) focusedBorder else style.border;
-            if (edge) |color| batch.drawRectBorder(box, .{ .color = color });
+            var paint = style.paint;
+            if (self.focused()) {
+                if (style.focusBorder) |color| {
+                    var border = paint.border orelse batch.LineOption{};
+                    border.color = color;
+                    paint.border = border;
+                }
+            }
+            paint.draw(.{ .rect = box }, null);
 
             const previous = batch.queryViewState().scissor;
             var clip = box;
@@ -1070,7 +1086,6 @@ pub const Tooltip = struct {
     offset: Vector2 = .zero,
     minSize: Vector2 = .zero,
     paint: Paint = .{},
-    border: ?Color = null,
     padding: Vector2 = .zero,
     spacing: f32 = 0, // 段间距，不影响段内换行。
     maxWidth: f32 = std.math.floatMax(f32), // 文字最大宽度，不含内边距。
@@ -1087,7 +1102,6 @@ pub const Tooltip = struct {
         const size = padded(measured, self.padding).max(self.minSize);
         const rect = Rect.init(self.position(anchor, size), size);
         self.paint.draw(.{ .rect = rect }, null);
-        if (self.border) |color| batch.drawRectBorder(rect, .{ .color = color });
         text.drawLinesIn(lines, rect.pad(self.padding), opt);
     }
 
