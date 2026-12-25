@@ -26,6 +26,7 @@ pub const time = struct {
 pub const batch = batchMod;
 pub const camera = cameraMod;
 pub const storage = platform.storage;
+pub const save = platform.save;
 pub const window = windowMod;
 
 const assetsMod = @import("assets.zig");
@@ -379,6 +380,7 @@ test "compile zhu modules" {
     std.testing.refAllDecls(extend.widget);
     std.testing.refAllDecls(graphicsMod);
     std.testing.refAllDecls(storage);
+    std.testing.refAllDecls(save);
     std.testing.refAllDecls(text);
     std.testing.refAllDecls(touchMod);
     std.testing.refAllDecls(assetsMod);

@@ -126,7 +126,7 @@ pub const storage = struct {
         };
     }
 
-    pub fn readAll(gpa: Allocator, path: []const u8) ![]u8 {
+    pub fn read(gpa: Allocator, path: []const u8) ![]u8 {
         var buf: [4096]u8 = undefined;
         var keyBuffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const pathKey = key(&keyBuffer, path);
@@ -143,13 +143,13 @@ pub const storage = struct {
         };
     }
 
-    pub fn writeAll(path: []const u8, content: []const u8) !void {
+    pub fn write(path: []const u8, content: []const u8) !void {
         var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         try save(key(&buf, path), content);
     }
 
     fn key(buf: []u8, path: []const u8) [:0]u8 {
-        if (dataName.len == 0) @panic("set a storage name in zhu.setup");
+        std.debug.assert(dataName.len > 0);
         return core.formatZ(buf, "{s}/{s}", .{ dataName, path });
     }
 

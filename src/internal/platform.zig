@@ -10,7 +10,10 @@ const android = @import("android.zig");
 
 const Init = std.process.Init;
 const Io = std.Io;
+const Reader = Io.Reader;
+const Writer = Io.Writer;
 const Allocator = std.mem.Allocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const assert = std.debug.assert;
 const print = core.format;
 
@@ -237,18 +240,14 @@ pub fn readFile(allocator: Allocator, dir: ?Io.Dir, path: [:0]const u8) ![]u8 {
 
 /// 用户数据存储，目录按应用区分，由 zhu.setup 的 storage 选项初始化。
 pub const storage = struct {
-    const Reader = std.Io.Reader;
-    const Writer = std.Io.Writer;
-    const ArenaAllocator = std.heap.ArenaAllocator;
-
     // 初始化时复制路径，避免保存启动环境变量中的借用切片。
-    var pathBuffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var pathBuffer: [Io.Dir.max_path_bytes]u8 = undefined;
     var dataPath: []const u8 = "";
 
-    fn openOrCreateDir(create: bool) !std.Io.Dir {
-        if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
-        if (create) return std.Io.Dir.cwd().createDirPathOpen(io, dataPath, .{});
-        return std.Io.Dir.openDirAbsolute(io, dataPath, .{});
+    fn openOrCreateDir(create: bool) !Io.Dir {
+        assert(dataPath.len > 0);
+        if (create) return Io.Dir.cwd().createDirPathOpen(io, dataPath, .{});
+        return Io.Dir.openDirAbsolute(io, dataPath, .{});
     }
 
     /// 检查用户数据文件是否存在，路径相对于存储目录。
@@ -273,16 +272,16 @@ pub const storage = struct {
     }
 
     /// 读取完整用户数据，由调用者释放返回的内存。
-    pub fn readAll(gpa_: Allocator, path: []const u8) ![]u8 {
-        if (isWeb) return web.storage.readAll(gpa_, path);
+    pub fn read(gpa_: Allocator, path: []const u8) ![]u8 {
+        if (isWeb) return web.storage.read(gpa_, path);
         const dir = try openOrCreateDir(false);
         defer dir.close(io);
         return dir.readFileAlloc(io, path, gpa_, .unlimited);
     }
 
     /// 原子替换用户数据，首次写入时创建存储目录和文件所在的子目录。
-    pub fn writeAll(path: []const u8, content: []const u8) !void {
-        if (isWeb) return web.storage.writeAll(path, content);
+    pub fn write(path: []const u8, content: []const u8) !void {
+        if (isWeb) return web.storage.write(path, content);
         const dir = try openOrCreateDir(true);
         defer dir.close(io);
         var atomicFile = try dir.createFileAtomic(io, path, .{
@@ -294,7 +293,10 @@ pub const storage = struct {
         try atomicFile.file.sync(io);
         try atomicFile.replace(io);
     }
+};
 
+/// 使用 ZSV0 格式持久化用户数据，路径相对于 storage 目录。
+pub const save = struct {
     fn checkedContent(content: []const u8) ![]const u8 {
         const size = @sizeOf(u32);
         if (content.len < size) return error.InvalidData;
@@ -308,18 +310,14 @@ pub const storage = struct {
     fn writeChecked(path: []const u8, output: *Writer.Allocating) !void {
         const crc = std.hash.Crc32.hash(output.writer.buffered());
         try output.writer.writeInt(u32, crc, .little);
-        try writeAll(path, output.writer.buffered());
+        try storage.write(path, output.writer.buffered());
     }
 
     /// 读取不含动态数据的值，无需释放；含切片或 ArrayList 时使用 readArena。
     pub fn readValue(comptime T: type, path: []const u8) !T {
         comptime checkValue(T);
-        const data = try readAll(gpa, path);
-        defer gpa.free(data);
-        const content = try checkedContent(data);
-
         var buffer = std.heap.FixedBufferAllocator.init(&.{});
-        return bin.decode(content, T, buffer.allocator());
+        return decode(T, path, buffer.allocator());
     }
 
     fn checkValue(comptime T: type) void {
@@ -333,6 +331,18 @@ pub const storage = struct {
         }
     }
 
+    fn createArena() !*ArenaAllocator {
+        const arena = try gpa.create(ArenaAllocator);
+        arena.* = ArenaAllocator.init(gpa);
+        return arena;
+    }
+
+    fn destroyArena(arena: *ArenaAllocator) void {
+        const allocator = arena.child_allocator;
+        arena.deinit();
+        allocator.destroy(arena);
+    }
+
     /// 读取结果拥有所有切片数据，使用结束后调用 deinit，切片随之失效。
     /// 读取的 ArrayList 由 arena 管理，扩容时应使用 arena 的分配器。
     pub fn Loaded(comptime T: type) type {
@@ -341,45 +351,14 @@ pub const storage = struct {
             arena: *ArenaAllocator,
 
             pub fn deinit(self: @This()) void {
-                const gpa_ = self.arena.child_allocator;
-                self.arena.deinit();
-                gpa_.destroy(self.arena);
+                destroyArena(self.arena);
             }
         };
     }
 
-    /// 使用 arena 读取二进制存档，使用结束后调用 deinit。
-    /// 读取前校验字段类型的顺序和递归结构，字段名不参与校验。
-    pub fn readArena(comptime T: type, path: []const u8) !Loaded(T) {
-        const data = try readAll(gpa, path);
-        defer gpa.free(data);
-        const content = try checkedContent(data);
-
-        const arena = try gpa.create(ArenaAllocator);
-        errdefer gpa.destroy(arena);
-        arena.* = ArenaAllocator.init(gpa);
-        errdefer arena.deinit();
-
-        const value = try bin.decode(content, T, arena.allocator());
-        return .{ .value = value, .arena = arena };
-    }
-
-    /// 写入 ZBN0 标识、结构 hash 和二进制数据，文件末尾附加 CRC32。
-    /// 数值使用小端序。
-    /// 切片先写入 u64 长度。
-    /// 支持 void、数值、布尔、枚举、可选值、数组、向量、结构体、带标签联合和切片。
-    /// ArrayList 只保存元素，读取后容量等于元素数量。
-    pub fn writeValue(path: []const u8, value: anytype) !void {
-        if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
-        var output = Writer.Allocating.init(gpa);
-        defer output.deinit();
-        try bin.encode(&output.writer, value);
-        try writeChecked(path, &output);
-    }
-
     const saveMagic = "ZSV0";
 
-    pub const SaveOption = struct {
+    pub const Option = struct {
         /// 由游戏解释，默认不区分版本。
         version: u32 = 0,
         /// 仅在 zlib 压缩后更小时采用。小栈平台暂勿开启，见 Zig #38121。
@@ -387,7 +366,7 @@ pub const storage = struct {
     };
 
     /// 带版本的存档，持有文件内容和读取时分配的数据。
-    pub const Save = struct {
+    pub const File = struct {
         version: u32,
         content: []const u8,
         arena: *ArenaAllocator,
@@ -395,19 +374,17 @@ pub const storage = struct {
         /// 跳过未知字段，缺失字段使用声明的默认值，缺少必填字段时报错。
         /// 每次从数据区开头读取，返回值中的切片在 deinit 后失效。
         /// 读取的 ArrayList 由 arena 管理，扩容时应使用 arena 的分配器。
-        pub fn read(self: *Save, comptime T: type) !T {
+        pub fn read(self: *File, comptime T: type) !T {
             return bin.decodeSave(self.content, T, self.arena.allocator());
         }
 
-        pub fn deinit(self: Save) void {
-            const gpa_ = self.arena.child_allocator;
-            self.arena.deinit();
-            gpa_.destroy(self.arena);
+        pub fn deinit(self: File) void {
+            destroyArena(self.arena);
         }
     };
 
-    fn readSaveContent(path: []const u8, allocator: Allocator) ![]const u8 {
-        const data = try readAll(gpa, path);
+    fn readContent(path: []const u8, allocator: Allocator) ![]const u8 {
+        const data = try storage.read(gpa, path);
         defer gpa.free(data);
         const content = try checkedContent(data);
         if (!std.mem.startsWith(u8, content, bin.zlibMagic)) {
@@ -419,38 +396,41 @@ pub const storage = struct {
     }
 
     /// 校验并按需解压存档，解析文件头，由游戏按版本选择读取类型。
-    pub fn openSave(path: []const u8) !Save {
-        if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
-        const arena = try gpa.create(ArenaAllocator);
-        errdefer gpa.destroy(arena);
-        arena.* = ArenaAllocator.init(gpa);
-        errdefer arena.deinit();
+    pub fn open(path: []const u8) !File {
+        const arena = try createArena();
+        errdefer destroyArena(arena);
+        const content = try readContent(path, arena.allocator());
+        const version, const payload = try parseHeader(content);
+        return .{ .version = version, .content = payload, .arena = arena };
+    }
 
-        const content = try readSaveContent(path, arena.allocator());
+    fn parseHeader(content: []const u8) !struct { u32, []const u8 } {
         var reader = Reader.fixed(content);
         const magic = try reader.take(saveMagic.len);
         if (!std.mem.eql(u8, magic, saveMagic)) return error.InvalidData;
         const version = try reader.takeInt(u32, .little);
-        return .{
-            .version = version,
-            .content = content[reader.seek..],
-            .arena = arena,
-        };
+        return .{ version, content[reader.seek..] };
     }
 
-    /// 直接按 T 读取，忽略游戏版本。需要按版本迁移时使用 openSave。
+    fn decode(comptime T: type, path: []const u8, allocator: Allocator) !T {
+        const content = try readContent(path, gpa);
+        defer gpa.free(content);
+        _, const payload = try parseHeader(content);
+        return bin.decodeSave(payload, T, allocator);
+    }
+
+    /// 直接按 T 读取，忽略游戏版本。需要按版本迁移时使用 open。
     /// 结果拥有解码数据，使用结束后调用 deinit。
-    pub fn readSave(comptime T: type, path: []const u8) !Loaded(T) {
-        var save = try openSave(path);
-        errdefer save.deinit();
-        const value = try save.read(T);
-        return .{ .value = value, .arena = save.arena };
+    pub fn readArena(comptime T: type, path: []const u8) !Loaded(T) {
+        const arena = try createArena();
+        errdefer destroyArena(arena);
+        const value = try decode(T, path, arena.allocator());
+        return .{ .value = value, .arena = arena };
     }
 
     /// 写入 ZSV0 标识、游戏版本和存档数据，文件末尾附加 CRC32。
     /// 字段和枚举成员按名称哈希匹配，改名或改变类型时由游戏迁移。
-    pub fn writeSave(path: []const u8, value: anytype, option: SaveOption) !void {
-        if (dataPath.len == 0) @panic("set a storage name in zhu.setup");
+    pub fn write(path: []const u8, value: anytype, option: Option) !void {
         var output = Writer.Allocating.init(gpa);
         defer output.deinit();
         try output.writer.writeAll(saveMagic);
@@ -632,8 +612,8 @@ pub fn memoryStats() MemoryStats {
 }
 
 /// 获取当前 Unix 时间戳；需要先调用 zhu.setup。
-pub fn timestamp() std.Io.Timestamp {
-    return std.Io.Timestamp.now(io, .real);
+pub fn timestamp() Io.Timestamp {
+    return Io.Timestamp.now(io, .real);
 }
 
 /// 获取当前本地日期和时间；需要先调用 zhu.setup。
@@ -644,7 +624,7 @@ pub fn now() DateTime {
 /// 使用本地时区转换指定时刻；需要先调用 zhu.setup。
 /// 不主动刷新运行期间的时区设置。
 /// 调用方保证日期在平台支持范围内，系统转换须成功。
-pub fn localTime(value: std.Io.Timestamp) DateTime {
+pub fn localTime(value: Io.Timestamp) DateTime {
     // 向下取整，保证纪元前不足一秒的时间仍落在前一秒。
     const seconds: i64 = @intCast(@divFloor(value.nanoseconds, std.time.ns_per_s));
     return switch (builtin.os.tag) {
