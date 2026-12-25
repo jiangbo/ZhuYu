@@ -480,6 +480,15 @@ pub fn BagT(
             };
         }
 
+        /// 背包槽直接返回索引，包括空槽。快捷槽返回绑定物品的首个背包索引，
+        /// 未绑定或库存为 0 时返回 null。
+        pub fn slotIndex(self: *const Self, slot: Slot) ?usize {
+            return switch (slot) {
+                .bag => |index| index,
+                .bar => self.first(self.slotItem(slot) orelse return null),
+            };
+        }
+
         /// 返回当前选中快捷槽的可用物品（未绑定或库存为 0 时返回 null）。
         pub fn active(self: *const Self) ?T {
             const bar = self.selected orelse return null;
@@ -496,7 +505,7 @@ pub const Panel = struct {
     /// 规则网格对槽位排列和间距的限制过多，面板不提供自动网格布局。
     /// 每个槽位的左上角坐标由调用方相对面板原点指定。
     slots: []const Vector2,
-    /// 仅用于背包焦点的方向导航，0 表示单行。绘制和命中检测均使用 slots。
+    /// 仅用于面板内的方向导航，0 表示单行。绘制和命中检测均使用 slots。
     columns: usize = 0,
     draggable: bool = false,
     panel: widget.Paint = .{},
@@ -518,6 +527,18 @@ pub const Panel = struct {
     /// 返回面板在窗口逻辑坐标中的矩形。
     pub fn bounds(self: Panel) Rect {
         return .init(self.position, self.size);
+    }
+
+    fn stepIndex(self: Panel, index: usize, count: usize, dx: i32, dy: i32) usize {
+        std.debug.assert(index < count);
+        const cols = if (self.columns == 0) count else self.columns;
+        const maxCol: i32 = @intCast(cols - 1);
+        const maxRow: i32 = @intCast((count - 1) / cols);
+        const col: i32 = @intCast(index % cols);
+        const row: i32 = @intCast(index / cols);
+        const x: usize = @intCast(std.math.clamp(col + dx, 0, maxCol));
+        const y: usize = @intCast(std.math.clamp(row + dy, 0, maxRow));
+        return @min(y * cols + x, count - 1);
     }
 
     fn contains(self: Panel, pos: Vector2) bool {
@@ -582,25 +603,15 @@ pub fn BagView(Bag: type) type {
     return struct {
         const Self = @This();
         const DragStack = struct { item: T, count: u64 };
-        const Hit = union(enum) { bag: usize, bar: usize, panel: Owner, ui };
+        const Hit = union(enum) { slot: Slot, panel: Owner, ui };
         const DragState = union(enum) {
             panel: Owner,
-            bag: struct { index: usize, item: ?T },
-            bar: struct { index: usize, item: ?T },
+            slot: struct { source: Slot, item: ?T },
 
             fn owner(self: @This()) Owner {
                 return switch (self) {
                     .panel => |o| o,
-                    .bag => .bag,
-                    .bar => .bar,
-                };
-            }
-
-            fn hit(self: @This()) Hit {
-                return switch (self) {
-                    .panel => |o| .{ .panel = o },
-                    .bag => |s| .{ .bag = s.index },
-                    .bar => |s| .{ .bar = s.index },
+                    .slot => |s| std.meta.activeTag(s.source),
                 };
             }
         };
@@ -613,7 +624,7 @@ pub fn BagView(Bag: type) type {
         page: usize = 0,
         bagVisible: bool = false,
         barVisible: bool = true,
-        focus: ?usize = null,
+        focus: ?Slot = null,
         dragColor: zhu.Color = zhu.Color.white.withAlpha(0.6),
         dragScale: f32 = 1, // 相对来源图标的缩放倍数，抓取点保持不变。
         dragThreshold: f32 = 4, // 启动拖拽的距离，单位为窗口像素。
@@ -635,10 +646,9 @@ pub fn BagView(Bag: type) type {
             self.hoveredSlot = null;
         }
 
-        /// 关闭背包并重置菜单及归属于背包的拖拽。
+        /// 关闭背包，重置菜单并清除背包焦点和拖拽。
         pub fn closeBag(self: *Self) void {
             self.bagVisible = false;
-            self.focus = null;
             self.buttons.reset();
             self.cancelOwner(.bag);
         }
@@ -648,7 +658,7 @@ pub fn BagView(Bag: type) type {
             if (self.bagVisible) self.closeBag() else self.bagVisible = true;
         }
 
-        /// 切换快捷栏显隐，隐藏时取消归属于快捷栏的拖拽。
+        /// 切换快捷栏显隐，隐藏时清除快捷栏焦点并取消拖拽。
         pub fn toggleBar(self: *Self) void {
             self.barVisible = !self.barVisible;
             if (!self.barVisible) self.cancelOwner(.bar);
@@ -661,44 +671,56 @@ pub fn BagView(Bag: type) type {
             return (bagLen + pageSize - 1) / pageSize;
         }
 
-        /// 翻页；keepFocus 为 true 时保持当前页内焦点位置。
+        /// 翻页不影响快捷栏焦点。keepFocus 为 true 时保留背包页内位置。
         pub fn turnPage(self: *Self, next: bool, keepFocus: bool) void {
             const prev = self.page;
             self.page = if (next) @min(prev + 1, self.pageCount() - 1) else prev -| 1;
             if (self.page == prev) return;
+            const slot = self.focus orelse return;
+            if (slot == .bar) return;
             const count = self.pageSlots();
             if (!keepFocus or count == 0) {
                 self.focus = null;
                 return;
             }
             const pageSize = self.bag.slots.len;
-            const local = @min((self.focus orelse 0) % pageSize, count - 1);
-            self.focus = self.page * pageSize + local;
+            const local = @min(slot.bag % pageSize, count - 1);
+            self.focus = .{ .bag = self.page * pageSize + local };
         }
 
-        /// 按网格方向步进背包焦点；无当前焦点时定位到当前页首格。
-        pub fn stepFocus(self: *Self, dx: i32, dy: i32) void {
-            const count = self.pageSlots();
-            if (count == 0 or (dx == 0 and dy == 0)) return;
-            const pageSize = self.bag.slots.len;
-            const first = self.page * pageSize;
-            const current = self.focus orelse {
-                self.focus = first;
-                return;
+        /// 在当前面板内移动焦点，位置改变时返回 true。
+        /// 无焦点时优先选中背包当前页首格，其次选中快捷栏首格。
+        pub fn stepFocus(self: *Self, dx: i32, dy: i32) bool {
+            if (dx == 0 and dy == 0) return false;
+            const first = self.page * self.bag.slots.len;
+            const slot = self.focus orelse {
+                if (self.bagVisible and self.pageSlots() > 0) {
+                    self.focus = .{ .bag = first };
+                } else if (self.barVisible and self.barSlots() > 0) {
+                    self.focus = .{ .bar = 0 };
+                } else return false;
+                return true;
             };
-            const index = @min(current -| first, count - 1);
-            const cols = if (self.bag.columns == 0) pageSize else self.bag.columns;
-            const rows = (count + cols - 1) / cols;
-            const maxCol: i32 = @intCast(cols - 1);
-            const maxRow: i32 = @intCast(rows - 1);
-            const col: i32 = @intCast(index % cols);
-            const row: i32 = @intCast(index / cols);
-            const x: usize = @intCast(std.math.clamp(col + dx, 0, maxCol));
-            const y: usize = @intCast(std.math.clamp(row + dy, 0, maxRow));
-            self.focus = first + @min(y * cols + x, count - 1);
+            switch (slot) {
+                .bag => |index| {
+                    const count = self.pageSlots();
+                    if (count == 0) return false;
+                    const local = @min(index -| first, count - 1);
+                    const next = self.bag.stepIndex(local, count, dx, dy);
+                    if (first + next == index) return false;
+                    self.focus = .{ .bag = first + next };
+                },
+                .bar => |index| {
+                    const next = self.bar.stepIndex(index, self.barSlots(), dx, dy);
+                    if (next == index) return false;
+                    self.focus = .{ .bar = next };
+                },
+            }
+            return true;
         }
 
-        /// 每帧处理按钮、点击和拖放。槽位间拖放直接结算，槽位外拖放返回 drop。
+        /// 按下时聚焦来源槽位，松手确认点击。成功放入槽位后焦点移至目标。
+        /// 槽位间拖放直接结算，槽位外拖放返回 drop。
         pub fn update(self: *Self, bag: *Bag) ?Event {
             self.updatedFrame = zhu.frameCount();
             self.hoveredSlot = null;
@@ -725,16 +747,15 @@ pub fn BagView(Bag: type) type {
 
             var area: Area = .{ .view = self };
             if (self.drag.update(&area, self.dragThreshold)) |dragEvent| {
-                if (area.hit) |h| self.dragState = switch (h) {
-                    .panel => |o| .{ .panel = o },
-                    .bag => |i| .{ .bag = .{
-                        .index = i,
-                        .item = bag.slotItem(.{ .bag = i }),
-                    } },
-                    .bar => |i| .{ .bar = .{
-                        .index = i,
-                        .item = bag.slotItem(.{ .bar = i }),
-                    } },
+                if (area.hit) |hit| switch (hit) {
+                    .panel => |owner| self.dragState = .{ .panel = owner },
+                    .slot => |slot| {
+                        self.focus = slot;
+                        self.dragState = .{ .slot = .{
+                            .source = slot,
+                            .item = bag.slotItem(slot),
+                        } };
+                    },
                     .ui => unreachable,
                 };
                 zhu.mouse.block();
@@ -751,15 +772,12 @@ pub fn BagView(Bag: type) type {
                         self.dragState = null;
                         const to = self.hitAt(self.drag.position);
                         requestGrab(bag, to);
-                        if (!std.meta.eql(to, @as(?Hit, state.hit()))) return null;
-                        switch (state) {
-                            .bag => |s| return .{ .left = .{ .bag = s.index } },
-                            .bar => |s| {
-                                bag.select(s.index);
-                                return .{ .left = .{ .bar = s.index } };
-                            },
-                            .panel => return null,
-                        }
+                        const target = to orelse return null;
+                        if (state != .slot or target != .slot) return null;
+                        const slot = state.slot.source;
+                        if (!std.meta.eql(slot, target.slot)) return null;
+                        if (slot == .bar) bag.select(slot.bar);
+                        return .{ .left = slot };
                     },
                     .drop => {
                         self.dragState = null;
@@ -779,14 +797,14 @@ pub fn BagView(Bag: type) type {
             const right = zhu.key.pressed(.MOUSE_RIGHT);
             defer zhu.mouse.block();
 
-            const slot: ?Slot, const bounds: Rect = switch (target) {
-                .bag => |index| .{ .{ .bag = index }, self.bag.bounds() },
-                .bar => |index| .{ .{ .bar = index }, self.bar.bounds() },
-                .panel => |owner| .{ null, switch (owner) {
-                    .bag => self.bag.bounds(),
-                    .bar => self.bar.bounds(),
-                } },
+            const slot: ?Slot, const owner: Owner = switch (target) {
+                .slot => |s| .{ s, std.meta.activeTag(s) },
+                .panel => |o| .{ null, o },
                 .ui => return null,
+            };
+            const bounds = switch (owner) {
+                .bag => self.bag.bounds(),
+                .bar => self.bar.bounds(),
             };
             if (zhu.mouse.takeHover(bounds)) {
                 self.hoveredSlot = slot;
@@ -798,8 +816,7 @@ pub fn BagView(Bag: type) type {
 
         fn requestGrab(bag: *const Bag, target: ?Hit) void {
             const draggable = switch (target orelse return) {
-                .bag => |i| bag.get(i) != null,
-                .bar => |i| bag.barStack(i) != null,
+                .slot => |slot| bag.slotItem(slot) != null,
                 .panel => true,
                 .ui => false,
             };
@@ -829,10 +846,12 @@ pub fn BagView(Bag: type) type {
             panel.position = self.panelPos(.bag);
             const first = self.page * panel.slots.len;
             const count = self.pageSlots();
-            const selected = if (self.focus) |f|
-                if (f >= first and f < first + count) f - first else null
-            else
-                null;
+            var selected: ?usize = null;
+            if (self.focus) |slot| {
+                if (slot == .bag and slot.bag >= first and slot.bag < first + count) {
+                    selected = slot.bag - first;
+                }
+            }
             panel.drawFrame(selected, count);
 
             const hidden = self.hiddenIndex(bag, .bag);
@@ -858,7 +877,7 @@ pub fn BagView(Bag: type) type {
         pub fn drawBar(self: Self, bag: *const Bag, icons: anytype) void {
             var panel = self.bar;
             panel.position = self.panelPos(.bar);
-            const count = @min(panel.slots.len, barLen);
+            const count = self.barSlots();
             panel.drawFrame(bag.selected, count);
 
             const hidden = self.hiddenIndex(bag, .bar);
@@ -879,10 +898,10 @@ pub fn BagView(Bag: type) type {
             const stack = self.activeDragStack(bag) orelse return;
 
             std.debug.assert(std.math.isFinite(self.dragScale) and self.dragScale > 0);
-            const panel: *const Panel, const index: usize = switch (self.dragState.?) {
-                .bag => |s| .{ &self.bag, s.index % self.bag.slots.len },
-                .bar => |s| .{ &self.bar, s.index },
-                .panel => unreachable,
+            const source = self.dragState.?.slot.source;
+            const panel: *const Panel, const index: usize = switch (source) {
+                .bag => |i| .{ &self.bag, i % self.bag.slots.len },
+                .bar => |i| .{ &self.bar, i },
             };
             const image = icons.icon(stack.item);
             const size = (panel.iconSize orelse image.size).scale(self.dragScale);
@@ -951,24 +970,25 @@ pub fn BagView(Bag: type) type {
                     }
                     return null;
                 },
-                .bag => |s| .{ .bag = s.index },
-                .bar => |s| .{ .bar = s.index },
+                .slot => |s| s.source,
             };
-            self.focus = null;
             const stack = validStack(bag, state) orelse return null;
-            switch (to orelse .ui) {
+            const target = to orelse .ui;
+            if (target != .slot) {
+                return .{ .drop = .{ .slot = from, .pos = self.drag.position } };
+            }
+
+            switch (target.slot) {
                 .bag => |dst| {
-                    if (from == .bag) _ = bag.move(from.bag, dst);
+                    if (from != .bag) return null;
+                    _ = bag.move(from.bag, dst) orelse return null;
                 },
                 .bar => |dst| switch (from) {
                     .bag => bag.bindAt(dst, stack.item),
                     .bar => |index| bag.moveBar(index, dst),
                 },
-                .panel, .ui => return .{ .drop = .{
-                    .slot = from,
-                    .pos = self.drag.position,
-                } },
             }
+            self.focus = target.slot;
             return null;
         }
 
@@ -985,29 +1005,31 @@ pub fn BagView(Bag: type) type {
 
         fn hiddenIndex(self: Self, bag: *const Bag, owner: Owner) ?usize {
             if (self.activeDragStack(bag) == null) return null;
-            return switch (self.dragState.?) {
-                .bag => |s| if (owner == .bag) s.index else null,
-                .bar => |s| if (owner == .bar) s.index else null,
-                .panel => null,
+            return switch (self.dragState.?.slot.source) {
+                .bag => |index| if (owner == .bag) index else null,
+                .bar => |index| if (owner == .bar) index else null,
             };
         }
 
         fn validStack(bag: *const Bag, state: DragState) ?DragStack {
-            switch (state) {
-                .bag => |s| {
-                    const expected = s.item orelse return null;
-                    const cur = bag.get(s.index) orelse return null;
-                    if (!std.meta.eql(cur.item, expected)) return null;
-                    return .{ .item = cur.item, .count = cur.count };
+            if (state != .slot) return null;
+            const expected = state.slot.item orelse return null;
+            const stack: DragStack = switch (state.slot.source) {
+                .bag => |index| blk: {
+                    const s = bag.get(index) orelse return null;
+                    break :blk .{ .item = s.item, .count = s.count };
                 },
-                .bar => |s| {
-                    const expected = s.item orelse return null;
-                    const cur = bag.barStack(s.index) orelse return null;
-                    if (!std.meta.eql(cur.item, expected)) return null;
-                    return .{ .item = cur.item, .count = cur.count };
+                .bar => |index| blk: {
+                    const s = bag.barStack(index) orelse return null;
+                    break :blk .{ .item = s.item, .count = s.count };
                 },
-                .panel => return null,
-            }
+            };
+            if (!std.meta.eql(stack.item, expected)) return null;
+            return stack;
+        }
+
+        fn barSlots(self: Self) usize {
+            return @min(self.bar.slots.len, barLen);
         }
 
         fn pageSlots(self: Self) usize {
@@ -1024,7 +1046,8 @@ pub fn BagView(Bag: type) type {
                 if (self.bag.contains(pos)) {
                     if (self.bag.hitSlot(pos)) |i| {
                         if (i < self.pageSlots()) {
-                            return .{ .bag = self.page * self.bag.slots.len + i };
+                            const index = self.page * self.bag.slots.len + i;
+                            return .{ .slot = .{ .bag = index } };
                         }
                     }
                     return if (self.bag.draggable) .{ .panel = .bag } else .ui;
@@ -1032,7 +1055,7 @@ pub fn BagView(Bag: type) type {
             }
             if (self.barVisible and self.bar.contains(pos)) {
                 if (self.bar.hitSlot(pos)) |i| {
-                    if (i < @min(self.bar.slots.len, barLen)) return .{ .bar = i };
+                    if (i < self.barSlots()) return .{ .slot = .{ .bar = i } };
                 }
                 return if (self.bar.draggable) .{ .panel = .bar } else .ui;
             }
@@ -1040,6 +1063,9 @@ pub fn BagView(Bag: type) type {
         }
 
         fn cancelOwner(self: *Self, owner: Owner) void {
+            if (self.focus) |slot| {
+                if (std.meta.activeTag(slot) == owner) self.focus = null;
+            }
             const state = self.dragState orelse return;
             if (state.owner() != owner) return;
             if (state != .panel and self.drag.active()) zhu.mouse.block();
