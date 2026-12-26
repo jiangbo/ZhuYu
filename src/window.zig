@@ -1026,6 +1026,12 @@ pub const mouse = struct {
         key.block(&.{ .MOUSE_LEFT, .MOUSE_RIGHT, .MOUSE_MIDDLE });
     }
 
+    /// 阻止本帧后续控件通过 takeHover 取得悬停，不影响按键和滚轮。
+    pub fn blockHover() void {
+        std.debug.assert(!camera.drawing);
+        hoverTaken = true;
+    }
+
     /// 消费并返回本帧纵向滚轮增量，已消费时返回 0；不修改 rawScrollY。
     pub fn takeScrollY() f32 {
         std.debug.assert(!camera.drawing);
