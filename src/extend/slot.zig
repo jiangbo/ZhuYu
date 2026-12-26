@@ -551,18 +551,6 @@ pub const Panel = struct {
         return .init(self.position, self.size);
     }
 
-    fn stepIndex(self: Panel, index: usize, count: usize, dx: i32, dy: i32) usize {
-        std.debug.assert(index < count);
-        const cols = if (self.columns == 0) count else self.columns;
-        const maxCol: i32 = @intCast(cols - 1);
-        const maxRow: i32 = @intCast((count - 1) / cols);
-        const col: i32 = @intCast(index % cols);
-        const row: i32 = @intCast(index / cols);
-        const x: usize = @intCast(std.math.clamp(col + dx, 0, maxCol));
-        const y: usize = @intCast(std.math.clamp(row + dy, 0, maxRow));
-        return @min(y * cols + x, count - 1);
-    }
-
     fn contains(self: Panel, pos: Vector2) bool {
         // Rect.contains 包含边界，零尺寸面板不能拦截原点处的输入。
         if (self.size.x <= 0 or self.size.y <= 0) return false;
@@ -713,10 +701,9 @@ pub fn BagView(Bag: type) type {
             self.focus = .{ .bag = self.page * pageSize + local };
         }
 
-        /// 在当前面板内移动焦点，位置改变时返回 true。
+        /// 在当前面板内沿指定方向移动一格，焦点改变时返回 true。
         /// 无焦点时优先选中背包当前页首格，其次选中快捷栏首格。
-        pub fn stepFocus(self: *Self, dx: i32, dy: i32) bool {
-            if (dx == 0 and dy == 0) return false;
+        pub fn stepFocus(self: *Self, direction: zhu.Direction) bool {
             const first = self.page * self.bag.slots.len;
             const slot = self.focus orelse {
                 if (self.bagVisible and self.pageSlots() > 0) {
@@ -731,12 +718,13 @@ pub fn BagView(Bag: type) type {
                     const count = self.pageSlots();
                     if (count == 0) return false;
                     const local = @min(index -| first, count - 1);
-                    const next = self.bag.stepIndex(local, count, dx, dy);
+                    const next = stepIndex(local, count, self.bag.columns, direction);
                     if (first + next == index) return false;
                     self.focus = .{ .bag = first + next };
                 },
                 .bar => |index| {
-                    const next = self.bar.stepIndex(index, self.barSlots(), dx, dy);
+                    const columns = self.bar.columns;
+                    const next = stepIndex(index, self.barSlots(), columns, direction);
                     if (next == index) return false;
                     self.focus = .{ .bar = next };
                 },
@@ -1090,4 +1078,22 @@ pub fn BagView(Bag: type) type {
             self.dragState = null;
         }
     };
+}
+
+fn stepIndex(index: usize, count: usize, columns: usize, dir: zhu.Direction) usize {
+    std.debug.assert(index < count);
+    const cols = if (columns == 0) count else columns;
+    const last = count - 1;
+    switch (dir) {
+        .left => return if (index % cols == 0) index else index - 1,
+        .right => {
+            if (index == last or index % cols == cols - 1) return index;
+            return index + 1;
+        },
+        .up => return if (index < cols) index else index - cols,
+        .down => {
+            if (index / cols == last / cols) return index;
+            return @min(index + cols, last);
+        },
+    }
 }
