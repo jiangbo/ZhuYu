@@ -32,6 +32,9 @@ const Vector2 = zhu.Vector2;
 const Rect = zhu.Rect;
 const Color = zhu.Color;
 
+/// 界面向宿主发出的关闭请求。返回 ?Close 时，null 表示本帧没有请求。
+pub const Close = enum { close };
+
 /// 控件共用的背景、图片和内边框。图片可取图集子区域或九宫格。
 pub const Paint = struct {
     background: ?Color = null, // 绘制在图片下方的纯色填充。
