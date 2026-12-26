@@ -1235,9 +1235,22 @@ pub const Nav = struct {
         return nav;
     }
 
-    /// 条件不成立时关闭全部导航输入，不影响指针交互。
-    pub fn when(self: Nav, enabled: bool) Nav {
-        return if (enabled) self else .none;
+    /// 按当前焦点分发导航输入，后续焦点变化不影响本次分发。
+    pub fn focus(self: Nav, active: anytype) Focused(@TypeOf(active)) {
+        return .{ .nav = self, .active = active };
+    }
+
+    pub fn Focused(T: type) type {
+        comptime std.debug.assert(@typeInfo(T) == .@"enum");
+        return struct {
+            nav: Nav,
+            active: T,
+
+            /// 只有获得焦点的目标接收导航输入。
+            pub fn get(self: @This(), comptime target: T) Nav {
+                return if (self.active == target) self.nav else .none;
+            }
+        };
     }
 
     /// 返回指定轴向的导航步进：-1、0 或 1，反向同按时抵消为 0。
