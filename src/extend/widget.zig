@@ -1305,6 +1305,13 @@ pub const Nav = struct {
 
 /// 可嵌入面板的按钮组，原点由宿主提供，不读取默认导航按键。
 pub const ButtonGroup = struct {
+    pub const ShowSelected = enum {
+        always,
+        /// 仅在最近使用键盘或手柄时显示导航焦点。
+        navigation,
+        never,
+    };
+
     pub const Option = struct {
         nav: ?Nav = null, // 由接收方决定默认导航。
         // 悬停选中，ButtonGroup 默认关闭，Menu 默认开启。
@@ -1329,8 +1336,8 @@ pub const ButtonGroup = struct {
     clickSound: ?zhu.audio.Ref = null,
     /// 仅前 128 项可禁用。禁用项拦截指针输入，跳过选择与触发。
     disabled: std.StaticBitSet(128) = .empty,
-    /// 是否显示 selected 和 selectedHover，不影响选中项和导航。
-    showSelected: bool = true,
+    /// 控制 selected 和 selectedHover 的显示，不影响选中项和导航。
+    showSelected: ShowSelected = .always,
     selected: ?usize = 0,
     hover: ?Mark = null,
     pressed: ?Mark = null,
@@ -1546,10 +1553,18 @@ pub const ButtonGroup = struct {
 
     /// 返回绘制状态，实际选中项见 selected。
     pub fn buttonState(self: ButtonGroup, index: usize) Button.State {
+        const visible = switch (self.showSelected) {
+            .always => true,
+            .navigation => switch (zhu.input.lastDevice) {
+                .keyboard, .gamepad => true,
+                .mouse, .touch => false,
+            },
+            .never => false,
+        };
         return Button.resolveState(.{
             .disabled = self.isDisabled(index),
             .pressed = currentIndex(self.pressed) == index,
-            .selected = self.showSelected and self.selected == index,
+            .selected = visible and self.selected == index,
             .hover = self.hovered() == index,
         });
     }
