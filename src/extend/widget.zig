@@ -1308,6 +1308,14 @@ pub const ButtonGroup = struct {
 
     const Mark = struct { index: usize, frame: u64 };
 
+    /// 使用指定按钮列表并重置交互状态，选中首个可用项，无可用项时不选中。
+    pub fn init(items: []const Button, group: ButtonGroup) ButtonGroup {
+        var result = group;
+        result.items = items;
+        result.reset();
+        return result;
+    }
+
     // 选择第一个可用项，并清除点击交互状态。
     pub fn reset(self: *ButtonGroup) void {
         self.hover = null;
