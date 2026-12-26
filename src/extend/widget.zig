@@ -1282,7 +1282,7 @@ pub const Nav = struct {
             .right => &.{ .RIGHT, .D, .PAD_RIGHT },
             .up => &.{ .UP, .W, .PAD_UP },
             .down => &.{ .DOWN, .S, .PAD_DOWN },
-            .confirm => &.{ .ENTER, .SPACE, .F, .PAD_SOUTH },
+            .confirm => &.{ .ENTER, .SPACE, .PAD_SOUTH },
             .cancel => &.{ .ESCAPE, .PAD_EAST },
         };
         return switch (trigger) {
