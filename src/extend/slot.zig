@@ -424,15 +424,19 @@ pub fn BagT(
             }
         }
 
-        /// 将物品绑定到指定快捷槽；同物品已有绑定时先清除旧绑定。
-        pub fn bindAt(self: *Self, bar: usize, item: T) void {
+        /// 将物品绑定到指定快捷槽，清除旧绑定。绑定发生变化时返回 true。
+        pub fn bindAt(self: *Self, bar: usize, item: T) bool {
             std.debug.assert(bar < barLen);
-            for (&self.hotbar) |*slot| {
+            for (&self.hotbar, 0..) |*slot, index| {
                 const bound = slot.* orelse continue;
-                if (std.meta.eql(bound.item, item)) slot.* = null;
+                if (!std.meta.eql(bound.item, item)) continue;
+                if (index == bar) return false;
+                slot.* = null;
+                break;
             }
             const cnt = self.store.count(item);
             self.hotbar[bar] = .{ .item = item, .count = cnt };
+            return true;
         }
 
         /// 清除指定快捷槽的绑定。
@@ -441,11 +445,29 @@ pub fn BagT(
             self.hotbar[bar] = null;
         }
 
-        /// 移动快捷槽绑定，目标已有绑定时交换；源槽为空时不操作。
-        pub fn moveBar(self: *Self, from: usize, to: usize) void {
+        /// 移动或交换快捷槽绑定。源槽为空或与目标相同时返回 false。
+        pub fn moveBar(self: *Self, from: usize, to: usize) bool {
             std.debug.assert(from < barLen and to < barLen);
-            if (from == to or self.hotbar[from] == null) return;
+            if (from == to or self.hotbar[from] == null) return false;
             std.mem.swap(?BarStack, &self.hotbar[from], &self.hotbar[to]);
+            return true;
+        }
+
+        /// 在槽位间放置物品，库存或绑定发生变化时返回 true。
+        /// 快捷槽只保存绑定，不能放入背包。
+        pub fn place(self: *Self, from: Slot, to: Slot) bool {
+            switch (to) {
+                .bag => |dst| {
+                    if (from != .bag) return false;
+                    return self.move(from.bag, dst) != null;
+                },
+                .bar => |dst| {
+                    if (barLen == 0) unreachable;
+                    if (from == .bar) return self.moveBar(from.bar, dst);
+                    const stack = self.get(from.bag) orelse return false;
+                    return self.bindAt(dst, stack.item);
+                },
+            }
         }
 
         /// 设置当前选中的快捷槽，传 null 取消选中。
@@ -582,12 +604,15 @@ pub const Owner = enum { bag, bar };
 pub const Slot = union(Owner) { bag: usize, bar: usize };
 
 pub const Event = union(enum) {
-    /// 有效物品落在所有槽位之外时的来源槽位和窗口逻辑坐标。
+    /// 来源槽位和松手时的窗口逻辑坐标。
     pub const Drop = struct { slot: Slot, pos: Vector2 };
-    left: Slot,
-    right: Slot,
+    pub const Place = struct { from: Slot, to: Slot };
+
+    click: Slot, // 鼠标左键或触摸在同一槽位按下并松开。
+    rightClick: Slot,
     button: u16,
-    drop: Drop,
+    dropOutside: Drop, // 物品拖放到所有槽位之外，由调用方决定如何处理。
+    placed: Place, // 槽位间的移动、交换、合并或绑定已完成。
 };
 
 pub const PageText = struct {
@@ -720,7 +745,7 @@ pub fn BagView(Bag: type) type {
         }
 
         /// 按下时聚焦来源槽位，松手确认点击。成功放入槽位后焦点移至目标。
-        /// 槽位间拖放直接结算，槽位外拖放返回 drop。
+        /// 槽位间拖放结算后返回 placed，无变化返回 null。槽位外拖放返回 dropOutside。
         pub fn update(self: *Self, bag: *Bag) ?Event {
             self.updatedFrame = zhu.frameCount();
             self.hoveredSlot = null;
@@ -777,7 +802,7 @@ pub fn BagView(Bag: type) type {
                         const slot = state.slot.source;
                         if (!std.meta.eql(slot, target.slot)) return null;
                         if (slot == .bar) bag.select(slot.bar);
-                        return .{ .left = slot };
+                        return .{ .click = slot };
                     },
                     .drop => {
                         self.dragState = null;
@@ -811,7 +836,7 @@ pub fn BagView(Bag: type) type {
                 requestGrab(bag, target);
             }
             const clicked = slot orelse return null;
-            return if (right) .{ .right = clicked } else null;
+            return if (right) .{ .rightClick = clicked } else null;
         }
 
         fn requestGrab(bag: *const Bag, target: ?Hit) void {
@@ -972,24 +997,16 @@ pub fn BagView(Bag: type) type {
                 },
                 .slot => |s| s.source,
             };
-            const stack = validStack(bag, state) orelse return null;
+            _ = validStack(bag, state) orelse return null;
             const target = to orelse .ui;
             if (target != .slot) {
-                return .{ .drop = .{ .slot = from, .pos = self.drag.position } };
+                const drop: Event.Drop = .{ .slot = from, .pos = self.drag.position };
+                return .{ .dropOutside = drop };
             }
 
-            switch (target.slot) {
-                .bag => |dst| {
-                    if (from != .bag) return null;
-                    _ = bag.move(from.bag, dst) orelse return null;
-                },
-                .bar => |dst| switch (from) {
-                    .bag => bag.bindAt(dst, stack.item),
-                    .bar => |index| bag.moveBar(index, dst),
-                },
-            }
+            if (!bag.place(from, target.slot)) return null;
             self.focus = target.slot;
-            return null;
+            return .{ .placed = .{ .from = from, .to = target.slot } };
         }
 
         /// 正在拖动有效物品时，返回当前触点的窗口逻辑坐标。
