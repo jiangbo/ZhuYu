@@ -340,6 +340,18 @@ pub const Button = struct {
     /// 组内绘制时使用的样式索引。单独绘制时直接使用传入的样式。
     style: u16 = 0,
 
+    fn resolveState(input: struct {
+        disabled: bool,
+        pressed: bool,
+        selected: bool,
+        hover: bool,
+    }) State {
+        if (input.disabled) return .disabled;
+        if (input.pressed) return .pressed;
+        if (input.selected) return if (input.hover) .selectedHover else .selected;
+        return if (input.hover) .hover else .normal;
+    }
+
     pub fn draw(self: Button, origin: Vector2, style: StateStyle) void {
         style.draw(self.shape.offset(origin), self.label);
     }
@@ -366,6 +378,8 @@ pub const ClickButton = struct {
     /// 鼠标移入时播放，点击触发时优先播放点击音效。
     hoverSound: ?zhu.audio.Ref = null,
     clickSound: ?zhu.audio.Ref = null,
+    /// 由调用方控制选中样式，点击不会改变选中状态。
+    selected: bool = false,
     /// 禁用时拦截指针输入，取消按压并使用禁用样式。
     disabled: bool = false,
     click: Click = .{},
@@ -415,9 +429,12 @@ pub const ClickButton = struct {
     }
 
     fn buttonState(self: ClickButton) Button.State {
-        if (self.disabled) return .disabled;
-        if (self.click.pressed()) return .pressed;
-        return if (self.hovered()) .hover else .normal;
+        return Button.resolveState(.{
+            .disabled = self.disabled,
+            .pressed = self.click.pressed(),
+            .selected = self.selected,
+            .hover = self.hovered(),
+        });
     }
 
     pub fn draw(self: ClickButton, origin: Vector2) void {
@@ -1500,9 +1517,13 @@ pub const ButtonGroup = struct {
 
     /// 返回本帧取得鼠标悬停的按钮索引。
     pub fn hovered(self: ButtonGroup) ?usize {
-        const hover = self.hover orelse return null;
-        if (hover.frame != zhu.frameCount()) return null;
-        return hover.index;
+        return currentIndex(self.hover);
+    }
+
+    fn currentIndex(mark: ?Mark) ?usize {
+        const value = mark orelse return null;
+        if (value.frame != zhu.frameCount()) return null;
+        return value.index;
     }
 
     /// 按按钮索引取得整套样式，供调用方自行选择绘制状态。
@@ -1512,16 +1533,12 @@ pub const ButtonGroup = struct {
 
     /// 返回绘制状态，实际选中项见 selected。
     pub fn buttonState(self: ButtonGroup, index: usize) Button.State {
-        if (self.isDisabled(index)) return .disabled;
-        if (self.pressed) |mark| {
-            const current = mark.frame == zhu.frameCount();
-            if (current and mark.index == index) return .pressed;
-        }
-        const hover = self.hovered() == index;
-        if (self.showSelected and self.selected == index) {
-            return if (hover) .selectedHover else .selected;
-        }
-        return if (hover) .hover else .normal;
+        return Button.resolveState(.{
+            .disabled = self.isDisabled(index),
+            .pressed = currentIndex(self.pressed) == index,
+            .selected = self.showSelected and self.selected == index,
+            .hover = self.hovered() == index,
+        });
     }
 
     /// 修改前 128 项的禁用状态，不改变当前选中项。
