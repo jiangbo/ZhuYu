@@ -112,7 +112,7 @@ pub const Option = struct {
     };
 
     pub const Overflow = enum {
-        word, // 优先保留 ASCII 单词，超长词按字符换行。
+        word, // 优先保留 ASCII 单词和中文标点的断行规则，超宽时按字符换行。
         char, // 直接按字符换行。
         ellipsis, // 单行显示，超宽或遇到换行时以三个点结尾，不分页。
     };
@@ -295,10 +295,14 @@ const Layouter = struct {
         var pageCount: usize = 0;
         var width: f32, var line: f32 = .{ 0, 1 };
         var maxWidth: f32 = 0;
+        const wrapWords = self.option.overflow == .word and
+            self.widthLimit != std.math.floatMax(f32);
+        var previous: u21 = 0;
         var iterator = Utf8View.initUnchecked(text).iterator();
         while (iterator.i < text.len) {
             const offset = iterator.i;
             const code = iterator.nextCodepoint().?;
+            defer previous = code;
 
             if (code == '\n') {
                 // 换行导致分页时，页边界已经完成换行，直接消费它。
@@ -315,7 +319,11 @@ const Layouter = struct {
             const glyph = font.findGlyph(code);
             const advance = glyph.advance * self.scale.x;
             const right = width + self.option.spacing + advance;
-            if (width > 0 and self.needsWrap(offset, right)) {
+            // 只在组首预读，整组超过行宽时仍按单字断行。
+            const wordStart = wrapWords and !keepTogether(previous, code);
+            const newLine = width > 0 and (right > self.widthLimit or
+                (wordStart and self.needsWrap(code, iterator.i, right)));
+            if (newLine) {
                 // 断行空格计入当前页的字符数，不占行宽。
                 const space = code == ' ';
                 if (space) {
@@ -402,23 +410,35 @@ const Layouter = struct {
         }
     }
 
-    // 只在空格或非 ASCII 字符后的词首预读，当前字符的宽度已计入 right。
-    fn needsWrap(self: *const Layouter, offset: usize, right: f32) bool {
-        if (right > self.widthLimit) return true;
-        if (self.option.overflow == .char) return false;
-        if (self.widthLimit == std.math.floatMax(f32)) return false;
-        const text = self.text;
-        if (text[offset] != ' ') {
-            if (!std.ascii.isGraphical(text[offset])) return false;
-            if (std.ascii.isAscii(text[offset - 1])) return false;
+    // 左括号、前引号跟随后一个字，句末标点、右括号和后引号跟随前一个字。
+    fn keepTogether(left: u21, right: u21) bool {
+        if (right == '\n') return false;
+        if (left == right and (left == '…' or left == '—')) return true;
+        if (right >= '!' and right <= '~' and left >= ' ' and left <= '~') {
+            return true;
         }
+        switch (left) {
+            '（', '《', '〈', '【', '「', '『', '“', '‘' => return true,
+            else => {},
+        }
+        return switch (right) {
+            '。', '，', '、', '！', '？', '；', '：' => true,
+            '）', '》', '〉', '】', '」', '』', '”', '’' => true,
+            else => false,
+        };
+    }
 
+    // right 已包含当前字符的宽度，offset 指向下一个字符。
+    fn needsWrap(self: *const Layouter, code: u21, offset: usize, right: f32) bool {
+        var ahead = Utf8View.initUnchecked(self.text[offset..]).iterator();
+        var left = code;
         var end = right;
-        for (text[offset + 1 ..]) |byte| {
-            if (!std.ascii.isGraphical(byte)) break;
+        while (ahead.nextCodepoint()) |next| {
+            if (!keepTogether(left, next)) break;
             end += self.option.spacing;
-            end += font.findGlyph(byte).advance * self.scale.x;
+            end += font.findGlyph(next).advance * self.scale.x;
             if (end > self.widthLimit) return true;
+            left = next;
         }
         return false;
     }
