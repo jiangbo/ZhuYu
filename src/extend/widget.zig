@@ -1305,6 +1305,15 @@ pub const Nav = struct {
 
 /// 可嵌入面板的按钮组，原点由宿主提供，不读取默认导航按键。
 pub const ButtonGroup = struct {
+    pub const Wrap = enum {
+        /// 左右限于当前行，上下限于当前列。
+        none,
+        /// 允许跨行或跨列，遍历到首尾时停止。
+        next,
+        /// 允许跨行或跨列，遍历到首尾时循环。
+        cycle,
+    };
+
     pub const ShowSelected = enum {
         always,
         /// 仅在最近使用键盘或手柄时显示导航焦点。
@@ -1314,8 +1323,6 @@ pub const ButtonGroup = struct {
 
     pub const Option = struct {
         nav: ?Nav = null, // 由接收方决定默认导航。
-        // 悬停选中，ButtonGroup 默认关闭，Menu 默认开启。
-        selectOnHover: ?bool = null,
         // null 自行认领触点，外部传入 .none 时取消按压。
         press: ?Press = null,
         clip: ?Rect = null, // 窗口逻辑坐标中的鼠标和触摸裁剪区。
@@ -1325,11 +1332,11 @@ pub const ButtonGroup = struct {
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
     styles: []const Button.Style = &.{.default},
     /// 0 表示四向顺序导航，1 表示仅上下，单行多列仅左右。
-    /// 网格中左右按行、上下按列遍历，可跨行或跨列。
+    /// 网格中左右按行、上下按列遍历。
     columns: usize = 0,
-    /// 到达遍历顺序的首尾时，是否回绕到另一端。
-    /// ButtonGroup 默认关闭，Menu 默认开启。
-    wrap: ?bool = null,
+    wrap: Wrap = .next,
+    /// 鼠标移到可用按钮上时同步选中该项。
+    selectOnHover: bool = false,
     trigger: Click.Trigger = .release,
     /// 鼠标移入可用按钮或导航切换选中项时播放。
     hoverSound: ?zhu.audio.Ref = null,
@@ -1394,7 +1401,7 @@ pub const ButtonGroup = struct {
             const frame = zhu.frameCount();
             self.hover = .{ .index = index, .frame = frame };
             if (zhu.mouse.moved and !touchBusy) {
-                if (option.selectOnHover orelse false) self.selected = index;
+                if (self.selectOnHover) self.selected = index;
                 entered = if (previousHover) |last|
                     last.index != index or last.frame +% 1 != frame
                 else
@@ -1595,9 +1602,16 @@ pub const ButtonGroup = struct {
 
     // step 为 1 时按行遍历，为列数时按列遍历。
     fn move(self: *ButtonGroup, step: usize, back: bool) void {
+        // 初次选择可搜索全组，已有焦点时才限制行列。
+        const bounded = self.wrap == .none and self.selected != null;
         var from = self.selected;
         for (0..self.items.len) |_| {
             const index = self.nextIndex(from, step, back) orelse return;
+            if (bounded and self.columns > 1) {
+                const start = self.selected.?;
+                if (step == 1 and index / self.columns != start / self.columns) return;
+                if (step > 1 and index % step != start % step) return;
+            }
             from = index;
             if (self.isDisabled(index)) continue;
             self.selected = index;
@@ -1614,7 +1628,7 @@ pub const ButtonGroup = struct {
         std.debug.assert(index < count);
 
         const edge = if (back) 0 else last;
-        if (index == edge) return if (self.wrap orelse false) start else null;
+        if (index == edge) return if (self.wrap == .cycle) start else null;
 
         if (!back) {
             if (index + step < count) return index + step;
@@ -1660,11 +1674,6 @@ pub const Menu = struct {
         const nav = opts.nav orelse self.navBindings.read(.press);
         if (nav.cancel) if (self.cancelEvent) |event| return event;
         opts.nav = nav;
-        opts.selectOnHover = option.selectOnHover orelse true;
-
-        const wrap = self.buttons.wrap;
-        defer self.buttons.wrap = wrap;
-        if (wrap == null) self.buttons.wrap = true;
         return self.buttons.update(self.position, opts);
     }
 
