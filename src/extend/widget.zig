@@ -32,6 +32,13 @@ const Vector2 = zhu.Vector2;
 const Rect = zhu.Rect;
 const Color = zhu.Color;
 
+const dark = Color.rgb(17, 24, 39);
+const slate = Color.rgb(56, 70, 95);
+const steel = Color.rgb(110, 128, 158);
+const teal = Color.rgb(66, 213, 193);
+const periwinkle = Color.rgb(146, 173, 255);
+const amber = Color.rgb(255, 194, 106);
+
 /// 界面向宿主发出的关闭请求。返回 ?Close 时，null 表示本帧没有请求。
 pub const Close = enum { close };
 
@@ -291,25 +298,26 @@ pub const Button = struct {
         disabled: ?StateStyle = null,
 
         pub const default: Style = .{
-            .normal = .{
-                .paint = .{ .background = .rgb(56, 62, 74) },
-                .text = .{ .color = .white },
-            },
+            .normal = .{ .paint = .{ .background = slate } },
             .hover = .{
-                .paint = .{ .background = .rgb(72, 80, 96) },
-                .text = .{ .color = .white },
+                .paint = .{ .background = periwinkle },
+                .text = .{ .color = dark },
             },
             .selected = .{
-                .paint = .{ .background = .rgb(56, 88, 136) },
-                .text = .{ .color = .white },
+                .paint = .{ .background = teal },
+                .text = .{ .color = dark },
+            },
+            .selectedHover = .{
+                .paint = .{ .background = .rgb(128, 231, 215) },
+                .text = .{ .color = dark },
             },
             .pressed = .{
-                .paint = .{ .background = .rgb(42, 46, 56) },
-                .text = .{ .color = .white },
+                .paint = .{ .background = amber },
+                .text = .{ .color = dark },
             },
             .disabled = .{
-                .paint = .{ .background = .rgb(40, 44, 52) },
-                .text = .{ .color = .gray(140, 255) },
+                .paint = .{ .background = .rgb(41, 52, 71) },
+                .text = .{ .color = .rgb(160, 174, 192) },
             },
         };
 
@@ -563,10 +571,10 @@ const TextInputStyle = struct {
 
     pub const default: TextInputStyle = .{
         .paint = .{
-            .background = .rgb(36, 40, 50),
-            .border = .{ .color = .rgb(110, 124, 148) },
+            .background = dark,
+            .border = .{ .color = steel },
         },
-        .focusBorder = .rgb(92, 168, 255),
+        .focusBorder = teal,
         .padding = .all(4),
     };
 };
@@ -756,11 +764,11 @@ pub const Slider = struct {
         knobRadius: f32 = 0,
 
         pub const default: Style = .{
-            .track = .{ .background = .rgb(48, 52, 62) },
-            .fill = .{ .background = .rgb(92, 168, 255) },
-            .knob = .{ .background = .gray(230, 255) },
-            .knobHover = .{ .background = .white },
-            .knobPressed = .{ .background = .rgb(190, 220, 255) },
+            .track = .{ .background = slate },
+            .fill = .{ .background = teal },
+            .knob = .{ .background = .rgb(226, 232, 240) },
+            .knobHover = .{ .background = periwinkle },
+            .knobPressed = .{ .background = amber },
             .trackRadius = 5,
             .knobRadius = 5,
         };
@@ -924,10 +932,10 @@ pub const Scroll = struct {
             radius: f32 = 0,
 
             pub const default: Style = .{
-                .track = .{ .background = .rgb(36, 40, 50) },
-                .thumb = .{ .background = .rgb(110, 124, 148) },
-                .thumbHover = .{ .background = .rgb(150, 168, 198) },
-                .thumbPressed = .{ .background = .white },
+                .track = .{ .background = dark },
+                .thumb = .{ .background = steel },
+                .thumbHover = .{ .background = periwinkle },
+                .thumbPressed = .{ .background = amber },
                 .radius = 5,
             };
         };
