@@ -314,6 +314,7 @@ pub const Vector4 = mathMod.Vector4;
 pub const Segment = mathMod.Segment;
 pub const Rect = mathMod.Rect;
 pub const Circle = mathMod.Circle;
+pub const RightTriangle = mathMod.RightTriangle;
 pub const Sector = mathMod.Sector;
 pub const Arc = mathMod.Arc;
 pub const RoundRect = mathMod.RoundRect;

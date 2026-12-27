@@ -179,7 +179,7 @@ pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
 
 /// null 恢复纹理或默认流水线。切换流水线会清除所有自定义参数，切回时需重新设置。
 /// 有纹理时，采样器槽位 0 固定为最近邻，槽位 1 固定为线性。
-/// 若启用期间调用 drawShape 提交 SDF 形状，自定义着色器需按 Vertex.sdf 区分实例。
+/// 若启用期间调用 drawShape 提交 SDF 形状，自定义着色器需按 Vertex.mode 区分实例。
 /// graphics.createQuadPipeline 创建的流水线已支持 SDF。
 pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
     const previous = currentPipeline;
@@ -484,7 +484,7 @@ pub const RectOption = struct {
     clip: ?Rect = null,
 };
 
-/// 绘制 Rect、Circle、RoundRect、Shape、Sector 或 Arc。
+/// 绘制 Rect、Circle、RoundRect、Shape、RightTriangle、Sector 或 Arc。
 /// 直角矩形仅填充或仅描边时使用白色纹理，其余使用 SDF 实例。
 pub fn drawShape(shape: anytype, option: ShapeOption) void {
     const T = @TypeOf(shape);
@@ -496,6 +496,7 @@ pub fn drawShape(shape: anytype, option: ShapeOption) void {
     var border = option.border orelse LineOption{ .width = 0 };
     std.debug.assert(border.width >= 0);
     if (border.color.a == 0) border.width = 0;
+    if (border.width == 0 and option.color.a == 0) return;
 
     if (T == math.Sector or T == math.Arc) {
         std.debug.assert(shape.radius >= 0);
@@ -509,17 +510,16 @@ pub fn drawShape(shape: anytype, option: ShapeOption) void {
             std.debug.assert(shape.width < shape.radius * 2);
         }
         if (shape.sweep == 0) return;
-        if (border.width == 0 and option.color.a == 0) return;
         const halfSweep = @min(@abs(shape.sweep) * 0.5, std.math.pi);
         const halfWidth = if (T == math.Arc) shape.width * 0.5 else 0;
         const outer = shape.radius + halfWidth;
-        const inner = if (T == math.Arc) -halfWidth else shape.innerRadius;
-        const params = math.Vector4.init(outer, -halfSweep, inner, border.width);
+        const profile = if (T == math.Arc) halfWidth else shape.innerRadius;
         return drawSdf(.{
+            .mode = if (T == math.Arc) .arc else .sector,
             .position = shape.center,
             .size = .all(2 * outer),
             .radian = shape.start + shape.sweep * 0.5,
-            .uvRect = params,
+            .uvRect = .init(outer, halfSweep, profile, border.width),
             .color = option.color,
             .addColor = border.color,
         }, option.clip);
@@ -528,17 +528,22 @@ pub fn drawShape(shape: anytype, option: ShapeOption) void {
     const rect = switch (T) {
         Rect => shape,
         math.Circle => shape.toRect(),
-        math.RoundRect => shape.rect,
+        math.RoundRect, math.RightTriangle => shape.rect,
         else => @compileError("unsupported batch.drawShape type"),
     };
     if (rect.size.x <= 0 or rect.size.y <= 0) return;
     const half = rect.size.scale(0.5);
-    const radius = if (T == Rect) 0 else shape.radius;
-    std.debug.assert(radius >= 0 and radius <= @min(half.x, half.y));
-    const width = border.width;
-    if (width == 0 and option.color.a == 0) return;
-    if (radius == 0) {
-        if (width == 0) {
+    const isTriangle = T == math.RightTriangle;
+    const profile: f32 = switch (T) {
+        math.RightTriangle => @floatFromInt(@backingInt(shape.corner)),
+        Rect => 0,
+        else => shape.radius,
+    };
+    if (T == math.RoundRect) {
+        std.debug.assert(shape.radius >= 0 and shape.radius <= @min(half.x, half.y));
+    }
+    if (!isTriangle and profile == 0) {
+        if (border.width == 0) {
             const paint = RectOption{ .color = option.color, .clip = option.clip };
             return drawImageRect(whiteImage, rect, paint);
         }
@@ -547,9 +552,10 @@ pub fn drawShape(shape: anytype, option: ShapeOption) void {
     }
 
     drawSdf(.{
+        .mode = if (isTriangle) .rightTriangle else .box,
         .position = rect.center(),
         .size = rect.size,
-        .uvRect = .init(half.x, half.y, radius, width),
+        .uvRect = .init(half.x, half.y, profile, border.width),
         .color = option.color,
         .addColor = border.color,
     }, option.clip);
@@ -558,7 +564,6 @@ pub fn drawShape(shape: anytype, option: ShapeOption) void {
 // 保留局部裁剪边界，重放时由顶点着色器按最终像素比例外扩。
 fn drawSdf(instance: Vertex, bounds: ?Rect) void {
     var vertex = instance;
-    vertex.sdf = true;
     if (bounds) |clip| {
         if (clip.size.x <= 0 or clip.size.y <= 0) return;
         const center = vertex.position;

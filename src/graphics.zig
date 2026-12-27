@@ -183,20 +183,29 @@ pub const Snap = enum(u8) {
     position = 2,
 };
 
-/// 图片与 SDF 形状共用的实例布局。sdf 为 true 时按以下规则读取字段。
+/// 图片与 SDF 形状共用的实例布局。非 image 模式按以下规则读取字段。
 /// position 和 size 是批次坐标中的形状中心和尺寸，不含抗锯齿外扩。
-/// 普通形状的 uvRect 存储半宽、半高、圆角半径和内描边宽度。
-/// 扇形和圆弧的 uvRect 存储外半径、负半扫角、内半径或负半线宽、内描边宽度。
+/// 矩形和直角三角形的 uvRect 存储半宽、半高、圆角半径或直角编号、内描边宽度。
+/// 扇形和圆弧的 uvRect 存储外半径、半扫角、内半径或半线宽、内描边宽度。
 /// 此时 radian 为扫角的中线方向。
 /// layer 为 0 时不裁剪。为 1 时，pivot 和 skew 分别是裁剪矩形的最小和最大坐标，
 /// 均以原始形状中心为原点，使用缩放前的局部单位。
 /// color 和 addColor 分别是填充色和边框色。filter 和 snap 不参与绘制。
 pub const Vertex = extern struct {
+    /// 数值与 quad.glsl 中的实例模式一致。
+    pub const Mode = enum(u8) {
+        image = 0,
+        box = 1, // 矩形、圆角矩形和圆形。
+        sector = 2,
+        arc = 3,
+        rightTriangle = 4,
+    };
+
     position: Vector2 = .zero, // 世界坐标中的固定变换中心。
     layer: u8 = 0, // 纹理数组层号，与标记共用一个 UBYTE4 属性。
     filter: Filter = .nearest, // 本实例的采样方式。
     snap: Snap = .none,
-    sdf: bool = false,
+    mode: Mode = .image,
     radian: f32 = 0, // 旋转弧度
     size: Vector2, // 缩放后的绘制尺寸。
     pivot: Vector2 = .zero, // 固定中心在图片中的归一化位置。

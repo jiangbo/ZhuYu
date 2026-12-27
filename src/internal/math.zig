@@ -635,6 +635,24 @@ pub const Circle = struct {
     }
 };
 
+/// 仅用于绘制，两条直角边与外接矩形的边重合。
+pub const RightTriangle = struct {
+    /// 直角所在的角。低两位分别表示位于右侧和下侧。
+    pub const Corner = enum(u2) {
+        topLeft = 0,
+        topRight = 1,
+        bottomLeft = 2,
+        bottomRight = 3,
+    };
+
+    rect: Rect,
+    corner: Corner,
+
+    pub fn init(rect: Rect, corner: Corner) RightTriangle {
+        return .{ .rect = rect, .corner = corner };
+    }
+};
+
 /// 仅用于绘制。角度用弧度，从正 X 轴起算，正扫角朝正 Y 轴方向。
 /// 扫角为零时不绘制，绝对值达到一圈时绘制完整圆盘或圆环。
 pub const Sector = struct {

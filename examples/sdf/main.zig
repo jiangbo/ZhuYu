@@ -38,6 +38,8 @@ fn drawRow(y: f32, paint: zhu.batch.ShapeOption) void {
         .start = start,
         .sweep = sweep,
     }, paint);
+    const slope = zhu.RightTriangle.init(rect.offset(.xy(1080, 0)), .bottomRight);
+    zhu.batch.drawShape(slope, paint);
 }
 
 fn frame(delta: f32) void {
@@ -61,5 +63,5 @@ const App = zhu.window.App(init, frame, null, .{});
 
 pub fn main(info: std.process.Init) void {
     zhu.setup(info, .{});
-    App.run("ZhuYu SDF  |  Space: play / pause", .xy(1140, 620), .{});
+    App.run("ZhuYu SDF  |  Space: play / pause", .xy(1320, 620), .{});
 }

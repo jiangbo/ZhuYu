@@ -5,7 +5,7 @@ layout(binding=0) uniform vs_params {
 };
 
 in vec2 vertex_position; // 世界坐标中的固定变换中心
-in uvec4 vertex_bytes; // x 为层号，y 为采样方式，z 为像素对齐模式，w 为 SDF 标记，不归一化。
+in uvec4 vertex_bytes; // x 为层号，y 为采样方式，z 为像素对齐模式，w 为实例模式。
 in float vertex_radian; // 旋转的弧度
 in vec2 vertex_scale; // 缩放后的绘制尺寸
 in vec2 vertex_pivot; // 缩放、斜切和旋转共用的中心，归一化坐标
@@ -19,6 +19,12 @@ flat out vec3 add_color;
 out vec3 uvw;
 flat out uint extra;
 
+// 对应 Vertex.Mode。片元阶段通过已有参数的符号区分形状。
+const uint MODE_IMAGE = 0u;
+const uint MODE_SECTOR = 2u;
+const uint MODE_ARC = 3u;
+const uint MODE_RIGHT_TRIANGLE = 4u;
+
 // GLSL ES 3.00 / WebGL 2 缺少 packUnorm4x8，统一用位移打包 RGBA8。
 uint packColor(vec4 value) {
     uvec4 c = uvec4(round(value * 255.0));
@@ -30,9 +36,10 @@ void main() {
     vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1 & 1);
 
     color = vec4(vertex_color.rgb * vertex_color.a, vertex_color.a);
-    if (vertex_bytes.w != 0u) {
+    uint mode = vertex_bytes.w;
+    if (mode != MODE_IMAGE) {
         // 按最终缩放将一个目标像素换算到形状局部坐标。零缩放的轴保持退化。
-        bool radial = vertex_texture.y < 0.0;
+        bool radial = mode == MODE_SECTOR || mode == MODE_ARC;
         vec2 halfSize = radial ? vertex_texture.xx : vertex_texture.xy;
         vec2 scale = vertex_scale / (2.0 * halfSize);
         vec2 pixels = abs(scale * transform.xy * textureVec.zw);
@@ -46,7 +53,15 @@ void main() {
         gl_Position = vec4(point * transform.xy + transform.zw, 0, 1);
         uvw = vec3(local, -halfSize.x);
         add_color = vertex_texture.yzw;
-        if (radial) {
+        if (mode == MODE_RIGHT_TRIANGLE) {
+            // 裁剪后镜像到直角位于左上角的局部坐标系。
+            uint dir = uint(vertex_texture.z);
+            if ((dir & 1u) != 0u) uvw.x = -uvw.x;
+            if ((dir & 2u) != 0u) uvw.y = -uvw.y;
+            add_color.y = -1.0;
+        } else if (radial) {
+            add_color.x = -add_color.x;
+            if (mode == MODE_ARC) add_color.y = -add_color.y;
             // 在原坐标系裁剪后，将扫角中线对齐局部正 X 轴。
             float c = cos(vertex_radian);
             float s = sin(vertex_radian);
@@ -113,6 +128,13 @@ float sdRoundedBox(vec2 p, vec2 halfSize, float radius) {
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
 }
 
+// 斜边经过矩形中心。三个半平面取交，内部距离用于向内描边。
+float sdRightTriangle(vec2 p, vec2 halfSize) {
+    vec2 sides = -p - halfSize;
+    float diagonal = dot(p, normalize(halfSize.yx));
+    return max(max(sides.x, sides.y), diagonal);
+}
+
 // profile 为扇形内半径，负值表示圆头圆弧的负半线宽。
 float sdRadial(vec2 p, float outer, float angle, float profile) {
     float radius = length(p);
@@ -143,6 +165,8 @@ void main() {
     float d;
     if (add_color.x < 0.0) {
         d = sdRadial(uvw.xy, halfSize.x, -add_color.x, add_color.y);
+    } else if (add_color.y < 0.0) {
+        d = sdRightTriangle(uvw.xy, halfSize);
     } else {
         d = sdRoundedBox(uvw.xy, halfSize, add_color.y);
     }
