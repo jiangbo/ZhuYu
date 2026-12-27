@@ -22,6 +22,8 @@ pub const Options = struct {
     images: ?[]const u8 = "atlas", // 专用目录，null 表示清单已接管 assets。
     output: []const u8 = "assets/atlas.zon",
     maxSize: u32 = 1024,
+    /// 生成名为 circle 的白色圆图。0 表示关闭，启用时直径至少为 4 像素。
+    circle: u16 = 0,
     filter: Filter = .nearest,
     pages: u8 = 0, // 图集末尾预留的可写层数。
     fixed: bool = false, // 固定输出 maxSize × maxSize，关闭时自动确定页尺寸。
@@ -51,6 +53,7 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     config.addOption(bool, "ext", options.ext);
     config.addOption([]const u8, "output", options.output);
     config.addOption(u32, "max_size", options.maxSize);
+    config.addOption(u16, "circle", options.circle);
     config.addOption(Filter, "filter", options.filter);
     config.addOption(u8, "pages", options.pages);
     config.addOption(bool, "fixed", options.fixed);
@@ -238,6 +241,35 @@ const Scan = struct {
         }
     }
 
+    fn addCircle(self: *Scan, diameter: u16) !void {
+        if (diameter < 4 or diameter > self.maxSize) {
+            std.log.err("invalid circle diameter {} (expected 4..{})", .{
+                diameter, self.maxSize,
+            });
+            return error.InvalidCircleDiameter;
+        }
+        const size: usize = diameter;
+        const pixels = try self.gpa.alloc(zhu.Color, size * size);
+        const radius = @as(f32, @floatFromInt(diameter)) * 0.5;
+        const center = zhu.Vector2.all(radius - 0.5);
+        // 与 graphics.createCircle 使用相同的覆盖率，预乘交给图集统一处理。
+        for (0..size) |y| {
+            for (pixels[y * size ..][0..size], 0..) |*pixel, x| {
+                const point = zhu.Vector2.xy(@floatFromInt(x), @floatFromInt(y));
+                const distance = point.sub(center).length();
+                pixel.* = zhu.Color.white.withAlpha(2 * (radius - distance));
+            }
+        }
+        try self.add(.{
+            .width = diameter,
+            .height = diameter,
+            .pixels = std.mem.sliceAsBytes(pixels),
+        }, .{
+            .name = "circle",
+            .rect = .{ .x = 0, .y = 0, .w = diameter, .h = diameter },
+        });
+    }
+
     fn add(self: *Scan, image: core.PngImage, region: core.ImageRegion) !void {
         const name = region.name;
         if (name.len == 0 or std.mem.findScalar(u8, name, 0) != null) {
@@ -319,6 +351,7 @@ pub fn main(init: std.process.Init) !void {
         .ext = config.ext,
         .output = config.output,
         .maxSize = config.max_size,
+        .circle = config.circle,
         .fixed = config.fixed,
         .filter = @field(Filter, @tagName(config.filter)),
         .pages = config.pages,
@@ -357,6 +390,7 @@ pub fn convert(
         .maxSize = options.maxSize,
     };
     try scanFiles(&scan, input, options, listed);
+    if (options.circle != 0) try scan.addCircle(options.circle);
     const entries = scan.entries.items;
     if (entries.len == 0) {
         std.log.err("no PNG files found in {s}", .{options.input});

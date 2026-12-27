@@ -25,12 +25,6 @@ pub fn build(b: *std.Build) !void {
     const assetsFile = b.option(std.Build.LazyPath, "assets", "Generated assets zon");
     const atlasFile = b.option(std.Build.LazyPath, "atlas", "Static atlas zon");
     const i18nFile = b.option(std.Build.LazyPath, "i18n", "Translation table zon");
-    const options = b.addOptions();
-    options.addOption(bool, "hasAction", action != null);
-    options.addOption(bool, "hasAtlas", atlasFile != null);
-    options.addOption(bool, "hasI18n", i18nFile != null);
-    options.addOption(FontMode, "font", fontMode);
-    options.addOption(bool, "trim", trim);
 
     // 参数读取完成后，统一计算平台和构建方式。
     const linuxOnly = target.result.os.tag == .linux and !target.result.abi.isAndroid();
@@ -73,10 +67,7 @@ pub fn build(b: *std.Build) !void {
     const sokolRoot = sokolModule.root_source_file;
     tool.addAnonymousImport("sokol", .{ .root_source_file = sokolRoot });
 
-    const zhuOptions = b.addModule("zhu_options", .{
-        .root_source_file = options.getOutput(),
-    });
-    // 生成清单的宿主工具不能依赖尚未生成的清单。
+    // 宿主工具需要先于 assets.zon 和 atlas.zon 编译。
     const empty = b.addWriteFiles().add("empty.zon", ".{}");
     zhu.addAnonymousImport("assets", .{ .root_source_file = assetsFile orelse empty });
     const emptyModule = b.createModule(.{ .root_source_file = empty });
@@ -86,11 +77,25 @@ pub fn build(b: *std.Build) !void {
         tool.addImport("i18n", emptyModule);
     }
     for ([_]*std.Build.Module{ zhu, tool }) |module| {
-        module.addImport("options", zhuOptions);
+        const atlasInput = if (module == zhu) atlasFile else null;
+        const options = b.addOptions();
+        options.addOption(bool, "hasAction", action != null);
+        options.addOption(bool, "hasAtlas", atlasInput != null);
+        options.addOption(bool, "hasI18n", i18nFile != null);
+        options.addOption(FontMode, "font", fontMode);
+        options.addOption(bool, "trim", trim);
+        if (module == tool) {
+            const toolOptions = b.addModule("zhu_options", .{
+                .root_source_file = options.getOutput(),
+            });
+            tool.addImport("options", toolOptions);
+        } else {
+            zhu.addOptions("options", options);
+        }
         if (action) |file| module.addAnonymousImport("action", .{
             .root_source_file = file,
         });
-        if (atlasFile) |file| module.addAnonymousImport("atlas", .{
+        if (atlasInput) |file| module.addAnonymousImport("atlas", .{
             .root_source_file = file,
         });
     }

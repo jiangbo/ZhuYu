@@ -24,6 +24,7 @@ const Color = enum(u8) {
     grayAlpha = 4,
     rgba = 6,
     magic = 44, // 私有扩展：PLTE 是 RGBA 调色板。
+    _,
 };
 
 const Filter = enum(u8) { none, sub, up, average, paeth };
@@ -172,7 +173,7 @@ pub fn load(allocator: Allocator, bytes: []const u8) !Image {
     };
 
     switch (header.color) {
-        .rgb, .gray => try parseRows(&decode, &.{}),
+        .rgb, .gray, .grayAlpha => try parseRows(&decode, &.{}),
         .rgba => try parseRgba(&decode),
         .indexed => {
             var buf: [256 * 4]u8 = undefined; // 256 色，每色 4 字节。
@@ -187,7 +188,7 @@ pub fn load(allocator: Allocator, bytes: []const u8) !Image {
             try parseRows(&decode, palette);
         },
         .magic => try parseRows(&decode, rgb),
-        else => return error.UnsupportedColor,
+        _ => unreachable,
     }
     return .{
         .width = @intCast(header.width),
@@ -317,8 +318,8 @@ fn readHeader(reader: *Reader) !Header {
         (header.bitDepth == 1 or header.bitDepth == 2 or header.bitDepth == 4);
     if (header.bitDepth != 8 and !isPacked) return error.UnsupportedBitDepth;
     switch (header.color) {
-        .gray, .rgb, .rgba, .indexed, .magic => {},
-        else => return error.UnsupportedColor,
+        .gray, .grayAlpha, .rgb, .rgba, .indexed, .magic => {},
+        _ => return error.UnsupportedColor,
     }
     if (header.compression != 0) return error.UnsupportedCompression;
     if (header.filter != 0) return error.UnsupportedFilter;
@@ -345,7 +346,11 @@ fn readChunk(reader: *Reader) !ChunkData {
 // 逐行恢复 RGB、灰度和调色板图片，再转换为 RGBA 像素。
 fn parseRows(decode: *const Decode, palette: []const u8) !void {
     const width = decode.header.width;
-    const size: usize = if (decode.header.color == .rgb) 3 else 1;
+    const size: usize = switch (decode.header.color) {
+        .rgb => 3,
+        .grayAlpha => 2,
+        else => 1,
+    };
     const depth = decode.header.bitDepth;
     const rowBytes = if (depth < 8) (width * depth + 7) / 8 else width * size;
     const mask = @as(u8, 255) >> @intCast(8 - depth);
@@ -375,6 +380,11 @@ fn parseRows(decode: *const Decode, palette: []const u8) !void {
                 const matches = decode.transparent != null and
                     value == decode.transparent.?[0];
                 dest[x * 4 + 3] = if (matches) 0 else 255;
+            },
+            .grayAlpha => for (0..width) |x| {
+                const gray = row[x * 2];
+                @memset(dest[x * 4 ..][0..3], gray);
+                dest[x * 4 + 3] = row[x * 2 + 1];
             },
             .indexed, .magic => for (0..width) |x| {
                 const bit = x * depth;
