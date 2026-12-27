@@ -635,6 +635,25 @@ pub const Circle = struct {
     }
 };
 
+/// 仅用于绘制。角度用弧度，从正 X 轴起算，正扫角朝正 Y 轴方向。
+/// 扫角为零时不绘制，绝对值达到一圈时绘制完整圆盘或圆环。
+pub const Sector = struct {
+    center: Vector2,
+    radius: f32, // 外半径
+    innerRadius: f32 = 0,
+    start: f32 = 0,
+    sweep: f32,
+};
+
+/// 仅用于绘制的圆头圆弧。角度约定与 Sector 相同。
+pub const Arc = struct {
+    center: Vector2,
+    radius: f32, // 中心线半径
+    width: f32, // 含内描边的总宽。零宽不绘制，非零时须满足 0 < width < 2 * radius。
+    start: f32 = 0,
+    sweep: f32,
+};
+
 pub const RoundRect = struct {
     rect: Rect = .{}, // 外接矩形，尺寸有限且非负。
     radius: f32 = 0, // 有限且位于 [0, 短边的一半]。

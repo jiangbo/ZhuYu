@@ -32,7 +32,8 @@ void main() {
     color = vec4(vertex_color.rgb * vertex_color.a, vertex_color.a);
     if (vertex_bytes.w != 0u) {
         // 按最终缩放将一个目标像素换算到形状局部坐标。零缩放的轴保持退化。
-        vec2 halfSize = vertex_texture.xy;
+        bool radial = vertex_texture.y < 0.0;
+        vec2 halfSize = radial ? vertex_texture.xx : vertex_texture.xy;
         vec2 scale = vertex_scale / (2.0 * halfSize);
         vec2 pixels = abs(scale * transform.xy * textureVec.zw);
         vec2 margin = 1.0 / mix(pixels, vec2(1.0), equal(pixels, vec2(0.0)));
@@ -45,6 +46,12 @@ void main() {
         gl_Position = vec4(point * transform.xy + transform.zw, 0, 1);
         uvw = vec3(local, -halfSize.x);
         add_color = vertex_texture.yzw;
+        if (radial) {
+            // 在原坐标系裁剪后，将扫角中线对齐局部正 X 轴。
+            float c = cos(vertex_radian);
+            float s = sin(vertex_radian);
+            uvw.xy = mat2(c, -s, s, c) * local;
+        }
         extra = packColor(vertex_add_color);
         return;
     }
@@ -99,10 +106,39 @@ float sdRoundedBox(vec2 p, vec2 halfSize, float radius) {
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
 }
 
+// profile 为扇形内半径，负值表示圆头圆弧的负半线宽。
+float sdRadial(vec2 p, float outer, float angle, float profile) {
+    float radius = length(p);
+    float inner = profile < 0.0 ? outer + 2.0 * profile : profile;
+    float ring = radius - outer;
+    if (inner > 0.0) ring = max(ring, inner - radius);
+    // 整圈没有径向边，避免接缝处出现描边。
+    if (angle >= 3.141592653589793) return ring;
+
+    p.y = abs(p.y);
+    vec2 axis = vec2(cos(angle), sin(angle));
+    bool outside = p.y * axis.x > p.x * axis.y;
+    if (profile < 0.0) {
+        float center = outer + profile;
+        float d = outside ? length(p - center * axis) : abs(radius - center);
+        return d + profile;
+    }
+
+    // 最近的径向边是有限线段，端点处也要保留正确距离。
+    float along = clamp(dot(p, axis), inner, outer);
+    float side = length(p - along * axis);
+    return outside ? side : max(ring, -side);
+}
+
 void main() {
-    // 在分支前求导，保证相邻片元处于一致控制流。
+    // 所有形状汇合后再求导，保持一致控制流。
     vec2 halfSize = vec2(-uvw.z, add_color.x);
-    float d = sdRoundedBox(uvw.xy, halfSize, add_color.y);
+    float d;
+    if (add_color.x < 0.0) {
+        d = sdRadial(uvw.xy, halfSize.x, -add_color.x, add_color.y);
+    } else {
+        d = sdRoundedBox(uvw.xy, halfSize, add_color.y);
+    }
     float aa = max(fwidth(d), 0.0001);
     if (uvw.z < 0.0) {
         float width = add_color.z;

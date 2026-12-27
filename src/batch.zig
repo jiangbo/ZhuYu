@@ -484,31 +484,59 @@ pub const RectOption = struct {
     clip: ?Rect = null,
 };
 
-/// 绘制 Rect、Circle、RoundRect 或 Shape，目标均为轴对齐形状。
-/// 圆形、半径大于零的圆角矩形和同时有填充与描边的直角矩形使用 SDF 实例。
-/// 直角矩形仅填充或仅描边时使用白色纹理绘制。
+/// 绘制 Rect、Circle、RoundRect、Shape、Sector 或 Arc。
+/// 直角矩形仅填充或仅描边时使用白色纹理，其余使用 SDF 实例。
 pub fn drawShape(shape: anytype, option: ShapeOption) void {
-    switch (@TypeOf(shape)) {
-        Rect => drawBox(shape, 0, option),
-        math.Circle => drawBox(shape.toRect(), shape.radius, option),
-        math.RoundRect => drawBox(shape.rect, shape.radius, option),
-        math.Shape => switch (shape) {
-            inline else => |s| drawShape(s, option),
-        },
-        else => @compileError("unsupported batch.drawShape type"),
-    }
-}
+    const T = @TypeOf(shape);
+    if (T == math.Shape) return switch (shape) {
+        inline else => |s| drawShape(s, option),
+    };
 
-fn drawBox(rect: Rect, radius: f32, option: ShapeOption) void {
     std.debug.assert(!flushed);
+    var border = option.border orelse LineOption{ .width = 0 };
+    std.debug.assert(border.width >= 0);
+    if (border.color.a == 0) border.width = 0;
+
+    if (T == math.Sector or T == math.Arc) {
+        std.debug.assert(shape.radius >= 0);
+        if (T == math.Sector) {
+            std.debug.assert(shape.innerRadius >= 0);
+            std.debug.assert(shape.innerRadius <= shape.radius);
+            if (shape.innerRadius == shape.radius) return;
+        } else {
+            std.debug.assert(shape.width >= 0);
+            if (shape.width == 0) return;
+            std.debug.assert(shape.width < shape.radius * 2);
+        }
+        if (shape.sweep == 0) return;
+        if (border.width == 0 and option.color.a == 0) return;
+        const halfSweep = @min(@abs(shape.sweep) * 0.5, std.math.pi);
+        const halfWidth = if (T == math.Arc) shape.width * 0.5 else 0;
+        const outer = shape.radius + halfWidth;
+        const inner = if (T == math.Arc) -halfWidth else shape.innerRadius;
+        const params = math.Vector4.init(outer, -halfSweep, inner, border.width);
+        return drawSdf(.{
+            .position = shape.center,
+            .size = .all(2 * outer),
+            .radian = shape.start + shape.sweep * 0.5,
+            .uvRect = params,
+            .color = option.color,
+            .addColor = border.color,
+        }, option.clip);
+    }
+
+    const rect = switch (T) {
+        Rect => shape,
+        math.Circle => shape.toRect(),
+        math.RoundRect => shape.rect,
+        else => @compileError("unsupported batch.drawShape type"),
+    };
     if (rect.size.x <= 0 or rect.size.y <= 0) return;
     const half = rect.size.scale(0.5);
+    const radius = if (T == Rect) 0 else shape.radius;
     std.debug.assert(radius >= 0 and radius <= @min(half.x, half.y));
-    const border = option.border orelse LineOption{ .width = 0 };
-    std.debug.assert(border.width >= 0);
-    const width = if (border.color.a == 0) 0 else border.width;
+    const width = border.width;
     if (width == 0 and option.color.a == 0) return;
-
     if (radius == 0) {
         if (width == 0) {
             const paint = RectOption{ .color = option.color, .clip = option.clip };
@@ -518,18 +546,22 @@ fn drawBox(rect: Rect, radius: f32, option: ShapeOption) void {
         if (option.color.a == 0) return drawRectEdges(rect, border, option.clip);
     }
 
-    // 保留原始形状和局部裁剪边界，重放时由顶点着色器按最终像素比例外扩。
-    const center = rect.center();
-    var vertex = Vertex{
-        .sdf = true,
-        .position = center,
+    drawSdf(.{
+        .position = rect.center(),
         .size = rect.size,
         .uvRect = .init(half.x, half.y, radius, width),
         .color = option.color,
         .addColor = border.color,
-    };
-    if (option.clip) |clip| {
+    }, option.clip);
+}
+
+// 保留局部裁剪边界，重放时由顶点着色器按最终像素比例外扩。
+fn drawSdf(instance: Vertex, bounds: ?Rect) void {
+    var vertex = instance;
+    vertex.sdf = true;
+    if (bounds) |clip| {
         if (clip.size.x <= 0 or clip.size.y <= 0) return;
+        const center = vertex.position;
         vertex.layer = 1;
         vertex.pivot = clip.min.sub(center);
         vertex.skew = clip.max().sub(center);
