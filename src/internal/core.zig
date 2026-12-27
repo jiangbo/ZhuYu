@@ -208,6 +208,34 @@ pub const Timer = struct {
     }
 };
 
+/// 累积帧时间，由调用方按固定步长推进模拟。
+pub const FixedStep = struct {
+    /// 每个模拟步的时长，单位为秒。
+    interval: f32 = 1.0 / 60.0,
+    maxSteps: u32 = 5,
+    elapsed: f64 = 0,
+
+    /// 返回本帧应执行的步数。丢弃超过上限的完整步，保留不足一步的余量。
+    pub fn update(self: *FixedStep, delta: f32) usize {
+        std.debug.assert(std.math.isFinite(self.interval) and self.interval > 0);
+        std.debug.assert(std.math.isFinite(delta) and delta >= 0);
+        std.debug.assert(self.maxSteps > 0);
+
+        self.elapsed += delta;
+        if (self.elapsed < self.interval) return 0;
+
+        const steps = self.elapsed / self.interval;
+        self.elapsed = @mod(self.elapsed, self.interval);
+        const limit: f64 = @floatFromInt(self.maxSteps);
+        return @intFromFloat(@min(steps, limit));
+    }
+
+    /// 返回余量占一步的比例，供绘制时在前后两个模拟状态之间插值。
+    pub fn alpha(self: *const FixedStep) f32 {
+        return @floatCast(self.elapsed / self.interval);
+    }
+};
+
 /// 缓动进度，输入 t 为 0～1；back 和 elastic 系列允许输出超出此范围。
 /// In 由慢到快，Out 由快到慢，InOut 两端慢、中间快。
 pub const ease = struct {
