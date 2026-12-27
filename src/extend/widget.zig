@@ -1336,7 +1336,7 @@ pub const ButtonGroup = struct {
     columns: usize = 0,
     wrap: Wrap = .next,
     /// 鼠标移到可用按钮上时同步选中该项。
-    selectOnHover: bool = false,
+    selectOnHover: bool = true,
     trigger: Click.Trigger = .release,
     /// 鼠标移入可用按钮或导航切换选中项时播放。
     hoverSound: ?zhu.audio.Ref = null,
