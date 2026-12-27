@@ -350,7 +350,7 @@ pub const Emitter = struct {
                 .color = if (options.additive) .all(0) else color,
                 .addColor = if (options.additive) color else .all(0),
                 .radian = rotation,
-                .snap = false,
+                .snap = .none,
             });
         }
     }

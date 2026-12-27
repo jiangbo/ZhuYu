@@ -5,7 +5,7 @@ layout(binding=0) uniform vs_params {
 };
 
 in vec2 vertex_position; // 世界坐标中的固定变换中心
-in uvec4 vertex_bytes; // x 为层号，y 为采样方式，z 为像素对齐开关，w 为 SDF 标记，不归一化。
+in uvec4 vertex_bytes; // x 为层号，y 为采样方式，z 为像素对齐模式，w 为 SDF 标记，不归一化。
 in float vertex_radian; // 旋转的弧度
 in vec2 vertex_scale; // 缩放后的绘制尺寸
 in vec2 vertex_pivot; // 缩放、斜切和旋转共用的中心，归一化坐标
@@ -68,7 +68,14 @@ void main() {
     vec2 point = rotated + vertex_position;
     // 默认直接使用投影结果，仅开启对齐时换算像素坐标。
     vec2 clip = point * transform.xy + transform.zw;
-    if (vertex_bytes.z != 0u) {
+    if (vertex_bytes.z == 2u) {
+        // position：局部左上角经过相同的变换，四个顶点共用它的取整偏移。
+        vec2 origin = -vertex_pivot * vertex_scale;
+        vec2 refPoint = vertex_position + (axisX * origin.x + axisY * origin.y);
+        vec2 refClip = refPoint * transform.xy + transform.zw;
+        vec2 pixel = (refClip + 1.0) * textureVec.zw;
+        clip += (floor(pixel + 0.5) - pixel) / textureVec.zw;
+    } else if (vertex_bytes.z == 1u) {
         vec2 pixel = (clip + 1.0) * textureVec.zw;
         clip = floor(pixel + 0.5) / textureVec.zw - 1.0;
     }

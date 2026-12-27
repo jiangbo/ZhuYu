@@ -62,7 +62,7 @@ pub const FontStats = struct {
 var fontStats: FontStats = .{};
 var gpa: std.mem.Allocator = undefined;
 var fontScale: f32 = 1;
-var defaultSnap = false;
+var defaultSnap: graphics.Snap = .none;
 
 /// 字体名借用当前字体的数据，动态字库的容量为估算值。
 pub fn queryStats() FontStats {
@@ -97,9 +97,9 @@ pub fn deinit() void {
     }
 }
 
-/// 设置文字绘制时是否默认将字形顶点对齐到目标像素。
-pub fn setDefaultSnap(enabled: bool) void {
-    defaultSnap = enabled;
+/// 设置字形的默认像素对齐模式。
+pub fn setDefaultSnap(mode: graphics.Snap) void {
+    defaultSnap = mode;
 }
 
 /// 调用方可能缓存文字顶点范围。即使透明度、缩放或绘制尺寸为零，
@@ -121,7 +121,8 @@ pub const Option = struct {
     scale: Vector2 = .one, // 基于默认字号的缩放
     color: Color = .white, // 文字的颜色
     shadow: ?Shadow = null, // 不参与测量、对齐和分页。
-    snap: ?bool = null, // null 使用 text 的默认设置。
+    /// 逐字形对齐，.position 保持字形尺寸，但可能改变字距。null 继承文字默认值。
+    snap: ?graphics.Snap = null,
     max: f32 = std.math.floatMax(f32), // 最大宽度
     overflow: Overflow = .word,
     spacing: f32 = 0, // 字符间距。
@@ -235,7 +236,7 @@ const Layouter = struct {
     widthLimit: f32,
     top: f32 = 0,
     maxHeight: f32 = std.math.floatMax(f32),
-    snap: bool,
+    snap: graphics.Snap,
 
     fn init(text: String, position: Vector2, option: Option) Layouter {
         std.debug.assert(text.len > 0 and isReady());

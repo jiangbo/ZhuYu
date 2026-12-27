@@ -48,7 +48,7 @@ pub const Option = struct {
     // 纯加法发光：color.a 设为零，用 addColor 设置颜色和强度。
     // 图片和加色一起淡出时，需要同时降低 color.a 和 addColor.a。
     addColor: Color = .all(0),
-    snap: ?bool = null, // null 使用 batch 的默认设置。
+    snap: ?graphics.Snap = null, // null 使用 batch 的默认设置。
 };
 
 pub const Command = union(enum) {
@@ -91,7 +91,7 @@ pub const ViewState = struct {
 
 var whiteImage: Image = .empty;
 var circleImage: Image = .empty;
-var defaultSnap = false;
+var defaultSnap: graphics.Snap = .none;
 
 // 命令借用调用方提供的固定缓冲区。
 var commands: std.ArrayList(Command) = .empty;
@@ -123,9 +123,9 @@ pub fn commandStats() Stats {
     };
 }
 
-/// 设置图片绘制时是否默认将顶点对齐到目标像素。
-pub fn setDefaultSnap(enabled: bool) void {
-    defaultSnap = enabled;
+/// 设置图片的默认像素对齐模式。
+pub fn setDefaultSnap(mode: graphics.Snap) void {
+    defaultSnap = mode;
 }
 
 /// 返回默认白色图片的副本，不转移资源所有权。
@@ -480,7 +480,7 @@ pub const ShapeOption = struct {
 pub const RectOption = struct {
     color: Color = .white,
     addColor: Color = .all(0), // 加色规则同 Option.addColor。
-    snap: ?bool = null, // null 使用 batch 的默认设置。
+    snap: ?graphics.Snap = null, // null 使用 batch 的默认设置。
     clip: ?Rect = null,
 };
 
@@ -570,6 +570,7 @@ fn drawSdf(instance: Vertex, bounds: ?Rect) void {
     graphics.vertex.append(vertex);
 }
 
+/// 每个切片独立对齐。需要相邻切片共边时使用 .vertex 或 .none。
 pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: RectOption) void {
     if (rect.size.x <= 0 or rect.size.y <= 0) return;
 

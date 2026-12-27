@@ -285,6 +285,7 @@ pub const graphics = struct {
     pub const RenderPass = batchMod.RenderPass;
     pub const RenderTarget = graphicsMod.RenderTarget;
     pub const Filter = graphicsMod.Filter;
+    pub const Snap = graphicsMod.Snap;
     pub const Flip = graphicsMod.Flip;
     pub const createCircle = graphicsMod.createCircle;
     pub const createRenderTarget = graphicsMod.createRenderTarget;

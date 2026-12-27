@@ -174,6 +174,15 @@ fn createShaderPipeline(shaderHandle: sk.gfx.Shader, blend: BlendState) Pipeline
 
 const Vector2 = math.Vector2;
 
+/// 按渲染目标的实际视口像素对齐单个图片或字形。
+pub const Snap = enum(u8) {
+    none = 0,
+    /// 四角分别取整，可能改变尺寸或形状。
+    vertex = 1,
+    /// 对齐裁边后的局部左上角，四角共用偏移，保持尺寸和形状。
+    position = 2,
+};
+
 /// 图片与 SDF 形状共用的实例布局。sdf 为 true 时按以下规则读取字段。
 /// position 和 size 是批次坐标中的形状中心和尺寸，不含抗锯齿外扩。
 /// 普通形状的 uvRect 存储半宽、半高、圆角半径和内描边宽度。
@@ -186,7 +195,7 @@ pub const Vertex = extern struct {
     position: Vector2 = .zero, // 世界坐标中的固定变换中心。
     layer: u8 = 0, // 纹理数组层号，与标记共用一个 UBYTE4 属性。
     filter: Filter = .nearest, // 本实例的采样方式。
-    snap: bool = false, // 是否对齐顶点到像素边界。
+    snap: Snap = .none,
     sdf: bool = false,
     radian: f32 = 0, // 旋转弧度
     size: Vector2, // 缩放后的绘制尺寸。
