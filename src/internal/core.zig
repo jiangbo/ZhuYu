@@ -481,6 +481,82 @@ pub fn Tween(comptime T: type) type {
     };
 }
 
+/// 保留速度的阻尼弹簧，支持 f32 和 Vector2。可直接改变 velocity 施加冲量。
+pub fn Spring(comptime T: type) type {
+    if (T != f32 and T != @import("math.zig").Vector2) {
+        @compileError("Spring requires f32 or Vector2");
+    }
+    return struct {
+        value: T,
+        velocity: T = if (T == f32) 0 else .zero,
+        frequency: f32 = 4, // 无阻尼固有频率，单位 Hz。
+        damping: f32 = 1, // 阻尼比，0 为无阻尼，1 为临界阻尼。
+
+        /// 将目标视为在本次更新期间静止，返回经过 delta 秒后的值。
+        pub fn update(self: *@This(), target: T, delta: f32) T {
+            std.debug.assert(self.frequency > 0 and std.math.isFinite(self.frequency));
+            std.debug.assert(self.damping >= 0 and std.math.isFinite(self.damping));
+            std.debug.assert(delta >= 0 and std.math.isFinite(delta));
+            if (delta == 0) return self.value;
+
+            const step = SpringStep.init(self.frequency, self.damping, delta);
+            if (T == f32) {
+                step.apply(&self.value, &self.velocity, target);
+            } else {
+                step.apply(&self.value.x, &self.velocity.x, target.x);
+                step.apply(&self.value.y, &self.velocity.y, target.y);
+            }
+            return self.value;
+        }
+    };
+}
+
+// 位移和速度的闭式解系数，同一步的两个轴共用。
+const SpringStep = struct {
+    position: f64,
+    velocity: f64,
+    positionFromVelocity: f64,
+    velocityFromPosition: f64,
+
+    fn init(frequency: f64, damping: f64, delta: f64) SpringStep {
+        const omega = 2 * std.math.pi * frequency;
+        const decay = omega * damping;
+        var cosine: f64 = undefined;
+        var sineOverRate: f64 = undefined;
+        if (damping < 1) {
+            const rate = omega * @sqrt(1 - damping * damping);
+            const envelope = @exp(-decay * delta);
+            cosine = envelope * @cos(rate * delta);
+            sineOverRate = envelope * @sin(rate * delta) / rate;
+        } else if (damping == 1) {
+            cosine = @exp(-omega * delta);
+            sineOverRate = cosine * delta;
+        } else {
+            // 用慢衰减项和两项之差计算，避免接近临界阻尼时相减损失精度。
+            const root = @sqrt(damping * damping - 1);
+            const gap = 2 * omega * root;
+            const slow = @exp(-omega * delta / (damping + root));
+            const difference = -slow * std.math.expm1(-gap * delta);
+            cosine = slow - difference * 0.5;
+            sineOverRate = difference / gap;
+        }
+        return .{
+            .position = cosine + decay * sineOverRate,
+            .velocity = cosine - decay * sineOverRate,
+            .positionFromVelocity = sineOverRate,
+            .velocityFromPosition = -omega * omega * sineOverRate,
+        };
+    }
+
+    fn apply(self: SpringStep, value: *f32, speed: *f32, target: f64) void {
+        const offset = value.* - target;
+        const nextOffset = self.position * offset + self.positionFromVelocity * speed.*;
+        const nextSpeed = self.velocityFromPosition * offset + self.velocity * speed.*;
+        value.* = @floatCast(target + nextOffset);
+        speed.* = @floatCast(nextSpeed);
+    }
+};
+
 pub const enums = struct {
     fn fieldDefault(V: type) ?V {
         // 外层 null 表示必填，内层 null 是可选字段的默认值。

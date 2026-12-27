@@ -300,6 +300,7 @@ pub const graphics = struct {
 pub const Timer = core.Timer;
 pub const FixedStep = core.FixedStep;
 pub const Tween = core.Tween;
+pub const Spring = core.Spring;
 pub const Ease = core.Ease;
 pub const ease = core.ease;
 pub const applyEase = core.applyEase;
