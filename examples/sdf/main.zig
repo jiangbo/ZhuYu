@@ -12,34 +12,33 @@ fn init(_: std.mem.Allocator) void {
 
 fn drawRow(y: f32, paint: zhu.batch.ShapeOption) void {
     const rect = zhu.Rect.init(.xy(48, y - 48), .xy(144, 96));
-    zhu.batch.drawShape(rect, paint);
-    zhu.batch.drawShape(zhu.RoundRect.init(rect.offset(.xy(180, 0)), 28), paint);
-    zhu.batch.drawShape(zhu.Circle.init(.xy(480, y), 68), paint);
+    zhu.batch.drawShape(zhu.RightTriangle.init(rect, .bottomRight), paint);
+    zhu.batch.drawShape(rect.offset(.xy(180, 0)), paint);
+    zhu.batch.drawShape(zhu.RoundRect.init(rect.offset(.xy(360, 0)), 28), paint);
+    zhu.batch.drawShape(zhu.Circle.init(.xy(660, y), 68), paint);
 
     // 从正上方开始，比较相同外半径和扫角下的三种端部效果。
     const start = -std.math.pi / 2.0;
     zhu.batch.drawShape(zhu.Sector{
-        .center = .xy(660, y),
+        .center = .xy(840, y),
         .radius = 68,
         .start = start,
         .sweep = sweep,
     }, paint);
     zhu.batch.drawShape(zhu.Sector{
-        .center = .xy(840, y),
+        .center = .xy(1020, y),
         .radius = 68,
         .innerRadius = 32,
         .start = start,
         .sweep = sweep,
     }, paint);
     zhu.batch.drawShape(zhu.Arc{
-        .center = .xy(1020, y),
+        .center = .xy(1200, y),
         .radius = 50,
         .width = 36,
         .start = start,
         .sweep = sweep,
     }, paint);
-    const slope = zhu.RightTriangle.init(rect.offset(.xy(1080, 0)), .bottomRight);
-    zhu.batch.drawShape(slope, paint);
 }
 
 fn frame(delta: f32) void {
