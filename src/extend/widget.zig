@@ -670,10 +670,8 @@ pub fn TextInputN(comptime capacity: usize) type {
             }
             paint.draw(.{ .rect = box }, null);
 
-            const previous = batch.queryViewState().scissor;
-            var clip = box;
-            if (previous) |area| clip = box.overlapArea(area) orelse return;
-            _ = batch.useScissor(clip);
+            const clip = batch.clipRect(box) orelse return;
+            const previous = batch.useScissor(clip);
             defer _ = batch.useScissor(previous);
 
             const str = self.value();
@@ -1085,12 +1083,8 @@ pub const Scroll = struct {
 
     /// 裁剪到 rect 与当前裁剪区的交集，完全不可见时返回 null。
     pub fn begin(self: Scroll, origin: Vector2) ?Clip {
-        const state = batch.queryViewState();
-        const viewport = Rect.init(.zero, state.size);
-        const clip = self.contentClip(origin, state.scissor orelse viewport);
-        const area = viewport.overlapArea(clip) orelse return null;
-        _ = batch.useScissor(area);
-        return .{ .previous = state.scissor };
+        const area = batch.clipRect(self.rect.offset(origin)) orelse return null;
+        return .{ .previous = batch.useScissor(area) };
     }
 
     /// 返回滚动后的内容原点，供子控件更新和绘制使用。

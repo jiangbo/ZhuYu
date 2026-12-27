@@ -298,8 +298,17 @@ fn setViewport(rect: Rect, size: Vector2) void {
     viewState.scissor = null;
 }
 
-// 裁剪使用当前视口的逻辑坐标，不受相机影响；null 恢复完整视口。
-// 同值时继续合批。
+/// 按视口逻辑坐标查询矩形与当前视口、裁剪区的交集，不改变绘制状态。
+/// 完全不可见时返回 null。
+pub fn clipRect(rect: Rect) ?Rect {
+    const viewport = Rect.init(.zero, viewState.size);
+    const area = rect.overlapArea(viewport) orelse return null;
+    if (viewState.scissor) |parent| return area.overlapArea(parent);
+    return area;
+}
+
+/// 使用视口逻辑坐标替换裁剪区并返回旧值，不受相机影响。
+/// null 恢复完整视口，同值时继续合批。
 pub fn useScissor(rect: ?math.Rect) ?math.Rect {
     std.debug.assert(!flushed);
     const previous = viewState.scissor;
