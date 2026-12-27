@@ -495,6 +495,33 @@ pub const input = struct {
         }
     };
 
+    /// 在指定秒数内保留一次按下，切换焦点时可调用 reset 清除。
+    pub const Buffer = struct {
+        duration: f32 = 0.1,
+        remaining: f32 = 0,
+
+        /// 每帧调用一次。再次按下刷新有效期，不累积次数。
+        pub fn update(self: *Buffer, pressed: bool, delta: f32) void {
+            std.debug.assert(self.duration > 0 and delta >= 0);
+            if (pressed) {
+                self.remaining = self.duration;
+            } else {
+                self.remaining = @max(0, self.remaining - delta);
+            }
+        }
+
+        /// 消费尚未过期的输入，成功时返回 true。
+        pub fn take(self: *Buffer) bool {
+            const pending = self.remaining > 0;
+            self.reset();
+            return pending;
+        }
+
+        pub fn reset(self: *Buffer) void {
+            self.remaining = 0;
+        }
+    };
+
     // 当前帧收到的按压变化。
     pub const Press = struct {
         pressed: bool = false,
