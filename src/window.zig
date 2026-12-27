@@ -461,6 +461,40 @@ pub const input = struct {
         }
     };
 
+    /// 每个需要长按重复的输入独立持有，切换焦点或复用到其他方向时调用 reset。
+    pub const Repeat = struct {
+        /// 首次重复前的等待时间和后续重复间隔，单位为秒。
+        delay: f32 = 0.4,
+        interval: f32 = 0.08,
+        remaining: ?f32 = null,
+
+        pub fn reset(self: *Repeat) void {
+            self.remaining = null;
+        }
+
+        /// 每帧调用一次。按下立即触发，松开停止，仅按住不会启动重复。
+        pub fn update(self: *Repeat, pressed: bool, held: bool, delta: f32) bool {
+            std.debug.assert(self.delay >= 0 and self.interval > 0 and delta >= 0);
+            if (!held) {
+                self.reset();
+                return pressed;
+            }
+            if (pressed) {
+                self.remaining = self.delay;
+                return true;
+            }
+
+            const remaining = (self.remaining orelse return false) - delta;
+            if (remaining > 0) {
+                self.remaining = remaining;
+                return false;
+            }
+            // 每帧最多触发一次，跳过错过的间隔并保留余量。
+            self.remaining = self.interval - @mod(-remaining, self.interval);
+            return true;
+        }
+    };
+
     // 当前帧收到的按压变化。
     pub const Press = struct {
         pressed: bool = false,
