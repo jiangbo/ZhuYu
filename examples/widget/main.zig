@@ -1,0 +1,261 @@
+const std = @import("std");
+const zhu = @import("zhu");
+const widget = zhu.extend.widget;
+const gfx = zhu.sokol.gfx;
+const Color = zhu.Color;
+const Rect = zhu.Rect;
+const Vector2 = zhu.Vector2;
+
+const ink = Color.rgb(17, 24, 39);
+const panel = Color.rgb(30, 41, 59);
+const colors = [_]Color{
+    .rgb(94, 234, 212),  .rgb(125, 211, 252), .rgb(165, 180, 252), .rgb(196, 181, 253),
+    .rgb(240, 171, 252), .rgb(253, 164, 175), .rgb(253, 186, 116), .rgb(253, 224, 71),
+    .rgb(190, 242, 100), .rgb(134, 239, 172), .rgb(203, 213, 225), .white,
+};
+const controls = Vector2.xy(32, 88);
+const preview = Rect.init(.xy(396, 140), .xy(548, 276));
+var menu = widget.Menu{
+    .position = controls,
+    .panel = .{
+        .size = .xy(316, 500),
+        .radius = 18,
+        .paint = .{ .background = panel },
+    },
+    .title = .{
+        .position = .xy(24, 24),
+        .text = .{ .text = "Shape" },
+        .option = .{},
+    },
+    .buttons = .{
+        .items = &.{
+            shapeButton(0, "Disc"),
+            shapeButton(1, "Box"),
+            shapeButton(2, "Pill"),
+        },
+        .columns = 3,
+        .selectOnHover = false,
+        .wrap = .cycle,
+    },
+};
+
+fn shapeButton(index: u16, name: []const u8) widget.Button {
+    const x: f32 = @floatFromInt(24 + 92 * index);
+    const rect = Rect.init(.xy(x, 60), .xy(84, 42));
+    return .{
+        .shape = .{ .roundRect = .init(rect, 10) },
+        .label = .{ .text = name },
+        .event = index,
+    };
+}
+
+var caption = widget.TextInput{
+    .rect = .init(.xy(24, 172), .xy(268, 30)),
+    .maxLength = 24,
+};
+var size = widget.Slider{
+    .rect = .init(.xy(24, 287), .xy(268, 10)),
+    .knobSize = .all(22),
+    .value = 0.6,
+};
+var reset = widget.ClickButton{
+    .shape = .{ .roundRect = .init(.init(.xy(24, 428), .xy(268, 48)), 12) },
+    .label = .{ .text = "Reset badge" },
+    .hint = .{ .text = "Fade out and restore defaults" },
+};
+var fade = widget.Fade.init(0.24);
+var drag = widget.Drag{};
+var center = preview.center();
+var dragStart = preview.center();
+
+// 滚动区负责区分点击和拖动，按钮组只接收剩下的按压事件。
+const swatches = blk: {
+    var items: [colors.len]widget.Button = undefined;
+    for (&items, 0..) |*item, i| {
+        const x: f32 = @floatFromInt(34 + 68 * i);
+        item.* = .{
+            .shape = .{ .circle = .init(.xy(x, 27), 26) },
+            .event = @intCast(i),
+        };
+    }
+    break :blk items;
+};
+var palette = widget.ButtonGroup{
+    .items = &swatches,
+    .selectOnHover = false,
+};
+var scroll = widget.Scroll{
+    .rect = .init(.xy(398, 482), .xy(544, 54)),
+    .axis = .horizontal,
+    .content = colors.len * 68,
+    .wheelStep = 68,
+    .bar = .{ .track = .init(.xy(398, 550), .xy(544, 8)) },
+};
+
+var commands: [96]zhu.batch.Command = undefined;
+var atlas: gfx.Image = undefined;
+var view: gfx.View = undefined;
+
+fn init(_: std.mem.Allocator) void {
+    zhu.batch.init(&commands, zhu.graphics.createCircle(16));
+    // 独立的可写字形页，无需加载素材图集。
+    atlas = gfx.makeImage(.{
+        .type = .ARRAY,
+        .width = 1024,
+        .height = 1024,
+        .usage = .{ .copy_dst = true },
+    });
+    view = gfx.makeView(.{ .texture = .{ .image = atlas } });
+    zhu.text.system.init(.{ .view = view, .size = .all(1024), .filter = .linear }, .{});
+    caption.setValue("ZhuYu");
+}
+
+fn deinit() void {
+    caption.blur();
+    gfx.destroyView(view);
+    gfx.destroyImage(atlas);
+}
+
+fn badge() zhu.Shape {
+    const radius = 52 + 50 * size.value;
+    const kind = menu.buttons.selected.?;
+    const half = Vector2.xy(radius, if (kind == 2) radius * 0.5 else radius);
+    const rect = Rect.init(center.sub(half), half.scale(2));
+    if (kind == 0) return .{ .circle = .init(center, radius) };
+    return .{ .roundRect = .init(rect, if (kind == 1) 16 else half.y) };
+}
+
+fn update(delta: f32) void {
+    if (fade.active()) {
+        if (fade.update(delta) == .covered) {
+            menu.reset();
+            palette.reset();
+            scroll.offset = 0;
+            center = preview.center();
+            size.value = 0.6;
+            caption.setValue("ZhuYu");
+            fade.fadeIn();
+        }
+        return;
+    }
+
+    const editing = caption.focused();
+    _ = caption.update(controls);
+    if (editing) {
+        if (zhu.key.anyPressed(&.{ .ENTER, .ESCAPE })) caption.blur();
+        for (zhu.touch.points()) |point| {
+            const p = point orelse continue;
+            if (p.began and !caption.rect.offset(controls).contains(p.startPosition()))
+                caption.blur();
+        }
+    }
+    const typing = editing or caption.focused();
+    _ = menu.update(.{ .nav = if (typing) .none else null });
+    _ = size.update(controls);
+    _ = scroll.update(.zero);
+    _ = palette.update(scroll.contentOrigin(.zero), .{
+        .press = scroll.press(),
+        .clip = scroll.rect,
+    });
+    if (reset.update(controls)) {
+        caption.blur();
+        drag.reset();
+        fade.fadeOut();
+    }
+
+    const shape = badge();
+    if (!drag.active()) dragStart = center;
+    if (drag.update(shape, 0)) |event| {
+        if (event == .move or event == .drop) center = dragStart.add(drag.offset);
+    }
+    const half = shape.toRect().size.scale(0.5);
+    center = center.clamp(preview.min.add(half), preview.max().sub(half));
+}
+
+fn drawControls() void {
+    menu.draw();
+    const label = widget.Label{ .option = .{} };
+    label.drawText("Caption", controls.add(.xy(24, 128)));
+    caption.draw(controls);
+    label.drawText("Size", controls.add(.xy(24, 244)));
+    const value = widget.Label{ .option = .{ .anchor = .xy(1, 0) } };
+    value.drawFmt("{d:.0} px", .{badge().toRect().size.x}, controls.add(.xy(292, 244)));
+    size.draw(controls);
+    const help = widget.TextPanel{
+        .position = .xy(24, 338),
+        .size = .xy(268, 68),
+        .option = .{ .scale = .all(0.84), .lineSpacing = 4 },
+    };
+    help.draw("Left / Right   Change shape\nEnter / Esc    Finish typing", controls);
+    reset.draw(controls);
+}
+
+fn drawPreview() void {
+    const canvas = widget.Panel{
+        .position = .xy(372, 88),
+        .size = .xy(596, 500),
+        .radius = 18,
+        .paint = .{ .background = panel },
+    };
+    canvas.draw(.zero);
+    const label = widget.Label{ .option = .{} };
+    label.drawText("Preview   /   Drag the badge", .xy(396, 108));
+    zhu.batch.drawShape(preview, .{ .color = ink });
+    for (0..11) |row| {
+        for (0..22) |col| {
+            const x: f32 = @floatFromInt(418 + 24 * col);
+            const y: f32 = @floatFromInt(158 + 24 * row);
+            const dot = zhu.Circle.init(.xy(x, y), 1.5);
+            zhu.batch.drawShape(dot, .{ .color = panel });
+        }
+    }
+    const shape = badge();
+    zhu.batch.drawShape(shape, .{ .color = colors[palette.selected.?] });
+    zhu.text.draw(caption.value(), center, .{
+        .anchor = .center,
+        .color = ink,
+        .max = shape.toRect().size.x - 24,
+        .overflow = .ellipsis,
+        .scale = .all(1.2),
+    });
+    fade.draw(preview, ink);
+
+    label.drawText("Color   /   Scroll or drag", .xy(396, 444));
+    if (scroll.begin(.zero)) |clip| {
+        defer clip.end();
+        const origin = scroll.contentOrigin(.zero);
+        palette.drawImage(origin);
+        for (swatches, colors) |item, color| {
+            const disc = zhu.Circle.init(origin.add(item.shape.center()), 20);
+            zhu.batch.drawShape(disc, .{ .color = color });
+        }
+    }
+    scroll.drawBar(.zero);
+}
+
+fn frame(delta: f32) void {
+    update(delta);
+    zhu.batch.beginDraw(ink, .{});
+    zhu.text.draw("Widget studio", .xy(32, 25), .{ .scale = .all(1.65) });
+    zhu.text.draw("ZhuYu   /   Badge editor", .xy(968, 46), .{
+        .anchor = .xy(1, 0.5),
+    });
+    drawControls();
+    drawPreview();
+    if (reset.hovered()) {
+        const hint = widget.Tooltip{
+            .paint = .{ .background = ink },
+            .padding = .xy(12, 8),
+            .offset = .xy(12, 16),
+        };
+        hint.draw(reset.hint.toText(), zhu.mouse.pos);
+    }
+    zhu.batch.endDraw();
+}
+
+const App = zhu.window.App(init, frame, deinit, .{ .ime = true });
+
+pub fn main(info: std.process.Init) void {
+    zhu.setup(info, .{});
+    App.run("ZhuYu Widget Studio", .xy(1000, 620), .{});
+}

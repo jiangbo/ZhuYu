@@ -1,0 +1,10 @@
+.{
+    .name = .zhuyu_widget,
+    .version = "0.1.0",
+    .fingerprint = 0x16c95a0c754d0e43,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .zhuyu = .{ .path = "../.." },
+    },
+    .paths = .{""},
+}
