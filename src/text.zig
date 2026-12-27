@@ -102,6 +102,31 @@ pub fn setDefaultSnap(mode: graphics.Snap) void {
     defaultSnap = mode;
 }
 
+/// 段内局部样式，不改变字形排版度量。
+pub const Style = struct {
+    color: ?Color = null,
+};
+
+/// 段内样式作用的 UTF-8 字节区间 [start, end)。
+pub const StyleRange = struct {
+    start: usize,
+    end: usize,
+    style: Style,
+};
+
+fn Styled(comptime T: type) type {
+    return struct {
+        pub const isStyled = true;
+        value: if (T == comptime_int) i128 else T,
+        style: Style,
+    };
+}
+
+/// 为 drawNamed 和 drawI18nNamed 的单个参数附加段内样式。
+pub fn styled(value: anytype, style: Style) Styled(@TypeOf(value)) {
+    return .{ .value = value, .style = style };
+}
+
 /// 调用方可能缓存文字顶点范围。即使透明度、缩放或绘制尺寸为零，
 /// 也不得因不可见而跳过排版应生成的任何正文或阴影顶点。
 pub const Option = struct {
@@ -129,6 +154,9 @@ pub const Option = struct {
     lineSpacing: f32 = 0, // 段内相邻两行之间的额外间距，不随字号缩放。
     anchor: ?Vector2 = null, // 水平逐行对齐，垂直按整段对齐。
     count: usize = std.math.maxInt(usize), // 显示字符数，换行不计
+    /// 段内局部样式，须按 start 升序且互不重叠。
+    /// 局部颜色的透明度与阴影透明度均跟随 Option.color。
+    styles: []const StyleRange = &.{},
 
     pub fn with(
         self: Option,
@@ -165,9 +193,23 @@ pub fn drawFmt(comptime fmt: String, args: anytype, pos: Vector2, o: Option) voi
     draw(core.format(&buffer, fmt, args), pos, o);
 }
 
+/// 按模板中的 {字段名} 替换参数后绘制，单次最多支持 32 个段内样式区间。
 pub fn drawNamed(template: String, args: anytype, pos: Vector2, o: Option) void {
     var buffer: [1024]u8 = undefined;
-    draw(core.formatNamed(&buffer, template, args), pos, o);
+    if (!comptime hasStyledArgs(@TypeOf(args))) {
+        return draw(core.formatNamed(&buffer, template, args), pos, o);
+    }
+    std.debug.assert(o.styles.len == 0);
+    var styles: [32]StyleRange = undefined;
+    const res = core.formatNamedStyles(&buffer, &styles, template, args);
+    draw(res.text, pos, o.with(.styles, styles[0..res.count]));
+}
+
+fn hasStyledArgs(comptime T: type) bool {
+    for (@typeInfo(T).@"struct".field_names) |name| {
+        if (core.isStyled(@FieldType(T, name))) return true;
+    }
+    return false;
 }
 
 /// 直接绘制当前语言的译文，不替换占位符。
@@ -240,6 +282,11 @@ const Layouter = struct {
 
     fn init(text: String, position: Vector2, option: Option) Layouter {
         std.debug.assert(text.len > 0 and isReady());
+        var previousEnd: usize = 0;
+        for (option.styles) |range| {
+            std.debug.assert(range.start >= previousEnd and range.start < range.end);
+            previousEnd = range.end;
+        }
         const height = lineHeight(option);
         const step = height + option.lineSpacing;
         std.debug.assert(step > 0 or (height == 0 and step == 0));
@@ -296,6 +343,7 @@ const Layouter = struct {
         var pageCount: usize = 0;
         var width: f32, var line: f32 = .{ 0, 1 };
         var maxWidth: f32 = 0;
+        var styleIndex: usize = 0;
         const wrapWords = self.option.overflow == .word and
             self.widthLimit != std.math.floatMax(f32);
         var previous: u21 = 0;
@@ -348,7 +396,8 @@ const Layouter = struct {
 
             pageCount += 1;
             if (render and pageCount <= self.option.count) {
-                self.drawGlyph(glyph, x, self.lineTop(line));
+                const color = self.styleColor(&styleIndex, offset);
+                self.drawGlyph(glyph, .xy(x, self.lineTop(line)), color);
             }
         }
 
@@ -393,7 +442,7 @@ const Layouter = struct {
                 if (prefixLength + i >= self.option.count) break;
                 const offset: f32 = @floatFromInt(i);
                 const x = start + offset * (dotWidth + spacing);
-                self.drawGlyph(dot, x, 0);
+                self.drawGlyph(dot, .xy(x, 0), self.option.color);
             }
         }
         const size = Vector2.xy(start + dotsWidth, self.height);
@@ -402,13 +451,31 @@ const Layouter = struct {
 
     fn drawPrefix(self: *const Layouter, length: usize) void {
         var iterator = Utf8View.initUnchecked(self.text).iterator();
+        var styleIndex: usize = 0;
         var x: f32 = 0;
         for (0..@min(length, self.option.count)) |_| {
+            const offset = iterator.i;
             const glyph = font.findGlyph(iterator.nextCodepoint().?);
-            self.drawGlyph(glyph, x, 0);
+            self.drawGlyph(glyph, .xy(x, 0), self.styleColor(&styleIndex, offset));
             x += glyph.advance * self.scale.x;
             x += self.option.spacing;
         }
+    }
+
+    fn styleColor(self: *const Layouter, index: *usize, offset: usize) Color {
+        const styles = self.option.styles;
+        while (index.* < styles.len and styles[index.*].end <= offset) {
+            index.* += 1;
+        }
+        if (index.* < styles.len) {
+            const item = styles[index.*];
+            if (offset >= item.start) {
+                if (item.style.color) |color| {
+                    return color.scaleAlpha(self.option.color.toFloat().a);
+                }
+            }
+        }
+        return self.option.color;
     }
 
     // 左括号、前引号跟随后一个字，句末标点、右括号和后引号跟随前一个字。
@@ -444,14 +511,14 @@ const Layouter = struct {
         return false;
     }
 
-    fn drawGlyph(self: *const Layouter, glyph: Glyph, x: f32, y: f32) void {
+    fn drawGlyph(self: *const Layouter, glyph: Glyph, pos: Vector2, color: Color) void {
         // 只检查原始字形。按缩放后尺寸或透明度剔除顶点会使缓存的顶点偏移失效。
         if (glyph.rect.size.x <= 0 or glyph.rect.size.y <= 0) return;
-        const drawPos = self.start.add(.xy(x, y));
+        const drawPos = self.start.add(pos);
         const charPos = drawPos.add(glyph.rect.min.mul(self.scale));
         batch.drawImage(glyph.image, charPos, .{
             .size = glyph.rect.size.mul(self.scale),
-            .color = self.option.color,
+            .color = color,
             .snap = self.snap,
         });
     }

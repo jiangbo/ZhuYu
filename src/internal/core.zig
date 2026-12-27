@@ -21,8 +21,24 @@ pub fn formatZ(buf: []u8, comptime fmt: []const u8, args: anytype) [:0]u8 {
 /// 按模板中的 {字段名} 插入整数或字符串，返回值借用调用方的缓冲区。
 /// 模板中的大括号只能用于非空占位符。
 pub fn formatNamed(buf: []u8, template: []const u8, args: anytype) []const u8 {
+    return formatNamedStyles(buf, null, template, args).text;
+}
+
+pub fn isStyled(comptime T: type) bool {
+    return @typeInfo(T) == .@"struct" and @hasDecl(T, "isStyled");
+}
+
+/// 按模板插入参数，同时将带 isStyled 标记的参数区间写入 outStyles。
+pub fn formatNamedStyles(
+    buf: []u8,
+    outStyles: anytype,
+    template: []const u8,
+    args: anytype,
+) struct { text: []const u8, count: usize } {
+    const capture = @TypeOf(outStyles) != @TypeOf(null);
     var out = std.Io.Writer.fixed(buf);
     var rest = template;
+    var styleCount: usize = 0;
     const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
     next: while (std.mem.findAny(u8, rest, "{}")) |start| {
         const tail = rest[start + 1 ..];
@@ -34,12 +50,25 @@ pub fn formatNamed(buf: []u8, template: []const u8, args: anytype) []const u8 {
         const suffix = tail[end + 1 ..];
         inline for (fields) |field| {
             if (std.mem.eql(u8, key, field)) {
-                const value = @field(args, field);
+                out.writeAll(prefix) catch @panic("buffer too small");
+                const raw = @field(args, field);
+                const styled = comptime isStyled(@TypeOf(raw));
+                const value = if (styled) raw.value else raw;
+                const rangeStart = out.end;
                 const fmt = switch (@typeInfo(@TypeOf(value))) {
-                    .int, .comptime_int => "{s}{d}",
-                    else => "{s}{s}",
+                    .int, .comptime_int => "{d}",
+                    else => "{s}",
                 };
-                out.print(fmt, .{ prefix, value }) catch @panic("buffer too small");
+                out.print(fmt, .{value}) catch @panic("buffer too small");
+                if (capture and styled and out.end > rangeStart) {
+                    if (styleCount >= outStyles.len) @panic("style buffer too small");
+                    outStyles[styleCount] = .{
+                        .start = rangeStart,
+                        .end = out.end,
+                        .style = raw.style,
+                    };
+                    styleCount += 1;
+                }
                 rest = suffix;
                 continue :next;
             }
@@ -47,7 +76,7 @@ pub fn formatNamed(buf: []u8, template: []const u8, args: anytype) []const u8 {
         std.debug.panic("missing argument {s} in {s}", .{ key, template });
     }
     out.writeAll(rest) catch @panic("buffer too small");
-    return out.buffered();
+    return .{ .text = out.buffered(), .count = styleCount };
 }
 
 pub fn toIndex(T: type, value: anytype) T {
