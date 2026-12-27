@@ -167,7 +167,7 @@ pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
 }
 
 /// 记录新的渲染通道。null 保留离屏目标的已有内容。
-/// 窗口和首次使用的离屏目标需传清屏颜色。
+/// 窗口和首次使用的离屏目标需传清屏颜色，调用方无需预乘 Alpha。
 pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
     std.debug.assert(clearColor != null or pass.target != null);
     endDrawCommand();
@@ -622,22 +622,13 @@ pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, option: Option) void
     std.debug.assert(!flushed);
     const size = option.size orelse image.size;
     // 中心使用缩放前的尺寸，改变 scale 时保持位置不变。
-    var center = pos.add(size.mul(option.pivot.sub(option.anchor)));
-    var drawSize = size.mul(option.scale);
-    if (cam) |source| {
-        const active = alignCamera(source);
-        const target = alignCamera(viewState.camera);
-        const scale = active.scale.div(target.scale);
-        drawSize = drawSize.mul(scale);
-        center = center.sub(active.position).mul(scale).add(target.position);
-    }
-
+    const center = pos.add(size.mul(option.pivot.sub(option.anchor)));
     var vertex = Vertex{
         .position = center,
         .layer = image.layer,
         .filter = image.filter,
         .radian = option.radian,
-        .size = drawSize,
+        .size = size.mul(option.scale),
         .pivot = option.pivot,
         .uvRect = image.uvFlip(option.flip),
         .color = option.color,
@@ -645,6 +636,26 @@ pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, option: Option) void
         .skew = option.skew,
         .snap = option.snap orelse defaultSnap,
     };
+    if (cam) |source| {
+        const active = alignCamera(source);
+        const target = alignCamera(viewState.camera);
+        const scale = active.scale.div(target.scale);
+        vertex.position = center.sub(active.position).mul(scale).add(target.position);
+
+        if (scale.x == scale.y or (option.radian == 0 and option.skew.equal(.zero))) {
+            vertex.size = vertex.size.mul(scale);
+        } else {
+            // 非等比补偿要作用于旋转和斜切后的两条局部轴。
+            const angleX = option.radian + option.skew.y;
+            const angleY = option.radian - option.skew.x;
+            const axisX = Vector2.fromRadians(angleX).mul(scale);
+            const axisY = Vector2.xy(-@sin(angleY), @cos(angleY)).mul(scale);
+            vertex.size = vertex.size.mul(.xy(axisX.length(), axisY.length()));
+            // 旋转已并入轴方向，skew.x 从正 Y 轴向正 X 轴计量。
+            vertex.radian = 0;
+            vertex.skew = .xy(std.math.atan2(axisY.x, axisY.y), axisX.atan2());
+        }
+    }
     if (options.trim and image.isValid()) {
         // 只跳过裁剪后没有像素的空帧，缩放为零时仍保留顶点。
         if (vertex.uvRect.z == 0 or vertex.uvRect.w == 0) return;
@@ -730,7 +741,7 @@ fn beginPass(clearColor: ?Color, renderPass: RenderPass) math.Rect {
     var action = sk.gfx.PassAction{};
     action.colors[0] = if (clearColor) |color| .{
         .load_action = .CLEAR,
-        .clear_value = color.toFloat(),
+        .clear_value = color.toPremultipliedFloat(),
     } else .{ .load_action = .LOAD };
 
     if (renderPass.target) |target| {

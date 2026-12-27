@@ -370,6 +370,15 @@ pub const Color = extern struct {
         };
     }
 
+    /// 将 RGBA 归一化为 0～1，再将 RGB 乘以 Alpha，保留归一化后的 Alpha。
+    pub fn toPremultipliedFloat(self: Color) sk.gfx.Color {
+        var color = self.toFloat();
+        color.r *= color.a;
+        color.g *= color.a;
+        color.b *= color.a;
+        return color;
+    }
+
     // 将浮点 RGBA 限制到 0～1，再舍入到最近的字节值。
     pub fn fromFloat(color: sk.gfx.Color) Color {
         var result: Color = undefined;
