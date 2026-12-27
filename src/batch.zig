@@ -124,8 +124,13 @@ pub fn commandStats() Stats {
 }
 
 /// 设置图片的默认像素对齐模式。
+/// 九宫格和矩形边框在默认模式为 .position 时使用 .vertex 保持共边。
 pub fn setDefaultSnap(mode: graphics.Snap) void {
     defaultSnap = mode;
+}
+
+fn sharedEdgeSnap() graphics.Snap {
+    return if (defaultSnap == .position) .vertex else defaultSnap;
 }
 
 /// 返回默认白色图片的副本，不转移资源所有权。
@@ -466,7 +471,11 @@ fn drawRectEdges(rect: Rect, line: LineOption, clip: ?Rect) void {
     std.debug.assert(line.width >= 0);
     const width = @min(line.width, @min(rect.size.x, rect.size.y) / 2);
     if (width <= 0 or line.color.a == 0) return;
-    const paint = RectOption{ .color = line.color, .clip = clip };
+    const paint = RectOption{
+        .color = line.color,
+        .clip = clip,
+        .snap = sharedEdgeSnap(),
+    };
     const horizontal = Vector2.xy(rect.size.x, width);
     const bottom = rect.min.addY(rect.size.y - width);
     drawImageRect(whiteImage, .init(rect.min, horizontal), paint);
@@ -584,7 +593,7 @@ fn drawSdf(instance: Vertex, bounds: ?Rect) void {
     graphics.vertex.append(vertex);
 }
 
-/// 每个切片独立对齐。需要相邻切片共边时使用 .vertex 或 .none。
+/// 默认保持切片共边。显式指定 .position 时各切片独立对齐，可能产生缝隙。
 pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: RectOption) void {
     if (rect.size.x <= 0 or rect.size.y <= 0) return;
 
@@ -598,6 +607,8 @@ pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: RectOption) void {
     const sourceEnd = nine.image.size.sub(nine.patch.max);
     const src = [4]Vector2{ .zero, nine.patch.min, sourceEnd, nine.image.size };
     const dst = [4]Vector2{ .zero, innerMin, innerMax, rect.size };
+    var paint = option;
+    paint.snap = option.snap orelse sharedEdgeSnap();
 
     for (0..3) |row| {
         for (0..3) |col| {
@@ -608,7 +619,7 @@ pub fn drawNine(nine: graphics.NineImage, rect: Rect, option: RectOption) void {
             const srcMax = Vector2.xy(src[col + 1].x, src[row + 1].y);
             const image = nine.image.sub(.fromMax(srcMin, srcMax));
             const dest = Rect.init(rect.min.add(dstMin), size);
-            drawImageRect(image, dest, option);
+            drawImageRect(image, dest, paint);
         }
     }
 }
