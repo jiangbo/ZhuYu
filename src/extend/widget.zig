@@ -1557,6 +1557,16 @@ pub const ButtonGroup = struct {
         return self.buttonStyle(index).get(self.buttonState(index));
     }
 
+    /// 返回仍可跟踪的按压索引。更新前允许延续上一帧的按压。
+    pub fn activePress(self: ButtonGroup) ?usize {
+        const mark = self.pressed orelse return null;
+        if (self.touchPress) |capture| {
+            return if (capture.alive()) mark.index else null;
+        }
+        if (zhu.frameCount() -% mark.frame > 1) return null;
+        return mark.index;
+    }
+
     /// 返回本帧取得鼠标悬停的按钮索引。
     pub fn hovered(self: ButtonGroup) ?usize {
         return currentIndex(self.hover);

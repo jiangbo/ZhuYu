@@ -741,7 +741,7 @@ pub fn BagView(Bag: type) type {
             const origin = self.bag.position;
             const event = if (useButtons) self.buttons.update(origin, .{}) else null;
             self.capturePanelPresses();
-            if (useButtons and (event != null or self.buttons.pressed != null)) {
+            if (useButtons and (event != null or self.buttons.activePress() != null)) {
                 zhu.mouse.block();
                 return if (event) |id| .{ .button = id } else null;
             }
@@ -951,7 +951,7 @@ pub fn BagView(Bag: type) type {
 
         /// 是否正处于拖拽或按住按钮的交互状态。
         pub fn busy(self: Self) bool {
-            return self.drag.active() or self.buttons.pressed != null;
+            return self.drag.active() or self.buttons.activePress() != null;
         }
 
         /// 本帧已更新且未处于拖拽或按住状态（适合显示 Tooltip 等悬停反馈）。
