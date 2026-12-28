@@ -1194,6 +1194,27 @@ pub const Tooltip = struct {
 pub const Nav = struct {
     pub const none: Nav = .{};
 
+    const Query = enum {
+        pressed,
+        released,
+        held,
+
+        fn fromTrigger(trigger: Click.Trigger) Query {
+            return switch (trigger) {
+                .press => .pressed,
+                .release => .released,
+            };
+        }
+
+        fn matches(self: Query, binding: Binding) bool {
+            return switch (self) {
+                .pressed => binding.pressed(),
+                .released => binding.released(),
+                .held => binding.held(),
+            };
+        }
+    };
+
     /// null 沿用导航动作和默认按键，空列表禁用对应项。
     pub const Bindings = struct {
         left: ?[]const Binding = null,
@@ -1206,13 +1227,9 @@ pub const Nav = struct {
         /// 同一帧触发的相反方向按轴抵消。
         pub fn read(self: Bindings, trigger: Click.Trigger) Nav {
             var result: Nav = .none;
+            const mode = Query.fromTrigger(trigger);
             inline for (std.enums.values(zhu.action.Nav)) |nav| {
-                const name = @tagName(nav);
-                if (@field(self, name)) |bindings| {
-                    @field(result, name) = anyTriggered(bindings, trigger);
-                } else {
-                    @field(result, name) = Nav.triggered(nav, trigger);
-                }
+                @field(result, @tagName(nav)) = self.query(nav, mode);
             }
             if (result.left and result.right) {
                 result.left, result.right = .{ false, false };
@@ -1221,6 +1238,68 @@ pub const Nav = struct {
                 result.up, result.down = .{ false, false };
             }
             return result;
+        }
+
+        fn query(self: Bindings, nav: zhu.action.Nav, mode: Query) bool {
+            const custom = switch (nav) {
+                inline else => |item| @field(self, @tagName(item)),
+            };
+            if (custom) |bindings| {
+                for (bindings) |binding| if (mode.matches(binding)) return true;
+                return false;
+            }
+            if (zhu.action.getNav(nav)) |id| return mode.matches(.{ .action = id });
+
+            const defaults: []const zhu.key.Code = switch (nav) {
+                .left => &.{ .LEFT, .A, .PAD_LEFT },
+                .right => &.{ .RIGHT, .D, .PAD_RIGHT },
+                .up => &.{ .UP, .W, .PAD_UP },
+                .down => &.{ .DOWN, .S, .PAD_DOWN },
+                .confirm => &.{ .ENTER, .SPACE, .PAD_SOUTH },
+                .cancel => &.{ .ESCAPE, .PAD_EAST },
+            };
+            for (defaults) |code| if (mode.matches(.{ .key = code })) return true;
+            return false;
+        }
+    };
+
+    /// 每帧读取一次。只重复最后按下的方向。
+    /// 跳过一帧或多帧后，恢复读取时自动取消旧连按。
+    /// 确认和取消仅在按下时触发。
+    /// 同帧按下多个方向时沿用 Nav.direction() 的优先级。
+    pub const Repeat = struct {
+        timer: zhu.input.Repeat = .{},
+        direction: ?zhu.Direction = null,
+        frame: u64 = 0,
+
+        /// 连续读取期间切换焦点或绑定时调用，重新按下才会连发。
+        pub fn reset(self: *Repeat) void {
+            self.timer.reset();
+            self.direction = null;
+        }
+
+        pub fn read(self: *Repeat, elapsed: f32) Nav {
+            return self.readWith(.{}, elapsed);
+        }
+
+        pub fn readWith(self: *Repeat, bindings: Bindings, elapsed: f32) Nav {
+            const now = zhu.frameCount();
+            if (now -% self.frame > 1) self.reset();
+            self.frame = now;
+
+            var nav = bindings.read(.press);
+            const pressed = nav.direction();
+            const active = pressed orelse self.direction orelse return nav;
+            switch (active) {
+                inline else => |dir| {
+                    const name = @tagName(dir);
+                    const held = bindings.query(@field(zhu.action.Nav, name), .held);
+                    self.direction = if (held) dir else null;
+                    const step = self.timer.update(pressed != null, held, elapsed);
+                    @field(nav, name) = step;
+                },
+            }
+            return nav;
         }
     };
 
@@ -1286,35 +1365,7 @@ pub const Nav = struct {
 
     /// 单独读取一项导航输入，触发时机可与其他项不同。
     pub fn triggered(nav: zhu.action.Nav, trigger: Click.Trigger) bool {
-        if (zhu.action.getNav(nav)) |id| {
-            return switch (trigger) {
-                .press => zhu.action.pressed(id),
-                .release => zhu.action.released(id),
-            };
-        }
-        const defaults: []const zhu.key.Code = switch (nav) {
-            .left => &.{ .LEFT, .A, .PAD_LEFT },
-            .right => &.{ .RIGHT, .D, .PAD_RIGHT },
-            .up => &.{ .UP, .W, .PAD_UP },
-            .down => &.{ .DOWN, .S, .PAD_DOWN },
-            .confirm => &.{ .ENTER, .SPACE, .PAD_SOUTH },
-            .cancel => &.{ .ESCAPE, .PAD_EAST },
-        };
-        return switch (trigger) {
-            .press => zhu.key.anyPressed(defaults),
-            .release => zhu.key.anyReleased(defaults),
-        };
-    }
-
-    fn anyTriggered(bindings: []const Binding, trigger: Click.Trigger) bool {
-        for (bindings) |binding| {
-            const active = switch (trigger) {
-                .press => binding.pressed(),
-                .release => binding.released(),
-            };
-            if (active) return true;
-        }
-        return false;
+        return Bindings.query(.{}, nav, Query.fromTrigger(trigger));
     }
 };
 
