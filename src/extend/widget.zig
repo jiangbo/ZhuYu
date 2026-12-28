@@ -7,6 +7,11 @@
 //!   让命中检测与绘制共用同一坐标系。顶层 Menu 使用自身的 position 作为原点。
 //! - 控件使用宿主当前的相机绘制，不自行切换相机。宿主负责设置相机，
 //!   确保输入坐标与绘制坐标一致。
+//! - 控件应允许随时中断 update。跳过一帧或多帧后恢复更新时，控件应自动
+//!   取消中断前的按压和拖拽，避免将后续松手识别为点击或放置。
+//! - 本帧未调用 update 也可调用 draw。控件应保留选中项等持久状态，
+//!   只显示本帧有效的悬停、按压和拖拽反馈。
+//! - 切换界面无需调用 reset。仅在需要重置持久状态或主动取消交互时使用。
 //!
 //! 不要复制正在捕获触点的控件来创建独立实例。TextInput 通过地址识别焦点，
 //! 聚焦期间须保持地址稳定，移动或销毁前先调用 blur。
@@ -515,6 +520,12 @@ pub const Press = struct {
     }
 };
 
+// 捕获可以延续到下一帧，按压反馈只使用本帧的采样。
+fn pressedThisFrame(capture: ?touch.Capture) bool {
+    const press = capture orelse return false;
+    return press.frame == zhu.frameCount() and press.held();
+}
+
 const PressState = enum { held, released };
 
 fn pressState(press: *touch.Capture, area: anytype) ?PressState {
@@ -549,9 +560,9 @@ pub const Click = struct {
         return trigger == .press or state == .released;
     }
 
-    /// 触点仍按着，且该次点击尚未失效。
+    /// 本帧更新后触点仍按着，且该次点击尚未失效。
     pub fn pressed(self: Click) bool {
-        return if (self.press) |press| press.held() else false;
+        return pressedThisFrame(self.press);
     }
 };
 
@@ -873,7 +884,8 @@ pub const Slider = struct {
 
         const style = self.style;
         const hoverPaint = style.knobHover orelse style.knob;
-        const paint = if (self.drag.active()) style.knobPressed orelse hoverPaint //
+        const pressed = pressedThisFrame(self.drag.press);
+        const paint = if (pressed) style.knobPressed orelse hoverPaint //
         else if (self.hovered()) hoverPaint else style.knob;
         paint.draw(rectShape(knob.offset(origin), style.knobRadius), null);
     }
@@ -1133,7 +1145,8 @@ pub const Scroll = struct {
         style.track.draw(rectShape(bar.track.offset(origin), style.radius), null);
         const hovered = self.barHoverFrame == zhu.frameCount();
         const hoverPaint = style.thumbHover orelse style.thumb;
-        const paint = if (self.dragBar) style.thumbPressed orelse hoverPaint //
+        const pressed = self.dragBar and pressedThisFrame(self.drag.press);
+        const paint = if (pressed) style.thumbPressed orelse hoverPaint //
         else if (hovered) hoverPaint else style.thumb;
         paint.draw(rectShape(thumb.offset(origin), style.radius), null);
     }

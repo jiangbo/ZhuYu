@@ -936,7 +936,7 @@ pub fn BagView(Bag: type) type {
 
         /// 正在拖动指定面板时返回累计偏移，否则返回零向量。
         pub fn panelOffset(self: Self, owner: Owner) Vector2 {
-            if (!self.drag.active() or !self.drag.started) return .zero;
+            if (!self.dragging()) return .zero;
             return switch (self.dragState orelse return .zero) {
                 .panel => |o| if (o == owner) self.drag.offset else .zero,
                 else => .zero,
@@ -1003,8 +1003,13 @@ pub fn BagView(Bag: type) type {
             return self.drag.position;
         }
 
+        fn dragging(self: Self) bool {
+            return self.updatedFrame == zhu.frameCount() and
+                self.drag.started and self.drag.active();
+        }
+
         fn activeDragStack(self: Self, bag: *const Bag) ?DragStack {
-            if (!self.drag.active() or !self.drag.started) return null;
+            if (!self.dragging()) return null;
             return validStack(bag, self.dragState orelse return null);
         }
 
