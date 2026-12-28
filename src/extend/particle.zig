@@ -60,7 +60,7 @@ pub const Options = struct {
     /// 缺省时使用图片原尺寸，白块和圆图默认 8×8。
     size: ?Vector2 = null,
     /// 借用的等距关键值，至少一个。发射器使用期间保持切片有效。
-    scales: []const f32 = &.{1},
+    scales: []const Vector2 = &.{.one},
     colors: []const Color = &.{.white},
     /// 用纹理 Alpha 遮罩加色，颜色梯度的 Alpha 控制发光强度。
     additive: bool = false,
@@ -76,7 +76,7 @@ pub const preset = struct {
         .damping = 2.5,
         .relativeRotation = true,
         .size = .xy(3, 1),
-        .scales = &.{ 1, 0.8, 0.35 },
+        .scales = &.{ .one, .all(0.8), .all(0.35) },
         .colors = &.{
             .rgba(255, 248, 208, 255),
             .rgba(255, 160, 48, 180),
@@ -95,7 +95,7 @@ pub const preset = struct {
         .damping = 7,
         .visual = .circle,
         .size = .all(4),
-        .scales = &.{ 0.55, 1, 1.45 },
+        .scales = &.{ .all(0.55), .one, .all(1.45) },
         .colors = &.{
             .rgba(208, 181, 146, 210),
             .rgba(170, 141, 112, 110),
@@ -114,7 +114,7 @@ pub const preset = struct {
         .acceleration = .xy(0, -8),
         .visual = .circle,
         .size = .all(6),
-        .scales = &.{ 0.65, 1.25, 2 },
+        .scales = &.{ .all(0.65), .all(1.25), .all(2) },
         .colors = &.{
             .rgba(154, 144, 139, 160),
             .rgba(119, 115, 118, 88),
@@ -133,7 +133,7 @@ pub const preset = struct {
         .acceleration = .xy(0, -20),
         .visual = .circle,
         .size = .xy(4, 6),
-        .scales = &.{ 0.85, 1.05, 0.25 },
+        .scales = &.{ .all(0.85), .all(1.05), .all(0.25) },
         .colors = &.{
             .rgba(255, 237, 156, 245),
             .rgba(255, 139, 38, 180),
@@ -153,7 +153,7 @@ pub const preset = struct {
         .relativeRotation = true,
         .visual = .circle,
         .size = .xy(3, 1.8),
-        .scales = &.{ 1, 0.85, 0.5 },
+        .scales = &.{ .one, .all(0.85), .all(0.5) },
         .colors = &.{
             .rgba(204, 245, 255, 245),
             .rgba(101, 189, 224, 195),
@@ -172,7 +172,7 @@ pub const preset = struct {
         .damping = 0.7,
         .visual = .circle,
         .size = .all(3),
-        .scales = &.{ 0.55, 1.2, 0.65 },
+        .scales = &.{ .all(0.55), .all(1.2), .all(0.65) },
         .colors = &.{
             .rgba(164, 227, 121, 0),
             .rgba(226, 255, 165, 215),
@@ -210,7 +210,7 @@ pub const preset = struct {
         .damping = 0.25,
         .visual = .circle,
         .size = .all(2.5),
-        .scales = &.{ 0.65, 1, 0.85 },
+        .scales = &.{ .all(0.65), .one, .all(0.85) },
         .colors = &.{
             .rgba(195, 219, 237, 0),
             .rgba(239, 248, 255, 220),
@@ -337,7 +337,7 @@ pub const Emitter = struct {
                 .white, .circle => Vector2.all(8),
                 .image, .frames => image.size,
             };
-            const scale = zhu.sample(f32, options.scales, t);
+            const scale = zhu.sample(Vector2, options.scales, t);
             const color = zhu.sample(Color, options.colors, t);
             var rotation = particle.rotation;
             if (options.relativeRotation and !particle.velocity.equal(.zero)) {
@@ -345,7 +345,7 @@ pub const Emitter = struct {
             }
             zhu.batch.drawImage(image, particle.position, .{
                 .size = size,
-                .scale = .all(scale),
+                .scale = scale,
                 .anchor = .center,
                 .color = if (options.additive) .all(0) else color,
                 .addColor = if (options.additive) color else .all(0),
