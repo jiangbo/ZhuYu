@@ -260,7 +260,7 @@ pub const extend = struct {
     pub const debug = @import("extend/debug.zig");
     pub const midi = @import("extend/midi.zig");
     pub const slot = @import("extend/slot.zig");
-    pub const particle = @import("extend/particle.zig");
+    pub const effect = @import("extend/effect.zig");
     pub const spatial = @import("extend/spatial.zig");
     pub const tiled = @import("extend/tiled.zig");
     pub const widget = @import("extend/widget.zig");
@@ -382,8 +382,11 @@ test "compile zhu modules" {
 
     std.testing.refAllDecls(extend.debug);
     std.testing.refAllDecls(extend.midi);
-    std.testing.refAllDecls(extend.particle);
-    std.testing.refAllDecls(extend.particle.Emitter);
+    std.testing.refAllDecls(extend.effect);
+    std.testing.refAllDecls(extend.effect.Emitter);
+    std.testing.refAllDecls(extend.effect.EmitterGroup.Config);
+    std.testing.refAllDecls(extend.effect.EmitterGroup);
+    std.testing.refAllDecls(extend.effect.Trail);
     std.testing.refAllDecls(extend.slot);
     std.testing.refAllDecls(extend.spatial);
     std.testing.refAllDecls(extend.tiled);
