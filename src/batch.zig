@@ -124,7 +124,7 @@ pub fn commandStats() Stats {
 }
 
 /// 设置图片的默认像素对齐模式。
-/// 九宫格和矩形边框在默认模式为 .position 时使用 .vertex 保持共边。
+/// 四边形、九宫格和矩形边框在默认模式为 .position 时使用 .vertex 保持共边。
 pub fn setDefaultSnap(mode: graphics.Snap) void {
     defaultSnap = mode;
 }
@@ -636,6 +636,27 @@ pub fn drawImageRect(image: Image, rect: Rect, option: RectOption) void {
         .addColor = option.addColor,
         .snap = option.snap,
     });
+}
+
+pub const QuadOption = struct {
+    colors: graphics.Quad.Colors = .{},
+    /// 默认 .alpha 流水线下保留纹理 RGB，按顶点 Alpha 控制加法强度。
+    /// 目标 Alpha 保持不变，可与普通四边形合批。
+    additive: bool = false,
+    snap: ?graphics.Snap = null,
+};
+
+/// 将裁边后的有效像素映射到凸四边形，沿右上到左下的对角线分成两个三角形。
+/// 源像素区域的起止坐标须在 [0, 65536) 内，按 1/256 像素四舍五入。
+/// .position 按 .vertex 处理以保持共边。无纹理渐变可传入 getWhiteImage()。
+pub fn drawQuad(image: Image, quad: graphics.Quad, option: QuadOption) void {
+    std.debug.assert(!flushed);
+    var vertex = Vertex.fromQuad(image, quad, option.colors) orelse return;
+    const snap = option.snap orelse defaultSnap;
+    vertex.mode = if (option.additive) .quadAdd else .quad;
+    vertex.snap = if (snap == .position) .vertex else snap;
+    ensureDraw(image.view);
+    graphics.vertex.append(vertex);
 }
 
 /// 使用当前批次的相机绘制图片。

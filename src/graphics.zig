@@ -149,10 +149,10 @@ fn createShaderPipeline(shaderHandle: sk.gfx.Shader, blend: BlendState) Pipeline
 
     vertexLayout.attrs[0].format = .FLOAT2;
     vertexLayout.attrs[1].format = .UBYTE4;
-    vertexLayout.attrs[2].format = .FLOAT;
+    vertexLayout.attrs[2].format = .UINT;
     vertexLayout.attrs[3].format = .FLOAT2;
     vertexLayout.attrs[4].format = .FLOAT2;
-    vertexLayout.attrs[5].format = .FLOAT4;
+    vertexLayout.attrs[5].format = .UINT4;
     vertexLayout.attrs[6].format = .UBYTE4N;
     vertexLayout.attrs[7].format = .UBYTE4N;
     vertexLayout.attrs[8].format = .FLOAT2;
@@ -183,7 +183,7 @@ pub const Snap = enum(u8) {
     position = 2,
 };
 
-/// 图片与 SDF 形状共用的实例布局。非 image 模式按以下规则读取字段。
+/// 图片、四边形和 SDF 形状共用的实例布局。以下字段说明适用于 SDF。
 /// position 和 size 是批次坐标中的形状中心和尺寸，不含抗锯齿外扩。
 /// 矩形和直角三角形的 uvRect 存储半宽、半高、圆角半径或直角编号、内描边宽度。
 /// 扇形和圆弧的 uvRect 存储外半径、半扫角、内半径或半线宽、内描边宽度。
@@ -199,6 +199,8 @@ pub const Vertex = extern struct {
         sector = 2,
         arc = 3,
         rightTriangle = 4,
+        quad = 5,
+        quadAdd = 6,
     };
 
     position: Vector2 = .zero, // 世界坐标中的固定变换中心。
@@ -206,14 +208,57 @@ pub const Vertex = extern struct {
     filter: Filter = .nearest, // 本实例的采样方式。
     snap: Snap = .none,
     mode: Mode = .image,
-    radian: f32 = 0, // 旋转弧度
+    radian: f32 = 0, // GPU 按 UINT 读取；四边形存储 UV 端点的小数部分，其余模式为弧度。
     size: Vector2, // 缩放后的绘制尺寸。
     pivot: Vector2 = .zero, // 固定中心在图片中的归一化位置。
-    uvRect: math.Vector4, // 纹理 UV 区域
+    uvRect: math.Vector4, // 四边形存储 UV 整数部分和下方两角颜色。其余模式按浮点读取。
     color: Color = .white, // 乘色，按通道乘纹理。
     // 加色规则见 batch.Option；自己的 Alpha 控制强度，不受 color.a 控制。
     addColor: Color = .all(0),
     skew: Vector2 = .zero, // 斜切弧度，x 改变 Y 轴，y 改变 X 轴方向。
+
+    fn quadCoord(pixel: f32) u32 {
+        std.debug.assert(pixel >= 0 and pixel < 65536);
+        return @intFromFloat(@round(pixel * 256));
+    }
+
+    /// 透明裁边后无有效像素时返回 null。
+    pub fn fromQuad(image: Image, quad: Quad, colors: Quad.Colors) ?Vertex {
+        const size = image.pixelSize();
+        if (size.x == 0 or size.y == 0) return null;
+
+        // 量化端点，避免相邻分段独立舍入长度后错开。每轴低 16 位是起点整数。
+        const end = image.offset.add(size);
+        const x0 = quadCoord(image.offset.x);
+        const y0 = quadCoord(image.offset.y);
+        const x1 = quadCoord(end.x);
+        const y1 = quadCoord(end.y);
+        var result = Vertex{
+            .mode = .quad,
+            .layer = image.layer,
+            .filter = image.filter,
+            .position = quad.topLeft,
+            .size = quad.topRight,
+            .pivot = quad.bottomLeft,
+            .skew = quad.bottomRight,
+            .uvRect = .{
+                .x = @bitCast((x0 >> 8) | ((x1 >> 8) << 16)),
+                .y = @bitCast((y0 >> 8) | ((y1 >> 8) << 16)),
+            },
+            .radian = @bitCast([4]u8{
+                @truncate(x0), @truncate(y0), @truncate(x1), @truncate(y1),
+            }),
+        };
+        result.setQuadColors(colors);
+        return result;
+    }
+
+    fn setQuadColors(self: *Vertex, colors: Quad.Colors) void {
+        self.color = colors.topLeft;
+        self.addColor = colors.topRight;
+        self.uvRect.z = @bitCast(std.mem.toBytes(colors.bottomLeft));
+        self.uvRect.w = @bitCast(std.mem.toBytes(colors.bottomRight));
+    }
 
     /// 按图片原始尺寸绘制，position 为裁切前的左上角。
     pub fn fromImage(position: Vector2, image: Image) Vertex {
@@ -270,6 +315,29 @@ pub fn writableImage(image: Image) Image {
         .filter = image.filter,
     };
 }
+
+pub const Quad = struct {
+    topLeft: Vector2,
+    topRight: Vector2,
+    bottomLeft: Vector2,
+    bottomRight: Vector2,
+
+    pub const Colors = struct {
+        topLeft: Color = .white,
+        topRight: Color = .white,
+        bottomLeft: Color = .white,
+        bottomRight: Color = .white,
+
+        pub fn all(color: Color) Colors {
+            return .{
+                .topLeft = color,
+                .topRight = color,
+                .bottomLeft = color,
+                .bottomRight = color,
+            };
+        }
+    };
+};
 
 pub const NineImage = struct {
     pub const Patch = struct { min: Vector2, max: Vector2 };
@@ -489,7 +557,7 @@ pub const vertex = struct {
     pub const ModifyOption = struct {
         scale: f32 = 1, // 以批次坐标原点为中心等比缩放。
         offset: Vector2 = .zero, // 缩放后平移。
-        color: ?Color = null, // 替换乘色，null 保留原值。
+        color: ?Color = null, // 替换乘色，四边形同时替换四角 RGBA。
     };
 
     pub fn modify(start: usize, end: usize, option: ModifyOption) void {
@@ -497,6 +565,17 @@ pub const vertex = struct {
         const resize = option.scale != 1;
         if (!resize and !move and option.color == null) return;
         for (list.items[start..end]) |*item| {
+            if (item.mode == .quad or item.mode == .quadAdd) {
+                const points = [_]*Vector2{
+                    &item.position, &item.size, &item.pivot, &item.skew,
+                };
+                for (points) |point| {
+                    if (resize) point.* = point.scale(option.scale);
+                    if (move) point.* = point.add(option.offset);
+                }
+                if (option.color) |value| item.setQuadColors(.all(value));
+                continue;
+            }
             if (resize) {
                 item.position = item.position.scale(option.scale);
                 item.size = item.size.scale(option.scale);

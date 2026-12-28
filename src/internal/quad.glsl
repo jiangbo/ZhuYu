@@ -1,3 +1,11 @@
+@block unpack_color
+// GLSL ES 3.00 / WebGL 2 缺少 unpackUnorm4x8。
+vec4 unpackColor(uint value) {
+    uvec4 c = uvec4(value) >> uvec4(0, 8, 16, 24);
+    return vec4(c & 255u) / 255.0;
+}
+@end
+
 @vs vs
 layout(binding=0) uniform vs_params {
     vec4 transform; // xy 为缩放，zw 为偏移。
@@ -6,15 +14,15 @@ layout(binding=0) uniform vs_params {
 
 in vec2 vertex_position; // 世界坐标中的固定变换中心
 in uvec4 vertex_bytes; // x 为层号，y 为采样方式，z 为像素对齐模式，w 为实例模式。
-in float vertex_radian; // 旋转的弧度
+in uint vertex_radian; // 四边形为四个 UV 小数分量，其余模式为旋转弧度的位模式。
 in vec2 vertex_scale; // 缩放后的绘制尺寸
 in vec2 vertex_pivot; // 缩放、斜切和旋转共用的中心，归一化坐标
-in vec4 vertex_texture; // 纹理坐标，xy是偏移量，zw是缩放
+in uvec4 vertex_texture; // 四边形为 UV 整数部分和下方两角颜色。
 in vec4 vertex_color; // 乘色
 in vec4 vertex_add_color; // 加色
 in vec2 vertex_skew; // 斜切弧度，分别改变两条局部轴的方向。
 
-flat out vec4 color;
+out vec4 color;
 flat out vec3 add_color;
 out vec3 uvw;
 flat out uint extra;
@@ -24,6 +32,15 @@ const uint MODE_IMAGE = 0u;
 const uint MODE_SECTOR = 2u;
 const uint MODE_ARC = 3u;
 const uint MODE_RIGHT_TRIANGLE = 4u;
+const uint MODE_QUAD = 5u;
+const uint MODE_QUAD_ADD = 6u;
+
+@include_block unpack_color
+
+vec2 snapVertex(vec2 clip) {
+    vec2 pixel = (clip + 1.0) * textureVec.zw;
+    return floor(pixel + 0.5) / textureVec.zw - 1.0;
+}
 
 // GLSL ES 3.00 / WebGL 2 缺少 packUnorm4x8，统一用位移打包 RGBA8。
 uint packColor(vec4 value) {
@@ -32,15 +49,43 @@ uint packColor(vec4 value) {
 }
 
 void main() {
-    // 顶点
-    vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1 & 1);
-
-    color = vec4(vertex_color.rgb * vertex_color.a, vertex_color.a);
+    uvec2 side = uvec2(gl_VertexIndex & 1, gl_VertexIndex >> 1 & 1);
     uint mode = vertex_bytes.w;
+    if (mode == MODE_QUAD || mode == MODE_QUAD_ADD) {
+        bool left = side.x == 0u;
+        vec2 point;
+        vec4 tint;
+        if (side.y == 0u) {
+            point = left ? vertex_position : vertex_scale;
+            tint = left ? vertex_color : vertex_add_color;
+        } else {
+            point = left ? vertex_pivot : vertex_skew;
+            tint = unpackColor(left ? vertex_texture.z : vertex_texture.w);
+        }
+        // 加法绘制只将输出 Alpha 置零，保留预乘后的 RGB。
+        color = vec4(tint.rgb * tint.a, mode == MODE_QUAD_ADD ? 0.0 : tint.a);
+        add_color = vec3(0.0);
+        vec2 clip = point * transform.xy + transform.zw;
+        if (vertex_bytes.z == 1u) clip = snapVertex(clip);
+        gl_Position = vec4(clip, 0, 1);
+
+        // 先选取当前角对应的 16.8 定点端点，再还原像素坐标。
+        uvec2 shift = side * 16u;
+        uvec2 whole = (vertex_texture.xy >> shift) & 65535u;
+        uvec2 fraction = (uvec2(vertex_radian) >> (shift + uvec2(0u, 8u))) & 255u;
+        vec2 uv = vec2((whole << 8u) | fraction) / 256.0;
+        uvw = vec3(uv * textureVec.xy, float(vertex_bytes.x));
+        extra = vertex_bytes.y;
+        return;
+    }
+    vec2 corner = vec2(side);
+    color = vec4(vertex_color.rgb * vertex_color.a, vertex_color.a);
+    vec4 params = uintBitsToFloat(vertex_texture);
+    float radian = uintBitsToFloat(vertex_radian);
     if (mode != MODE_IMAGE) {
         // 按最终缩放将一个目标像素换算到形状局部坐标。零缩放的轴保持退化。
         bool radial = mode == MODE_SECTOR || mode == MODE_ARC;
-        vec2 halfSize = radial ? vertex_texture.xx : vertex_texture.xy;
+        vec2 halfSize = radial ? params.xx : params.xy;
         vec2 scale = vertex_scale / (2.0 * halfSize);
         vec2 pixels = abs(scale * transform.xy * textureVec.zw);
         vec2 margin = 1.0 / mix(pixels, vec2(1.0), equal(pixels, vec2(0.0)));
@@ -52,10 +97,10 @@ void main() {
         vec2 point = vertex_position + local * scale;
         gl_Position = vec4(point * transform.xy + transform.zw, 0, 1);
         uvw = vec3(local, -halfSize.x);
-        add_color = vertex_texture.yzw;
+        add_color = params.yzw;
         if (mode == MODE_RIGHT_TRIANGLE) {
             // 裁剪后镜像到直角位于左上角的局部坐标系。
-            uint dir = uint(vertex_texture.z);
+            uint dir = uint(params.z);
             if ((dir & 1u) != 0u) uvw.x = -uvw.x;
             if ((dir & 2u) != 0u) uvw.y = -uvw.y;
             add_color.y = -1.0;
@@ -63,8 +108,8 @@ void main() {
             add_color.x = -add_color.x;
             if (mode == MODE_ARC) add_color.y = -add_color.y;
             // 在原坐标系裁剪后，将扫角中线对齐局部正 X 轴。
-            float c = cos(vertex_radian);
-            float s = sin(vertex_radian);
+            float c = cos(radian);
+            float s = sin(radian);
             uvw.xy = mat2(c, -s, s, c) * local;
         }
         extra = packColor(vertex_add_color);
@@ -74,8 +119,8 @@ void main() {
     // 以固定中心为原点生成四角，再应用绘制尺寸。
     vec2 scaled = (corner - vertex_pivot) * vertex_scale;
     // 合并斜切和旋转，保持两条局部轴的长度。
-    float angleX = vertex_radian + vertex_skew.y;
-    float angleY = vertex_radian - vertex_skew.x;
+    float angleX = radian + vertex_skew.y;
+    float angleY = radian - vertex_skew.x;
     vec2 axisX = vec2(cos(angleX), sin(angleX));
     vec2 axisY = vec2(-sin(angleY), cos(angleY));
     vec2 rotated = axisX * scaled.x + axisY * scaled.y;
@@ -91,15 +136,14 @@ void main() {
         vec2 pixel = (refClip + 1.0) * textureVec.zw;
         clip += (floor(pixel + 0.5) - pixel) / textureVec.zw;
     } else if (vertex_bytes.z == 1u) {
-        vec2 pixel = (clip + 1.0) * textureVec.zw;
-        clip = floor(pixel + 0.5) / textureVec.zw - 1.0;
+        clip = snapVertex(clip);
     }
     gl_Position = vec4(clip, 0, 1);
 
     // 加色只增加 RGB，不增加遮挡背景的 Alpha，强度由自己的 Alpha 控制。
     // 不乘 vertex_color.a：它为零时仍能加色，实现只变亮、不遮挡背景的效果。
     add_color = vertex_add_color.rgb * vertex_add_color.a;
-    vec2 uv = vertex_texture.xy + corner * vertex_texture.zw;
+    vec2 uv = params.xy + corner * params.zw;
     uvw = vec3(uv * textureVec.xy, float(vertex_bytes.x));
     extra = vertex_bytes.y;
 }
@@ -111,17 +155,13 @@ layout(binding=0) uniform texture2DArray tex;
 layout(binding=0) uniform sampler nearestSmp;
 layout(binding=1) uniform sampler linearSmp;
 
-flat in vec4 color;
+in vec4 color;
 flat in vec3 add_color;
 in vec3 uvw;
 flat in uint extra;
 out vec4 frag_color;
 
-// GLSL ES 3.00 / WebGL 2 缺少 unpackUnorm4x8。
-vec4 unpackColor(uint value) {
-    uvec4 c = uvec4(value) >> uvec4(0, 8, 16, 24);
-    return vec4(c & 255u) / 255.0;
-}
+@include_block unpack_color
 
 float sdRoundedBox(vec2 p, vec2 halfSize, float radius) {
     vec2 q = abs(p) - halfSize + radius;
@@ -198,7 +238,7 @@ void main() {
 layout(binding=0) uniform texture2DArray tex;
 layout(binding=1) uniform sampler linearSmp;
 
-flat in vec4 color;
+in vec4 color;
 flat in vec3 add_color;
 in vec3 uvw;
 flat in uint extra;

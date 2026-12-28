@@ -268,6 +268,7 @@ pub const extend = struct {
 
 pub const Image = graphicsMod.Image;
 pub const Vertex = graphicsMod.Vertex;
+pub const Quad = graphicsMod.Quad;
 pub const NineImage = graphicsMod.NineImage;
 pub const Atlas = graphicsMod.Atlas;
 pub const Color = graphicsMod.Color;
