@@ -433,6 +433,7 @@ pub fn dampFactor(halfLife: f32, delta: f32) f32 {
 }
 
 /// 在等距关键值间线性插值，有限的 t 限制在 0～1。
+/// 支持浮点数和结构体。结构体优先调用自身的 mix，否则递归插值各字段。
 pub fn sample(comptime T: type, items: []const T, t: f32) T {
     std.debug.assert(items.len > 0);
     std.debug.assert(std.math.isFinite(t));
@@ -449,12 +450,20 @@ pub fn sample(comptime T: type, items: []const T, t: f32) T {
 fn mix(comptime T: type, from: T, to: T, t: f32) T {
     return switch (@typeInfo(T)) {
         .float => @floatCast(std.math.lerp(from, to, t)),
-        .@"struct" => from.mix(to, t),
+        .@"struct" => |info| {
+            if (@hasDecl(T, "mix")) return from.mix(to, t);
+            var result: T = undefined;
+            inline for (info.field_names, info.field_types) |name, Field| {
+                @field(result, name) =
+                    mix(Field, @field(from, name), @field(to, name), t);
+            }
+            return result;
+        },
         else => @compileError("unsupported interpolation type: " ++ @typeName(T)),
     };
 }
 
-/// 调用方持有的定时补间。T 支持浮点数和提供 mix 方法的结构体。
+/// 调用方持有的定时补间。类型和插值规则与 sample 相同，所有字段共享进度。
 pub fn Tween(comptime T: type) type {
     return struct {
         const Self = @This();
