@@ -13,7 +13,7 @@ layout(binding=0) uniform vs_params {
 };
 
 in vec2 vertex_position; // 世界坐标中的固定变换中心
-in uvec4 vertex_bytes; // x 为层号，y 为采样方式，z 为像素对齐模式，w 为实例模式。
+in uvec4 vertex_bytes; // x 为 RGB 倍率，y 为层号，z 为标记，w 为实例模式。
 in uint vertex_radian; // 四边形为四个 UV 小数分量，其余模式为旋转弧度的位模式。
 in vec2 vertex_scale; // 缩放后的绘制尺寸
 in vec2 vertex_pivot; // 缩放、斜切和旋转共用的中心，归一化坐标
@@ -50,7 +50,10 @@ uint packColor(vec4 value) {
 
 void main() {
     uvec2 side = uvec2(gl_VertexIndex & 1, gl_VertexIndex >> 1 & 1);
+    uint sampleFilter = vertex_bytes.z & 1u;
+    uint snap = (vertex_bytes.z >> 1u) & 3u;
     uint mode = vertex_bytes.w;
+    float colorScale = float(vertex_bytes.x) * 0.02;
     if (mode == MODE_QUAD || mode == MODE_QUAD_ADD) {
         bool left = side.x == 0u;
         vec2 point;
@@ -63,10 +66,11 @@ void main() {
             tint = unpackColor(left ? vertex_texture.z : vertex_texture.w);
         }
         // 加法绘制只将输出 Alpha 置零，保留预乘后的 RGB。
-        color = vec4(tint.rgb * tint.a, mode == MODE_QUAD_ADD ? 0.0 : tint.a);
+        color = vec4(tint.rgb * (tint.a * colorScale),
+                     mode == MODE_QUAD_ADD ? 0.0 : tint.a);
         add_color = vec3(0.0);
         vec2 clip = point * transform.xy + transform.zw;
-        if (vertex_bytes.z == 1u) clip = snapVertex(clip);
+        if (snap == 1u) clip = snapVertex(clip);
         gl_Position = vec4(clip, 0, 1);
 
         // 先选取当前角对应的 16.8 定点端点，再还原像素坐标。
@@ -74,8 +78,8 @@ void main() {
         uvec2 whole = (vertex_texture.xy >> shift) & 65535u;
         uvec2 fraction = (uvec2(vertex_radian) >> (shift + uvec2(0u, 8u))) & 255u;
         vec2 uv = vec2((whole << 8u) | fraction) / 256.0;
-        uvw = vec3(uv * textureVec.xy, float(vertex_bytes.x));
-        extra = vertex_bytes.y;
+        uvw = vec3(uv * textureVec.xy, float(vertex_bytes.y));
+        extra = sampleFilter;
         return;
     }
     vec2 corner = vec2(side);
@@ -91,7 +95,7 @@ void main() {
         vec2 margin = 1.0 / mix(pixels, vec2(1.0), equal(pixels, vec2(0.0)));
         vec2 local = (corner * 2.0 - 1.0) * (halfSize + margin);
         // 先外扩再裁剪，不相交时四边形退化。
-        if (vertex_bytes.x != 0u) {
+        if (vertex_bytes.y != 0u) {
             local = clamp(local, vertex_pivot, vertex_skew);
         }
         vec2 point = vertex_position + local * scale;
@@ -116,6 +120,8 @@ void main() {
         return;
     }
 
+    color.rgb *= colorScale;
+
     // 以固定中心为原点生成四角，再应用绘制尺寸。
     vec2 scaled = (corner - vertex_pivot) * vertex_scale;
     // 合并斜切和旋转，保持两条局部轴的长度。
@@ -128,14 +134,14 @@ void main() {
     vec2 point = rotated + vertex_position;
     // 默认直接使用投影结果，仅开启对齐时换算像素坐标。
     vec2 clip = point * transform.xy + transform.zw;
-    if (vertex_bytes.z == 2u) {
+    if (snap == 2u) {
         // position：局部左上角经过相同的变换，四个顶点共用它的取整偏移。
         vec2 origin = -vertex_pivot * vertex_scale;
         vec2 refPoint = vertex_position + (axisX * origin.x + axisY * origin.y);
         vec2 refClip = refPoint * transform.xy + transform.zw;
         vec2 pixel = (refClip + 1.0) * textureVec.zw;
         clip += (floor(pixel + 0.5) - pixel) / textureVec.zw;
-    } else if (vertex_bytes.z == 1u) {
+    } else if (snap == 1u) {
         clip = snapVertex(clip);
     }
     gl_Position = vec4(clip, 0, 1);
@@ -144,8 +150,8 @@ void main() {
     // 不乘 vertex_color.a：它为零时仍能加色，实现只变亮、不遮挡背景的效果。
     add_color = vertex_add_color.rgb * vertex_add_color.a;
     vec2 uv = params.xy + corner * params.zw;
-    uvw = vec3(uv * textureVec.xy, float(vertex_bytes.x));
-    extra = vertex_bytes.y;
+    uvw = vec3(uv * textureVec.xy, float(vertex_bytes.y));
+    extra = sampleFilter;
 }
 @end
 

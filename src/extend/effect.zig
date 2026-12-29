@@ -231,7 +231,7 @@ pub const Emitter = struct {
                 .scale = scale,
                 .anchor = .center,
                 .color = if (options.additive) .all(0) else color,
-                .addColor = if (options.additive) color else .all(0),
+                .colorAdd = if (options.additive) color else .all(0),
                 .radian = rotation,
                 .snap = .none,
             });

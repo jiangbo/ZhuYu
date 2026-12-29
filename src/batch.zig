@@ -42,13 +42,30 @@ pub const Option = struct {
     skew: Vector2 = .zero, // 斜切弧度，x 改变 Y 轴，y 改变 X 轴方向。
     flip: graphics.Flip = .{}, // 沿 X/Y 轴翻转纹理。
     color: Color = .white, // 乘色；Alpha 控制图片本身的不透明度。
+    // RGB 倍率，范围 0～5.1，步长 0.02，不影响 Alpha 或 colorAdd。
+    colorScale: f32 = 1,
     // 额外增加颜色，让画面变亮；Alpha 控制强度，零表示不加色。
     // 加色不受 color.a 控制，也不增加对背景的遮挡。
-    // 普通半透明：addColor 保持零，调整 color.a。
-    // 纯加法发光：color.a 设为零，用 addColor 设置颜色和强度。
-    // 图片和加色一起淡出时，需要同时降低 color.a 和 addColor.a。
-    addColor: Color = .all(0),
+    // 普通半透明：colorAdd 保持零，调整 color.a。
+    // 纯加法发光：color.a 设为零，用 colorAdd 设置颜色和强度。
+    // 图片和加色一起淡出时，需要同时降低 color.a 和 colorAdd.a。
+    colorAdd: Color = .all(0),
     snap: ?graphics.Snap = null, // null 使用 batch 的默认设置。
+
+    /// 替换乘色与倍率，RGB 可超过 1，Alpha 限制在 0～1。
+    pub fn withFloatColor(self: Option, r: f32, g: f32, b: f32, a: f32) Option {
+        const peak = @max(1, r, g, b);
+        const scale = @min(255, @ceil(peak * Vertex.scaleUnit)) / Vertex.scaleUnit;
+        var result = self;
+        result.colorScale = scale;
+        result.color = .fromFloat(.{
+            .r = r / scale,
+            .g = g / scale,
+            .b = b / scale,
+            .a = a,
+        });
+        return result;
+    }
 };
 
 pub const Command = union(enum) {
@@ -227,7 +244,8 @@ fn copyLocation(image: Image) sk.gfx.ImageLocation {
 
 /// null 恢复纹理或默认流水线。切换流水线会清除所有自定义参数，切回时需重新设置。
 /// 有纹理时，采样器槽位 0 固定为最近邻，槽位 1 固定为线性。
-/// 若启用期间调用 drawShape 提交 SDF 形状，自定义着色器需按 Vertex.mode 区分实例。
+/// 若启用期间调用 drawShape 提交 SDF 形状，
+/// 自定义着色器需按 Vertex.mode 区分实例。
 /// graphics.createQuadPipeline 创建的流水线已支持 SDF。
 pub fn usePipeline(pipeline: ?graphics.Pipeline) ?graphics.Pipeline {
     const previous = currentPipeline;
@@ -541,7 +559,8 @@ pub const ShapeOption = struct {
 
 pub const RectOption = struct {
     color: Color = .white,
-    addColor: Color = .all(0), // 加色规则同 Option.addColor。
+    colorScale: f32 = 1,
+    colorAdd: Color = .all(0), // 加色规则同 Option.colorAdd。
     snap: ?graphics.Snap = null, // null 使用 batch 的默认设置。
     clip: ?Rect = null,
 };
@@ -583,7 +602,7 @@ pub fn drawShape(shape: anytype, option: ShapeOption) void {
             .radian = shape.start + shape.sweep * 0.5,
             .uvRect = .init(outer, halfSweep, profile, border.width),
             .color = option.color,
-            .addColor = border.color,
+            .colorAdd = border.color,
         }, option.clip);
     }
 
@@ -619,7 +638,7 @@ pub fn drawShape(shape: anytype, option: ShapeOption) void {
         .size = rect.size,
         .uvRect = .init(half.x, half.y, profile, border.width),
         .color = option.color,
-        .addColor = border.color,
+        .colorAdd = border.color,
     }, option.clip);
 }
 
@@ -677,7 +696,8 @@ pub fn drawImageRect(image: Image, rect: Rect, option: RectOption) void {
     drawImage(part.image, part.rect.min, .{
         .size = part.rect.size,
         .color = option.color,
-        .addColor = option.addColor,
+        .colorScale = option.colorScale,
+        .colorAdd = option.colorAdd,
         .snap = option.snap,
     });
 }
@@ -698,9 +718,14 @@ pub fn drawQuad(image: Image, quad: graphics.Quad, option: QuadOption) void {
     var vertex = Vertex.fromQuad(image, quad, option.colors) orelse return;
     const snap = option.snap orelse defaultSnap;
     vertex.mode = if (option.additive) .quadAdd else .quad;
-    vertex.snap = if (snap == .position) .vertex else snap;
+    vertex.flags.snap = if (snap == .position) .vertex else snap;
     ensureDraw(image.view);
     graphics.vertex.append(vertex);
+}
+
+fn encodeColorScale(scale: f32) u8 {
+    const value = scale * Vertex.scaleUnit + 0.5;
+    return @intFromFloat(std.math.clamp(value, 0, 255));
 }
 
 /// 使用当前批次的相机绘制图片。
@@ -717,15 +742,18 @@ pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, option: Option) void
     var vertex = Vertex{
         .position = center,
         .layer = image.layer,
-        .filter = image.filter,
+        .flags = .{
+            .filter = image.filter,
+            .snap = option.snap orelse defaultSnap,
+        },
+        .colorScale = encodeColorScale(option.colorScale),
         .radian = option.radian,
         .size = size.mul(option.scale),
         .pivot = option.pivot,
         .uvRect = image.uvFlip(option.flip),
         .color = option.color,
-        .addColor = option.addColor,
+        .colorAdd = option.colorAdd,
         .skew = option.skew,
-        .snap = option.snap orelse defaultSnap,
     };
     if (cam) |source| {
         const active = alignCamera(source);

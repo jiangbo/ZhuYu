@@ -412,7 +412,7 @@ pub const TileExtend = struct {
             .position = area.min,
             .size = area.size,
             .layer = image.layer,
-            .filter = image.filter,
+            .flags = .{ .filter = image.filter },
             .uvRect = self.uvRect(image.uvRect()),
         };
         if (self.rotation) {

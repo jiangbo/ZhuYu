@@ -142,7 +142,7 @@ pub fn getImageById(imageId: fetch.Id) ?Image {
     return if (builtin.is_test) .empty else null;
 }
 
-pub const Filter = enum(u8) { nearest, linear };
+pub const Filter = enum(u1) { nearest, linear };
 pub const Flip = struct { x: bool = false, y: bool = false };
 
 /// 裁后的图片及其目标矩形。

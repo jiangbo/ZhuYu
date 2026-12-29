@@ -175,7 +175,7 @@ fn createShaderPipeline(shaderHandle: sk.gfx.Shader, blend: BlendState) Pipeline
 const Vector2 = math.Vector2;
 
 /// 按渲染目标的实际视口像素对齐单个图片或字形。
-pub const Snap = enum(u8) {
+pub const Snap = enum(u2) {
     none = 0,
     /// 四角分别取整，可能改变尺寸或形状。
     vertex = 1,
@@ -190,7 +190,7 @@ pub const Snap = enum(u8) {
 /// 此时 radian 为扫角的中线方向。
 /// layer 为 0 时不裁剪。为 1 时，pivot 和 skew 分别是裁剪矩形的最小和最大坐标，
 /// 均以原始形状中心为原点，使用缩放前的局部单位。
-/// color 和 addColor 分别是填充色和边框色。filter 和 snap 不参与绘制。
+/// color 和 colorAdd 分别是填充色和边框色。filter、snap 和 colorScale 不参与绘制。
 pub const Vertex = extern struct {
     /// 数值与 quad.glsl 中的实例模式一致。
     pub const Mode = enum(u8) {
@@ -203,10 +203,17 @@ pub const Vertex = extern struct {
         quadAdd = 6,
     };
 
+    // bit 0 为采样方式，bit 1–2 为像素对齐。
+    pub const Flags = packed struct(u8) {
+        filter: Filter = .nearest,
+        snap: Snap = .none,
+        reserved: u5 = 0,
+    };
+
     position: Vector2 = .zero, // 世界坐标中的固定变换中心。
+    colorScale: u8 = scaleUnit,
     layer: u8 = 0, // 纹理数组层号，与标记共用一个 UBYTE4 属性。
-    filter: Filter = .nearest, // 本实例的采样方式。
-    snap: Snap = .none,
+    flags: Flags = .{},
     mode: Mode = .image,
     radian: f32 = 0, // GPU 按 UINT 读取；四边形存储 UV 端点的小数部分，其余模式为弧度。
     size: Vector2, // 缩放后的绘制尺寸。
@@ -214,8 +221,11 @@ pub const Vertex = extern struct {
     uvRect: math.Vector4, // 四边形存储 UV 整数部分和下方两角颜色。其余模式按浮点读取。
     color: Color = .white, // 乘色，按通道乘纹理。
     // 加色规则见 batch.Option；自己的 Alpha 控制强度，不受 color.a 控制。
-    addColor: Color = .all(0),
+    colorAdd: Color = .all(0),
     skew: Vector2 = .zero, // 斜切弧度，x 改变 Y 轴，y 改变 X 轴方向。
+
+    // 与 quad.glsl 的 RGB 倍率解码一致，每步 0.02。
+    pub const scaleUnit = 50;
 
     fn quadCoord(pixel: f32) u32 {
         std.debug.assert(pixel >= 0 and pixel < 65536);
@@ -234,9 +244,9 @@ pub const Vertex = extern struct {
         const x1 = quadCoord(end.x);
         const y1 = quadCoord(end.y);
         var result = Vertex{
-            .mode = .quad,
             .layer = image.layer,
-            .filter = image.filter,
+            .flags = .{ .filter = image.filter },
+            .mode = .quad,
             .position = quad.topLeft,
             .size = quad.topRight,
             .pivot = quad.bottomLeft,
@@ -255,7 +265,7 @@ pub const Vertex = extern struct {
 
     fn setQuadColors(self: *Vertex, colors: Quad.Colors) void {
         self.color = colors.topLeft;
-        self.addColor = colors.topRight;
+        self.colorAdd = colors.topRight;
         self.uvRect.z = @bitCast(std.mem.toBytes(colors.bottomLeft));
         self.uvRect.w = @bitCast(std.mem.toBytes(colors.bottomRight));
     }
@@ -265,7 +275,7 @@ pub const Vertex = extern struct {
         var result = Vertex{
             .position = position,
             .layer = image.layer,
-            .filter = image.filter,
+            .flags = .{ .filter = image.filter },
             .size = image.size,
             .uvRect = image.uvRect(),
         };
@@ -573,7 +583,10 @@ pub const vertex = struct {
                     if (resize) point.* = point.scale(option.scale);
                     if (move) point.* = point.add(option.offset);
                 }
-                if (option.color) |value| item.setQuadColors(.all(value));
+                if (option.color) |value| {
+                    item.setQuadColors(.all(value));
+                    item.colorScale = Vertex.scaleUnit;
+                }
                 continue;
             }
             if (resize) {
@@ -581,7 +594,10 @@ pub const vertex = struct {
                 item.size = item.size.scale(option.scale);
             }
             if (move) item.position = item.position.add(option.offset);
-            if (option.color) |value| item.color = value;
+            if (option.color) |value| {
+                item.color = value;
+                item.colorScale = Vertex.scaleUnit;
+            }
         }
     }
 
