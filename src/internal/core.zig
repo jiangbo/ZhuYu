@@ -424,6 +424,62 @@ pub fn applyEase(curve: Ease, progress: f32) f32 {
     };
 }
 
+/// 可链式计算的进度值。init 保留原值，scale 和 mix 保留缓动的超调。
+pub const Progress = struct {
+    t: f32,
+
+    pub fn init(t: f32) Progress {
+        return .{ .t = t };
+    }
+
+    /// 将递增区间内的时间转为进度，区间外限制在 0～1。
+    pub fn range(start: f32, end: f32, elapsed: f32) Progress {
+        return init(@import("math.zig").progress(start, end, elapsed));
+    }
+
+    pub fn ease(self: Progress, curve: Ease) Progress {
+        return init(applyEase(curve, self.t));
+    }
+
+    /// 在 0～1 内按正弦曲线从 0 升至 1 再回到 0。
+    pub fn pulse(self: Progress) Progress {
+        if (self.t == 0 or self.t == 1) return init(0);
+        return init(@sin(self.t * std.math.pi));
+    }
+
+    pub fn scale(self: Progress, factor: f32) f32 {
+        return self.t * factor;
+    }
+
+    pub fn mix(self: Progress, from: f32, target: f32) f32 {
+        return std.math.lerp(from, target, self.t);
+    }
+};
+
+/// 按顺序查找给定时间所在的阶段。每次采样用当前经过时间创建游标。
+pub const Sequence = struct {
+    elapsed: f32,
+
+    pub fn init(elapsed: f32) Sequence {
+        std.debug.assert(elapsed >= 0);
+        return .{ .elapsed = elapsed };
+    }
+
+    /// 交界点归前一段。命中后，后续调用均返回 null。
+    pub fn step(self: *Sequence, duration: f32) ?Progress {
+        std.debug.assert(duration > 0);
+        if (self.elapsed < 0) return null;
+        if (self.elapsed > duration) {
+            self.elapsed -= duration;
+            return null;
+        }
+
+        const progress = self.elapsed / duration;
+        self.elapsed = -1;
+        return .init(progress);
+    }
+};
+
 /// 计算半衰期平滑的插值比例。halfLife 为 0 时立即到达目标。
 pub fn dampFactor(halfLife: f32, delta: f32) f32 {
     std.debug.assert(halfLife >= 0 and std.math.isFinite(halfLife));
@@ -445,6 +501,40 @@ pub fn sample(comptime T: type, items: []const T, t: f32) T {
     const part: f32 = @floatCast(at - @floor(at));
     if (part == 0) return items[index];
     return mix(T, items[index], items[index + 1], part);
+}
+
+pub fn Keyframe(comptime T: type) type {
+    return struct {
+        at: f32,
+        value: T,
+        /// 从上一帧到这一帧的缓动曲线，首帧忽略此项。
+        ease: Ease = .linear,
+    };
+}
+
+/// 至少提供一个关键帧。时间须为有限值，帧时间严格递增，单位由调用方决定。
+/// 区间外保持首尾值，类型和插值规则与 sample 相同。
+pub fn sampleKeys(comptime T: type, keys: []const Keyframe(T), time: f32) T {
+    std.debug.assert(keys.len > 0);
+    std.debug.assert(std.math.isFinite(time));
+    if (std.debug.runtime_safety) {
+        var last = -std.math.inf(f32);
+        for (keys) |key| {
+            std.debug.assert(key.at > last and std.math.isFinite(key.at));
+            last = key.at;
+        }
+    }
+    if (time <= keys[0].at) return keys[0].value;
+    const last = keys.len - 1;
+    if (time >= keys[last].at) return keys[last].value;
+    for (keys[0..last], keys[1..]) |prev, next| {
+        if (time == next.at) return next.value;
+        if (time < next.at) {
+            const t = @import("math.zig").progress(prev.at, next.at, time);
+            return mix(T, prev.value, next.value, applyEase(next.ease, t));
+        }
+    }
+    unreachable;
 }
 
 fn mix(comptime T: type, from: T, to: T, t: f32) T {

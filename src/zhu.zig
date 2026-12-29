@@ -303,6 +303,8 @@ pub const graphics = struct {
 
 pub const Timer = core.Timer;
 pub const FixedStep = core.FixedStep;
+pub const Progress = core.Progress;
+pub const Sequence = core.Sequence;
 pub const Tween = core.Tween;
 pub const Spring = core.Spring;
 pub const Ease = core.Ease;
@@ -310,6 +312,8 @@ pub const ease = core.ease;
 pub const applyEase = core.applyEase;
 pub const dampFactor = core.dampFactor;
 pub const sample = core.sample;
+pub const Keyframe = core.Keyframe;
+pub const sampleKeys = core.sampleKeys;
 pub const DateTime = platform.DateTime;
 pub const enums = core.enums;
 pub const Axis = mathMod.Axis;
@@ -341,6 +345,7 @@ pub const android = struct {
 pub const epsilon = mathMod.epsilon;
 
 pub const ratio = mathMod.ratio;
+pub const progress = mathMod.progress;
 pub const image = assetsMod.atlas.get;
 pub const frames = assetsMod.atlas.getFrames;
 pub const getImage = assetsMod.getImage;

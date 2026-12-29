@@ -9,6 +9,18 @@ pub fn ratio(a: anytype, b: anytype) f32 {
     return numerator / denominator;
 }
 
+/// 返回 value 在递增区间 [start, end] 内的进度，区间外限制在 0～1。
+pub fn progress(start: f32, end: f32, value: f32) f32 {
+    std.debug.assert(start < end);
+    std.debug.assert(std.math.isFinite(start) and std.math.isFinite(end));
+    std.debug.assert(std.math.isFinite(value));
+    if (value <= start) return 0;
+    if (value >= end) return 1;
+    // 两端异号时，区间长度可能超出 f32 的范围。
+    const length = @as(f64, end) - start;
+    return @floatCast((@as(f64, value) - start) / length);
+}
+
 pub const epsilon = 1e-4;
 
 /// 二维平面的轴向。
