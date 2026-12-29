@@ -33,7 +33,6 @@ const uint MODE_SECTOR = 2u;
 const uint MODE_ARC = 3u;
 const uint MODE_RIGHT_TRIANGLE = 4u;
 const uint MODE_QUAD = 5u;
-const uint MODE_QUAD_ADD = 6u;
 
 @include_block unpack_color
 
@@ -48,13 +47,19 @@ uint packColor(vec4 value) {
     return c.r | (c.g << 8) | (c.b << 16) | (c.a << 24);
 }
 
+// 先按原 Alpha 预乘，纯加法只将输出 Alpha 置零。
+vec4 textureTint(vec4 tint, float scale, bool additive) {
+    return vec4(tint.rgb * (tint.a * scale), additive ? 0.0 : tint.a);
+}
+
 void main() {
     uvec2 side = uvec2(gl_VertexIndex & 1, gl_VertexIndex >> 1 & 1);
     uint sampleFilter = vertex_bytes.z & 1u;
     uint snap = (vertex_bytes.z >> 1u) & 3u;
+    bool additive = (vertex_bytes.z & 8u) != 0u;
     uint mode = vertex_bytes.w;
     float colorScale = float(vertex_bytes.x) * 0.02;
-    if (mode == MODE_QUAD || mode == MODE_QUAD_ADD) {
+    if (mode == MODE_QUAD) {
         bool left = side.x == 0u;
         vec2 point;
         vec4 tint;
@@ -65,9 +70,7 @@ void main() {
             point = left ? vertex_pivot : vertex_skew;
             tint = unpackColor(left ? vertex_texture.z : vertex_texture.w);
         }
-        // 加法绘制只将输出 Alpha 置零，保留预乘后的 RGB。
-        color = vec4(tint.rgb * (tint.a * colorScale),
-                     mode == MODE_QUAD_ADD ? 0.0 : tint.a);
+        color = textureTint(tint, colorScale, additive);
         add_color = vec3(0.0);
         vec2 clip = point * transform.xy + transform.zw;
         if (snap == 1u) clip = snapVertex(clip);
@@ -83,10 +86,10 @@ void main() {
         return;
     }
     vec2 corner = vec2(side);
-    color = vec4(vertex_color.rgb * vertex_color.a, vertex_color.a);
     vec4 params = uintBitsToFloat(vertex_texture);
     float radian = uintBitsToFloat(vertex_radian);
     if (mode != MODE_IMAGE) {
+        color = vec4(vertex_color.rgb * vertex_color.a, vertex_color.a);
         // 按最终缩放将一个目标像素换算到形状局部坐标。零缩放的轴保持退化。
         bool radial = mode == MODE_SECTOR || mode == MODE_ARC;
         vec2 halfSize = radial ? params.xx : params.xy;
@@ -120,7 +123,7 @@ void main() {
         return;
     }
 
-    color.rgb *= colorScale;
+    color = textureTint(vertex_color, colorScale, additive);
 
     // 以固定中心为原点生成四角，再应用绘制尺寸。
     vec2 scaled = (corner - vertex_pivot) * vertex_scale;

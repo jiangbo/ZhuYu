@@ -46,10 +46,10 @@ pub const Option = struct {
     colorScale: f32 = 1,
     // 额外增加颜色，让画面变亮；Alpha 控制强度，零表示不加色。
     // 加色不受 color.a 控制，也不增加对背景的遮挡。
-    // 普通半透明：colorAdd 保持零，调整 color.a。
-    // 纯加法发光：color.a 设为零，用 colorAdd 设置颜色和强度。
     // 图片和加色一起淡出时，需要同时降低 color.a 和 colorAdd.a。
     colorAdd: Color = .all(0),
+    /// 在默认 .alpha 管线下叠加纹理 RGB，color.a 控制强度，目标 Alpha 不变。
+    additive: bool = false,
     snap: ?graphics.Snap = null, // null 使用 batch 的默认设置。
 
     /// 替换乘色与倍率，RGB 可超过 1，Alpha 限制在 0～1。
@@ -561,6 +561,7 @@ pub const RectOption = struct {
     color: Color = .white,
     colorScale: f32 = 1,
     colorAdd: Color = .all(0), // 加色规则同 Option.colorAdd。
+    additive: bool = false,
     snap: ?graphics.Snap = null, // null 使用 batch 的默认设置。
     clip: ?Rect = null,
 };
@@ -698,12 +699,14 @@ pub fn drawImageRect(image: Image, rect: Rect, option: RectOption) void {
         .color = option.color,
         .colorScale = option.colorScale,
         .colorAdd = option.colorAdd,
+        .additive = option.additive,
         .snap = option.snap,
     });
 }
 
 pub const QuadOption = struct {
     colors: graphics.Quad.Colors = .{},
+    colorScale: f32 = 1,
     /// 默认 .alpha 流水线下保留纹理 RGB，按顶点 Alpha 控制加法强度。
     /// 目标 Alpha 保持不变，可与普通四边形合批。
     additive: bool = false,
@@ -717,7 +720,8 @@ pub fn drawQuad(image: Image, quad: graphics.Quad, option: QuadOption) void {
     std.debug.assert(!flushed);
     var vertex = Vertex.fromQuad(image, quad, option.colors) orelse return;
     const snap = option.snap orelse defaultSnap;
-    vertex.mode = if (option.additive) .quadAdd else .quad;
+    vertex.colorScale = encodeColorScale(option.colorScale);
+    vertex.flags.additive = option.additive;
     vertex.flags.snap = if (snap == .position) .vertex else snap;
     ensureDraw(image.view);
     graphics.vertex.append(vertex);
@@ -745,6 +749,7 @@ pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, option: Option) void
         .flags = .{
             .filter = image.filter,
             .snap = option.snap orelse defaultSnap,
+            .additive = option.additive,
         },
         .colorScale = encodeColorScale(option.colorScale),
         .radian = option.radian,

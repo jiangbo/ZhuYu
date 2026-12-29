@@ -79,7 +79,7 @@ pub const Emitter = struct {
         /// 借用的等距关键值，至少一个。发射器使用期间保持切片有效。
         scales: []const Vector2 = &.{.one},
         colors: []const Color = &.{.white},
-        /// 用纹理 Alpha 遮罩加色，颜色梯度的 Alpha 控制发光强度。
+        colorScale: f32 = 1,
         additive: bool = false,
     };
 
@@ -230,8 +230,9 @@ pub const Emitter = struct {
                 .size = size,
                 .scale = scale,
                 .anchor = .center,
-                .color = if (options.additive) .all(0) else color,
-                .colorAdd = if (options.additive) color else .all(0),
+                .color = color,
+                .colorScale = options.colorScale,
+                .additive = options.additive,
                 .radian = rotation,
                 .snap = .none,
             });
@@ -479,6 +480,7 @@ pub const Trail = struct {
         image: ?Image = null,
         /// 按年龄从新到旧等距插值，借用期间须保持有效。
         colors: []const Color = &.{ .white, .rgba(255, 255, 255, 0) },
+        colorScale: f32 = 1,
         additive: bool = false,
     };
 
@@ -568,6 +570,7 @@ pub const Trail = struct {
                         .bottomLeft = next,
                         .bottomRight = next,
                     },
+                    .colorScale = options.colorScale,
                     .additive = options.additive,
                     .snap = .none,
                 });

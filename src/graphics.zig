@@ -190,7 +190,7 @@ pub const Snap = enum(u2) {
 /// 此时 radian 为扫角的中线方向。
 /// layer 为 0 时不裁剪。为 1 时，pivot 和 skew 分别是裁剪矩形的最小和最大坐标，
 /// 均以原始形状中心为原点，使用缩放前的局部单位。
-/// color 和 colorAdd 分别是填充色和边框色。filter、snap 和 colorScale 不参与绘制。
+/// color 和 colorAdd 分别是填充色和边框色。flags 和 colorScale 不参与绘制。
 pub const Vertex = extern struct {
     /// 数值与 quad.glsl 中的实例模式一致。
     pub const Mode = enum(u8) {
@@ -200,14 +200,14 @@ pub const Vertex = extern struct {
         arc = 3,
         rightTriangle = 4,
         quad = 5,
-        quadAdd = 6,
     };
 
-    // bit 0 为采样方式，bit 1–2 为像素对齐。
+    // bit 0 为采样方式，bit 1–2 为像素对齐，bit 3 为加法绘制。
     pub const Flags = packed struct(u8) {
         filter: Filter = .nearest,
         snap: Snap = .none,
-        reserved: u5 = 0,
+        additive: bool = false,
+        reserved: u4 = 0,
     };
 
     position: Vector2 = .zero, // 世界坐标中的固定变换中心。
@@ -575,7 +575,7 @@ pub const vertex = struct {
         const resize = option.scale != 1;
         if (!resize and !move and option.color == null) return;
         for (list.items[start..end]) |*item| {
-            if (item.mode == .quad or item.mode == .quadAdd) {
+            if (item.mode == .quad) {
                 const points = [_]*Vector2{
                     &item.position, &item.size, &item.pivot, &item.skew,
                 };
