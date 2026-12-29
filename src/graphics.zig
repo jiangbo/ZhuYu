@@ -605,17 +605,25 @@ pub const vertex = struct {
     }
 };
 
+// 解码页和字形都是一次性 RGBA8 数据，上传前按目标纹理格式原地转换。
+fn prepareUpload(texture: sk.gfx.Image, pixels: []u8) void {
+    if (sk.gfx.queryImagePixelformat(texture) != .BGRA8) return;
+    for (std.mem.bytesAsSlice([4]u8, pixels)) |*pixel| {
+        std.mem.swap(u8, &pixel[0], &pixel[2]);
+    }
+}
+
 pub const upload = struct {
     var buffer: sk.gfx.Buffer = .{};
     var offset: usize = 0;
     // 待提交的图像复制记录，源缓冲和目标图像必须保持有效直到提交。
     var copies: std.ArrayList(sk.gfx.CopyBufferToImageDesc) = .empty;
 
-    // 将紧密排列的 RGBA8 像素写入暂存区，渲染前统一复制到纹理。
+    // 消耗紧密排列的 RGBA8 像素，允许原地交换通道，渲染前统一复制到纹理。
     pub fn image(
         dst: sk.gfx.ImageLocation,
         extent: sk.gfx.ImageExtent,
-        pixels: []const u8,
+        pixels: []u8,
     ) void {
         std.debug.assert(extent.num_slices == 1);
         const len: usize = @intCast(extent.width * extent.height * 4);
@@ -635,6 +643,7 @@ pub const upload = struct {
                 .label = "image upload",
             });
         }
+        prepareUpload(dst.image, pixels);
         sk.gfx.writeBufferTransient(.{
             .src = .{ .data = sk.gfx.asRange(pixels) },
             .dst = .{ .buffer = buffer, .offset = offset },
@@ -882,8 +891,12 @@ pub const atlas = struct {
         const layers = pageCount + source.pages;
         std.debug.assert(pageCount > 0 and layers <= 256);
 
+        // 与普通 8 位离屏目标保持相同的通道顺序。
+        const format = sk.gfx.queryDesc().environment.defaults.color_format;
+        std.debug.assert(format == .RGBA8 or format == .BGRA8);
         const texture = makeImage(.{
             .usage = .{ .write_unsealed = true, .copy_dst = source.pages > 0 },
+            .pixel_format = format,
             .width = @intFromFloat(source.size.x),
             .height = @intFromFloat(source.size.y),
             .type = .ARRAY,
@@ -916,6 +929,7 @@ pub const atlas = struct {
         std.debug.assert(decoded.width == width);
         std.debug.assert(decoded.height == height);
 
+        prepareUpload(atlasImage, decoded.data);
         sk.gfx.writeImageUnsealed(.{
             .src = .{ .data = sk.gfx.asRange(decoded.data) },
             .dst = .{ .image = atlasImage, .slice = pageIndex.layer },

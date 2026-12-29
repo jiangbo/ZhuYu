@@ -986,7 +986,7 @@ const DynamicFont = struct {
     }
 
     // 每个字形包含一像素透明边框，当前层装满后使用下一层。
-    fn packImage(pixels: []const u8, imageSize: Vector2) ?Image {
+    fn packImage(pixels: []u8, imageSize: Vector2) ?Image {
         // 空字形只参与排版，不占用图集和上传缓冲。
         if (imageSize.x == 0 or imageSize.y == 0) return .empty;
         std.debug.assert(atlasImage.isValid());
