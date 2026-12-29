@@ -412,6 +412,7 @@ pub const Atlas = struct {
     frames: []const Frames = &.{},
     frameNames: []const []const u8 = &.{},
     filter: Filter = .nearest,
+    reserved: bool = false, // 图片页内是否有预留的可写区域。
     pages: u8 = 0, // 在图片页之后预留的可写层数。
 };
 

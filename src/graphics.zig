@@ -895,7 +895,10 @@ pub const atlas = struct {
         const format = sk.gfx.queryDesc().environment.defaults.color_format;
         std.debug.assert(format == .RGBA8 or format == .BGRA8);
         const texture = makeImage(.{
-            .usage = .{ .write_unsealed = true, .copy_dst = source.pages > 0 },
+            .usage = .{
+                .write_unsealed = true,
+                .copy_dst = source.reserved or source.pages > 0,
+            },
             .pixel_format = format,
             .width = @intFromFloat(source.size.x),
             .height = @intFromFloat(source.size.y),

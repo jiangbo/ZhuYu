@@ -7,6 +7,7 @@ const packing = @import("packing.zig");
 
 const Build = std.Build;
 const Dependency = Build.Dependency;
+const reservedName = "ZhuYuReserved";
 
 // 清单优先，include 和 exclude 只筛选清单之外的文件。
 pub const Options = struct {
@@ -22,8 +23,10 @@ pub const Options = struct {
     images: ?[]const u8 = "atlas", // 专用目录，null 表示清单已接管 assets。
     output: []const u8 = "assets/atlas.zon",
     maxSize: u32 = 1024,
-    /// 生成名为 circle 的白色圆图。0 表示关闭，启用时直径至少为 4 像素。
+    /// 生成名为 ZhuYuCircle 的白色圆图。0 表示关闭，启用时直径至少为 4 像素。
     circle: u16 = 0,
+    /// 在图集内保留一块名为 ZhuYuReserved 的透明可写区域。
+    reserved: ?core.ImageGrid = null,
     filter: Filter = .nearest,
     pages: u8 = 0, // 图集末尾预留的可写层数。
     fixed: bool = false, // 固定输出 maxSize × maxSize，关闭时自动确定页尺寸。
@@ -54,6 +57,9 @@ pub fn addStep(b: *Build, dep: *Dependency, options: Options) *Build.Step {
     config.addOption([]const u8, "output", options.output);
     config.addOption(u32, "max_size", options.maxSize);
     config.addOption(u16, "circle", options.circle);
+    config.addOption(?[2]u32, "reserved", if (options.reserved) |size| .{
+        size.w, size.h,
+    } else null);
     config.addOption(Filter, "filter", options.filter);
     config.addOption(u8, "pages", options.pages);
     config.addOption(bool, "fixed", options.fixed);
@@ -265,7 +271,7 @@ const Scan = struct {
             .height = diameter,
             .pixels = std.mem.sliceAsBytes(pixels),
         }, .{
-            .name = "circle",
+            .name = "ZhuYuCircle",
             .rect = .{ .x = 0, .y = 0, .w = diameter, .h = diameter },
         });
     }
@@ -352,6 +358,7 @@ pub fn main(init: std.process.Init) !void {
         .output = config.output,
         .maxSize = config.max_size,
         .circle = config.circle,
+        .reserved = if (config.reserved) |s| .{ .w = s[0], .h = s[1] } else null,
         .fixed = config.fixed,
         .filter = @field(Filter, @tagName(config.filter)),
         .pages = config.pages,
@@ -392,7 +399,7 @@ pub fn convert(
     try scanFiles(&scan, input, options, listed);
     if (options.circle != 0) try scan.addCircle(options.circle);
     const entries = scan.entries.items;
-    if (entries.len == 0) {
+    if (entries.len == 0 and options.reserved == null) {
         std.log.err("no PNG files found in {s}", .{options.input});
         return error.NoPngFiles;
     }
@@ -417,11 +424,21 @@ pub fn convert(
     }
     // 全透明图集也需要一页，以提供有效的纹理视图。
     const blocks = unique.keys();
-    const items = try gpa.alloc(packing.PackItem, @max(1, blocks.len));
-    if (blocks.len == 0) items[0] = .{ .path = "", .width = 0, .height = 0 };
+    const count = blocks.len + @as(usize, @intFromBool(options.reserved != null));
+    const items = try gpa.alloc(packing.PackItem, @max(1, count));
+    if (count == 0) items[0] = .{ .path = "", .width = 0, .height = 0 };
     for (items[0..blocks.len], blocks) |*item, source| {
         const size = source.pixelSize();
         item.* = .{ .path = source.name, .width = size.x, .height = size.y };
+    }
+    // 预留区没有源像素，只参与装箱，保留图集页初始化时的透明底色。
+    if (options.reserved) |size| {
+        if (size.w == 0 or size.h == 0) return error.InvalidReservedSize;
+        items[blocks.len] = .{
+            .path = reservedName,
+            .width = size.w,
+            .height = size.h,
+        };
     }
 
     const layout = packing.pack(gpa, items, .{
@@ -635,6 +652,21 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         }
     }
 
+    if (output.options.reserved) |size| {
+        const placement = layout.placements[blocks.len];
+        const id = try output.ids.add(gpa, reservedName, .unique);
+        try imageNames.append(gpa, reservedName);
+        try images.append(gpa, .{
+            .view = .{ .id = id },
+            .layer = layerByPage[placement.page],
+            .offset = .{
+                .x = placement.x + @as(u32, @intFromBool(size.w != layout.width)),
+                .y = placement.y + @as(u32, @intFromBool(size.h != layout.height)),
+            },
+            .size = .{ .x = size.w, .y = size.h },
+        });
+    }
+
     const format: std.zon.Serializer.ValueOptions = .{
         .emit_default_optional_fields = false,
     };
@@ -667,6 +699,7 @@ fn writeAtlas(io: std.Io, gpa: std.mem.Allocator, output: AtlasOutput) !void {
         try atlas.field("frameNames", frameNames.items, format);
     }
     try atlas.field("filter", output.options.filter, format);
+    try atlas.field("reserved", output.options.reserved != null, format);
     try atlas.field("pages", output.options.pages, format);
     try atlas.end();
     std.log.info("{} images, {} grids, {} unique blocks", .{
