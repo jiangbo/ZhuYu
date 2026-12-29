@@ -374,7 +374,7 @@ pub const RenderTarget = struct {
 
 pub fn createRenderTarget(size: Vector2, filter: Filter) RenderTarget {
     const colorImage = makeImage(.{
-        .usage = .{ .color_attachment = true },
+        .usage = .{ .color_attachment = true, .copy_src = true },
         .width = @intFromFloat(size.x),
         .height = @intFromFloat(size.y),
         .sample_count = 1,

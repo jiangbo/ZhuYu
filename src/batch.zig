@@ -53,6 +53,7 @@ pub const Option = struct {
 
 pub const Command = union(enum) {
     target: TargetCommand, // 渲染目标
+    copyImage: sk.gfx.CopyImageToImageDesc,
     viewport: math.Rect, // 目标像素区域。
     scissor: math.Rect, // 目标像素裁剪，离屏翻转在提交时处理。
     uniform: UniformCommand,
@@ -108,6 +109,7 @@ var viewState: ViewState = undefined;
 
 var defaultPipeline: sk.gfx.Pipeline = .{}; // 默认图片流水线。
 var flushed = false;
+var activePass = false;
 /// 最近一次开始窗口 pass 的 CPU 耗时，单位为计时器刻度。
 /// 包含查询交换链、开启 pass、清屏、设置视口和裁剪的调用耗时。
 pub var beginPassCost: u64 = 0;
@@ -188,6 +190,38 @@ pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
         .camera = viewState.camera,
         .viewRect = pass.queryViewport(),
         .size = pass.querySize(),
+    };
+}
+
+/// 结束当前通道，按记录顺序在不同纹理间复制等大的完整像素区域。
+/// 两端格式必须一致，分别支持 copy_src 和 copy_dst，且不能含透明裁边。
+/// 可以连续复制或直接 endDraw，继续绘制前须调用 beginTarget。
+pub fn copyImage(src: Image, dst: Image) void {
+    std.debug.assert(camera.drawing);
+    std.debug.assert(src.size.equal(dst.size));
+    std.debug.assert(src.size.x > 0 and src.size.y > 0);
+    std.debug.assert(src.size.equal(src.size.floor()));
+    endDrawCommand();
+    appendCommand(.{ .copyImage = .{
+        .src = copyLocation(src),
+        .dst = copyLocation(dst),
+        .size = .{
+            .width = @intFromFloat(src.size.x),
+            .height = @intFromFloat(src.size.y),
+            .num_slices = 1,
+        },
+    } });
+}
+
+fn copyLocation(image: Image) sk.gfx.ImageLocation {
+    std.debug.assert(image.isReady());
+    std.debug.assert(image.pixelSize().equal(image.size));
+    std.debug.assert(image.offset.equal(image.offset.floor()));
+    return .{
+        .image = sk.gfx.queryViewImage(image.view),
+        .slice = image.layer,
+        .x = @intFromFloat(image.offset.x),
+        .y = @intFromFloat(image.offset.y),
     };
 }
 
@@ -722,6 +756,7 @@ pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, option: Option) void
     graphics.vertex.append(vertex);
 }
 
+/// 执行已记录的命令。末尾的绘制通道保持开放，供外部绘制。复制后无活动通道。
 pub fn flush() void {
     endDrawCommand();
 
@@ -730,20 +765,25 @@ pub fn flush() void {
     const buffer = graphics.vertex.upload();
 
     var pipeline: sk.gfx.Pipeline = .{}; // 当前渲染通道已绑定的流水线。
-    var activePass, var flipY = .{ false, false };
+    var flipY = false;
     var viewport: math.Rect = undefined;
     var scissor: math.Rect = undefined;
     var uniforms: [sk.gfx.max_uniformblock_bindslots]sk.gfx.Range = undefined;
     for (commands.items) |*cmd| {
+        std.debug.assert(activePass or cmd.* == .target or cmd.* == .copyImage);
         switch (cmd.*) {
             .target => |target| {
-                if (activePass) sk.gfx.endPass();
+                endPass();
                 flipY = target.pass.target != null and
                     !sk.gfx.queryFeatures().origin_top_left;
                 viewport = beginPass(target.clearColor, target.pass);
                 scissor = viewport;
                 pipeline = .{};
                 activePass = true;
+            },
+            .copyImage => |copy| {
+                endPass();
+                sk.gfx.copyImageToImage(copy);
             },
             .viewport => |rect| {
                 viewport, scissor = .{ rect, rect };
@@ -784,10 +824,17 @@ pub fn endDraw() void {
     std.debug.assert(commands.items.len != 0);
 
     if (!flushed) flush();
-    sk.gfx.endPass();
+    endPass();
     sk.gfx.commit();
     commandPeak = @max(commandPeak, commands.items.len);
     camera.drawing = false;
+}
+
+fn endPass() void {
+    if (activePass) {
+        sk.gfx.endPass();
+        activePass = false;
+    }
 }
 
 fn beginPass(clearColor: ?Color, renderPass: RenderPass) math.Rect {
