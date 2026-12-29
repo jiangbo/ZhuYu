@@ -112,16 +112,12 @@ fn fieldHashes(T: type) [if (isEnumArray(T)) T.len else std.meta.fieldNames(T).l
     return if (isEnumArray(T)) indexedHashes(T) else nameHashes(T);
 }
 
-// 旧版 EnumSet 按单字段结构体写入，首个 u16 为 1。新版用标记区分，随后写成员数。
-const enumSetTag = std.math.maxInt(u16);
-
 // u16 字段数，随后每个字段写 u32 名称哈希、u32 字节数和递归编码的数据。
 fn writeFields(w: *Writer, value: anytype) Mode.save.EncodeError()!void {
     const T = @TypeOf(value);
     if (comptime isEnumSet(T)) {
         const keys = comptime indexedHashes(T);
         const count = std.math.cast(u16, value.count()) orelse return error.FileTooBig;
-        try w.writeInt(u16, enumSetTag, .little);
         try w.writeInt(u16, count, .little);
         if (T.len == 0) return;
         var it = value.bits.iterator(.{});
@@ -384,12 +380,8 @@ fn readEnumSet(r: *Reader, T: type) DecodeError!T {
 
 // EnumArray 的默认值由所属字段提供。单独读取时要求存档包含所有键。
 fn readFields(r: *Reader, T: type, gpa: Allocator, comptime base: ?T) DecodeError!T {
+    if (comptime isEnumSet(T)) return readEnumSet(r, T);
     const count = try r.takeInt(u16, .little);
-    if (comptime isEnumSet(T)) {
-        if (count == enumSetTag) return readEnumSet(r, T);
-        // 旧档沿用下方的结构体解码，位序仍依赖写入时的枚举布局。
-        if (count != 1) return error.InvalidData;
-    }
     const info = @typeInfo(T).@"struct";
     const hashes = comptime fieldHashes(T);
     var result: T = base orelse undefined;
