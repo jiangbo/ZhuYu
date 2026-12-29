@@ -123,6 +123,11 @@ pub fn commandStats() Stats {
     };
 }
 
+/// 借用当前绘制命令，缓冲区扩容或下次 beginDraw 后切片失效。
+pub fn queryCommands() []const Command {
+    return commands.items;
+}
+
 /// 设置图片的默认像素对齐模式。
 /// 四边形、九宫格和矩形边框在默认模式为 .position 时使用 .vertex 保持共边。
 pub fn setDefaultSnap(mode: graphics.Snap) void {
@@ -179,7 +184,11 @@ pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
     currentPipeline = null;
     activeUniformMask = 0;
     appendCommand(.{ .target = .{ .clearColor = clearColor, .pass = pass } });
-    setViewport(pass.queryViewport(), pass.querySize());
+    viewState = .{
+        .camera = viewState.camera,
+        .viewRect = pass.queryViewport(),
+        .size = pass.querySize(),
+    };
 }
 
 /// null 恢复纹理或默认流水线。切换流水线会清除所有自定义参数，切回时需重新设置。
@@ -252,11 +261,23 @@ pub fn queryViewState() ViewState {
     return viewState;
 }
 
-/// 切换相机、视口和裁剪，并返回旧状态。
+/// 切换相机、视口和裁剪，返回旧状态。状态相同时继续合批。
 pub fn useViewState(state: ViewState) ViewState {
-    const previous = useViewport(state.viewRect, state.size);
-    viewState.camera = state.camera;
-    if (state.scissor != null) _ = useScissor(state.scissor);
+    std.debug.assert(!flushed);
+    const previous = viewState;
+    if (std.meta.eql(previous, state)) return previous;
+
+    endDrawCommand();
+    viewState = state;
+    if (!std.meta.eql(previous.viewRect, state.viewRect)) {
+        // 视口命令已恢复完整裁剪，只需重新应用局部裁剪。
+        appendCommand(.{ .viewport = state.viewRect });
+        if (state.scissor != null) appendScissor();
+    } else if (!std.meta.eql(previous.scissor, state.scissor) or
+        (state.scissor != null and !previous.size.equal(state.size)))
+    {
+        appendScissor();
+    }
     return previous;
 }
 
@@ -288,21 +309,6 @@ pub fn viewDpi() Camera {
     return .{ .scale = dpiScale.div(pixelScale(.window)) };
 }
 
-/// 设置视口并重置裁剪。返回的旧状态可用 useViewState 恢复。
-pub fn useViewport(rect: math.Rect, size: Vector2) ViewState {
-    endDrawCommand();
-    const previous = viewState;
-    setViewport(rect, size);
-    appendCommand(.{ .viewport = rect });
-    return previous;
-}
-
-fn setViewport(rect: Rect, size: Vector2) void {
-    viewState.viewRect = rect;
-    viewState.size = size;
-    viewState.scissor = null;
-}
-
 /// 按视口逻辑坐标查询矩形与当前视口、裁剪区的交集，不改变绘制状态。
 /// 完全不可见时返回 null。
 pub fn clipRect(rect: Rect) ?Rect {
@@ -320,14 +326,18 @@ pub fn useScissor(rect: ?math.Rect) ?math.Rect {
     if (std.meta.eql(previous, rect)) return previous;
     endDrawCommand();
     viewState.scissor = rect;
+    appendScissor();
+    return previous;
+}
+
+fn appendScissor() void {
     var clip = viewState.viewRect;
-    if (rect) |area| {
+    if (viewState.scissor) |area| {
         const scale = clip.size.div(viewState.size);
         clip.min = clip.min.add(area.min.mul(scale));
         clip.size = area.size.mul(scale);
     }
     appendCommand(.{ .scissor = clip });
-    return previous;
 }
 
 // 在命令队列当前位置插入自定义 GPU 操作，ctx 必须保持有效直到 endDraw() 完成。
