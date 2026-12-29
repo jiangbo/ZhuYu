@@ -1613,7 +1613,7 @@ pub const ButtonGroup = struct {
         self.stateStyle(index).drawText(shape, value);
     }
 
-    fn stateStyle(self: ButtonGroup, index: usize) Button.StateStyle {
+    pub fn stateStyle(self: ButtonGroup, index: usize) Button.StateStyle {
         return self.buttonStyle(index).get(self.buttonState(index));
     }
 
