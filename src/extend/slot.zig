@@ -739,7 +739,8 @@ pub fn BagView(Bag: type) type {
             self.hoveredSlot = null;
             const useButtons = self.bagVisible and !self.drag.active();
             const origin = self.bag.position;
-            const event = if (useButtons) self.buttons.update(origin, .{}) else null;
+            var event: ?u16 = null;
+            if (useButtons) event = self.buttons.update(origin, .{}).event;
             self.capturePanelPresses();
             if (useButtons and (event != null or self.buttons.activePress() != null)) {
                 zhu.mouse.block();

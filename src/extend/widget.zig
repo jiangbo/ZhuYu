@@ -1443,14 +1443,27 @@ pub const ButtonGroup = struct {
         return null;
     }
 
+    pub const Result = struct {
+        event: ?u16 = null, // 触发按钮的事件编号。
+        clicked: ?usize = null, // 触发按钮的组内索引，包含导航确认和快捷键。
+        changed: bool = false, // 本次更新前后的选中项是否不同。
+
+        /// 无事件时返回 null，事件编号必须对应 E 的枚举成员。
+        pub fn to(self: Result, E: type) ?E {
+            const id = self.event orelse return null;
+            return std.enums.fromInt(E, id).?;
+        }
+    };
+
     /// 同帧触发时，快捷键优先于导航确认和指针点击。
-    pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) ?u16 {
+    pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) Result {
         const previousHover = self.hover;
         self.hover = null;
         if (self.items.len == 0) {
             self.pressed, self.touchPress = .{ null, null };
-            return null;
+            return .{};
         }
+        const previous = self.selected;
         var clicked = self.updateTouch(origin, option);
         const touchBusy = self.pressed != null or clicked != null;
         var entered = false;
@@ -1477,7 +1490,7 @@ pub const ButtonGroup = struct {
         }
 
         const nav = option.nav orelse Nav.none;
-        const previous = self.selected;
+        const beforeNav = self.selected;
         self.selectByNav(nav);
 
         if (nav.confirm) if (self.selected) |index| {
@@ -1488,18 +1501,14 @@ pub const ButtonGroup = struct {
         if (clicked) |index| {
             self.selected = index;
             if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
-            return self.items[index].event;
-        }
-        if (entered or self.selected != previous) {
+        } else if (entered or self.selected != beforeNav) {
             if (self.hoverSound) |sound| zhu.sound.playPath(sound.toPath());
         }
-        return null;
-    }
-
-    /// 更新按钮组，并将事件编号转为指定枚举。
-    pub fn updateEnum(self: *ButtonGroup, E: type, origin: Vector2, option: Option) ?E {
-        const event = self.update(origin, option) orelse return null;
-        return std.enums.fromInt(E, event).?;
+        return .{
+            .event = if (clicked) |index| self.items[index].event else null,
+            .clicked = clicked,
+            .changed = self.selected != previous,
+        };
     }
 
     fn hit(self: ButtonGroup, origin: Vector2, clip: ?Rect, pos: Vector2) ?usize {
@@ -1750,7 +1759,7 @@ pub const Menu = struct {
         const nav = opts.nav orelse self.navBindings.read(.press);
         if (nav.cancel) if (self.cancelEvent) |event| return event;
         opts.nav = nav;
-        return self.buttons.update(self.position, opts);
+        return self.buttons.update(self.position, opts).event;
     }
 
     /// 更新菜单，并将事件编号转为指定枚举。
