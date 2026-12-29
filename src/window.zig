@@ -39,6 +39,7 @@ var pixelSize: Vector2 = .zero;
 var pendingScaleMode: ?ScaleMode = null;
 var pendingAlignment: ?Vector2 = null;
 var focused: bool = true;
+var quitRequested = false;
 
 /// 返回整个窗口的渲染像素尺寸，包含留边。
 pub fn size() Vector2 {
@@ -112,6 +113,10 @@ pub fn App(
                     input.reset();
                 },
                 .RESUMED => if (platform.isMobile) audio.setSuspended(false),
+                .QUIT_REQUESTED => {
+                    sk.app.cancelQuit();
+                    quitRequested = true;
+                },
                 else => {},
             }
             option.event(ev);
@@ -178,6 +183,7 @@ fn endFrame(start: u64) void {
     std.debug.assert(!camera.drawing);
     mouse.applyCursor();
     finishInput();
+    if (quitRequested) sk.app.quit();
     frameCost = sk.time.since(start);
 }
 
@@ -340,9 +346,19 @@ pub const getClipboardText = sk.app.getClipboardString;
 /// 未启用或不支持时忽略写入。
 pub const setClipboardText = sk.app.setClipboardString;
 
-pub fn exit() void {
-    sk.app.requestQuit();
+/// 发起与关闭窗口相同的退出请求，事件送达后可用 takeQuit 拦截。
+pub const requestQuit = sk.app.requestQuit;
+
+/// 消费待处理的退出请求。返回 true 时阻止本帧末自动退出。
+pub fn takeQuit() bool {
+    std.debug.assert(!camera.drawing);
+    const requested = quitRequested;
+    quitRequested = false;
+    return requested;
 }
+
+/// 直接退出，跳过退出请求事件，仍执行正常清理流程。
+pub const quit = sk.app.quit;
 
 pub const Cursor = sk.app.MouseCursor;
 /// 设置基础光标。临时样式生效期间，新的基础光标在样式结束后显示。
