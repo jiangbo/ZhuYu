@@ -1371,13 +1371,15 @@ pub const Nav = struct {
 
 /// 可嵌入面板的按钮组，原点由宿主提供，不读取默认导航按键。
 pub const ButtonGroup = struct {
-    pub const Wrap = enum {
+    pub const Navigation = enum {
         /// 左右限于当前行，上下限于当前列。
-        none,
+        clamp,
         /// 允许跨行或跨列，遍历到首尾时停止。
         next,
         /// 允许跨行或跨列，遍历到首尾时循环。
         cycle,
+        /// 按按钮包围矩形沿指定方向搜索，到边缘停止。columns 必须为 0。
+        spatial,
     };
 
     pub const ShowSelected = enum {
@@ -1397,10 +1399,10 @@ pub const ButtonGroup = struct {
     items: []const Button = &.{},
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
     styles: []const Button.Style = &.{.default},
-    /// 0 表示四向顺序导航，1 表示仅上下，单行多列仅左右。
+    /// 顺序导航时，0 表示四向遍历，1 表示仅上下，单行多列仅左右。
     /// 网格中左右按行、上下按列遍历。
     columns: usize = 0,
-    wrap: Wrap = .next,
+    navigation: Navigation = .next,
     /// 鼠标移到可用按钮上时同步选中该项。
     selectOnHover: bool = true,
     trigger: Click.Trigger = .release,
@@ -1672,6 +1674,18 @@ pub const ButtonGroup = struct {
     }
 
     fn selectByNav(self: *ButtonGroup, nav: Nav) void {
+        if (self.navigation == .spatial) {
+            std.debug.assert(self.columns == 0);
+            const direction = nav.direction() orelse return;
+            const selected = self.selected orelse return self.move(1, false);
+            const origin = self.items[selected].shape.toRect();
+            var search = origin.search(direction);
+            for (self.items, 0..) |button, index| {
+                if (self.isDisabled(index)) continue;
+                if (search.consider(button.shape)) self.selected = index;
+            }
+            return;
+        }
         if (self.columns == 0) {
             const back = nav.up or nav.left;
             const next = nav.down or nav.right;
@@ -1688,7 +1702,7 @@ pub const ButtonGroup = struct {
     // step 为 1 时按行遍历，为列数时按列遍历。
     fn move(self: *ButtonGroup, step: usize, back: bool) void {
         // 初次选择可搜索全组，已有焦点时才限制行列。
-        const bounded = self.wrap == .none and self.selected != null;
+        const bounded = self.navigation == .clamp and self.selected != null;
         var from = self.selected;
         for (0..self.items.len) |_| {
             const index = self.nextIndex(from, step, back) orelse return;
@@ -1713,7 +1727,7 @@ pub const ButtonGroup = struct {
         std.debug.assert(index < count);
 
         const edge = if (back) 0 else last;
-        if (index == edge) return if (self.wrap == .cycle) start else null;
+        if (index == edge) return if (self.navigation == .cycle) start else null;
 
         if (!back) {
             if (index + step < count) return index + step;

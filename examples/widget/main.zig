@@ -35,7 +35,7 @@ var menu = widget.Menu{
         },
         .columns = 3,
         .selectOnHover = false,
-        .wrap = .cycle,
+        .navigation = .cycle,
     },
 };
 
