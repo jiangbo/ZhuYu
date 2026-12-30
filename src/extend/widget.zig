@@ -294,6 +294,10 @@ pub const Button = struct {
     /// selectedHover → selected → hover → normal
     /// pressed → hover → normal
     /// disabled → normal
+    ///
+    /// 不推荐按字段继承 normal。若省略 text 时继承整套文字样式，
+    /// 填写 text 时却整体替换，单改 text.color 就会丢失原有阴影和缩放。
+    /// 这种视觉错误可能只在悬停或按下时出现，容易被忽略。
     pub const Style = struct {
         normal: StateStyle = .{},
         hover: ?StateStyle = null,
@@ -1425,6 +1429,13 @@ pub const ButtonGroup = struct {
         var result = group;
         result.items = items;
         result.reset();
+        return result;
+    }
+
+    /// 返回使用指定样式列表的副本，保留当前交互状态。
+    pub fn withStyles(self: ButtonGroup, styles: []const Button.Style) ButtonGroup {
+        var result = self;
+        result.styles = styles;
         return result;
     }
 
