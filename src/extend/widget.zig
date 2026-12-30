@@ -1384,8 +1384,8 @@ pub const ButtonGroup = struct {
 
     pub const ShowSelected = enum {
         always,
-        /// 仅在最近使用键盘或手柄时显示导航焦点。
-        navigation,
+        /// 触屏操作或鼠标悬停组内其他按钮时隐藏选中状态。
+        auto,
         never,
     };
 
@@ -1647,19 +1647,18 @@ pub const ButtonGroup = struct {
 
     /// 返回绘制状态，实际选中项见 selected。
     pub fn buttonState(self: ButtonGroup, index: usize) Button.State {
+        const hoveredIndex = self.hovered();
         const visible = switch (self.showSelected) {
             .always => true,
-            .navigation => switch (zhu.input.lastDevice) {
-                .keyboard, .gamepad => true,
-                .mouse, .touch => false,
-            },
+            .auto => zhu.input.lastDevice != .touch and
+                (hoveredIndex == null or hoveredIndex == index),
             .never => false,
         };
         return Button.resolveState(.{
             .disabled = self.isDisabled(index),
             .pressed = currentIndex(self.pressed) == index,
             .selected = visible and self.selected == index,
-            .hover = self.hovered() == index,
+            .hover = hoveredIndex == index,
         });
     }
 
