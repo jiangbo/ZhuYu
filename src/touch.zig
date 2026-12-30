@@ -40,6 +40,16 @@ pub const Point = struct {
         return camera.pixel.toLogic(self.start);
     }
 
+    /// 按压持续秒数，松手后以松手时间为准，取消时返回 null。
+    pub fn duration(self: Point) ?f32 {
+        const end = switch (self.state) {
+            .held => sk.time.now(),
+            .ended => self.endTime,
+            .cancelled => return null,
+        };
+        return @floatCast(sk.time.sec(sk.time.diff(end, self.startTime)));
+    }
+
     // 只认领本帧按下的触点，同帧松手仍可认领。
     pub fn canCapture(self: Point) bool {
         return self.began and !self.captured and self.state != .cancelled;
@@ -72,6 +82,17 @@ pub const Capture = struct {
     /// 查询有效触点是否仍按着，保留上次读取的帧号。
     pub fn held(self: Capture) bool {
         return if (self.get()) |point| point.state == .held else false;
+    }
+
+    /// 本次按压是否来自鼠标左键。
+    pub fn isMouse(self: Capture) bool {
+        return self.index == mouseIndex;
+    }
+
+    /// 查询按压持续秒数，触点取消或捕获失效时返回 null。
+    pub fn duration(self: Capture) ?f32 {
+        const point = self.get() orelse return null;
+        return point.duration();
     }
 
     /// 每帧读取同一次按压，松开和取消的触点仍可读取到帧末。
@@ -235,9 +256,7 @@ pub const gesture = struct {
         const dragged = session.kind == .drag or point.maxDistance2 >= limit * limit;
         const travel = point.raw.sub(point.start);
         const delta = travel.div(camera.pixel.scale());
-        const time = if (point.state == .ended) point.endTime else sk.time.now();
-        const ticks = sk.time.diff(time, point.startTime);
-        const elapsed: f32 = @floatCast(sk.time.sec(ticks));
+        const elapsed = point.duration().?;
 
         if (point.state == .ended) {
             const kind = session.kind;

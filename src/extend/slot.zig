@@ -590,6 +590,7 @@ pub const Panel = struct {
 
 pub const Owner = enum { bag, bar };
 pub const Slot = union(Owner) { bag: usize, bar: usize };
+pub const Press = struct { slot: Slot, mouse: bool, duration: f32 };
 
 pub const Event = union(enum) {
     /// 来源槽位和松手时的窗口逻辑坐标。
@@ -616,6 +617,7 @@ pub fn BagView(Bag: type) type {
     return struct {
         const Self = @This();
         const DragStack = struct { item: T, count: u64 };
+
         const Hit = union(enum) { slot: Slot, panel: Owner, ui };
         const DragState = union(enum) {
             panel: Owner,
@@ -960,6 +962,25 @@ pub fn BagView(Bag: type) type {
             return !self.busy() and self.updatedFrame == zhu.frameCount();
         }
 
+        /// 本帧仍按住槽位且尚未开始拖拽时返回按压信息，包括空槽位。
+        pub fn pressedSlot(self: Self) ?Press {
+            if (self.updatedFrame != zhu.frameCount() or self.drag.started) return null;
+            const press = self.drag.press orelse return null;
+            const state = self.dragState orelse return null;
+            if (state != .slot) return null;
+            return .{
+                .slot = state.slot.source,
+                .mouse = press.isMouse(),
+                .duration = press.duration() orelse return null,
+            };
+        }
+
+        /// 取消槽位或面板的按压和拖拽，触点保持捕获直到松手。
+        pub fn cancelDrag(self: *Self) void {
+            self.drag.reset();
+            self.dragState = null;
+        }
+
         /// 返回本帧取得鼠标悬停的槽位。交互期间返回 null。
         pub fn hover(self: Self) ?Slot {
             if (!self.idle()) return null;
@@ -1080,8 +1101,7 @@ pub fn BagView(Bag: type) type {
             const state = self.dragState orelse return;
             if (state.owner() != owner) return;
             if (state != .panel and self.drag.active()) zhu.mouse.block();
-            self.drag.reset();
-            self.dragState = null;
+            self.cancelDrag();
         }
     };
 }
