@@ -1449,6 +1449,9 @@ pub const ButtonGroup = struct {
         event: ?u16 = null, // 触发按钮的事件编号。
         clicked: ?usize = null, // 触发按钮的组内索引，包含导航确认和快捷键。
         changed: bool = false, // 本次更新前后的选中项是否不同。
+        /// 组内导航未能移动的方向，包括空组和不支持的轴。由宿主决定是否转移焦点。
+        /// 只比较方向导航前后的选中项，独立于同帧的悬停和按钮触发。
+        blocked: ?zhu.Direction = null,
 
         /// 无事件时返回 null，事件编号必须对应 E 的枚举成员。
         pub fn to(self: Result, E: type) ?E {
@@ -1459,11 +1462,12 @@ pub const ButtonGroup = struct {
 
     /// 同帧触发时，快捷键优先于导航确认和指针点击。
     pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) Result {
+        const nav = option.nav orelse Nav.none;
         const previousHover = self.hover;
         self.hover = null;
         if (self.items.len == 0) {
             self.pressed, self.touchPress = .{ null, null };
-            return .{};
+            return .{ .blocked = nav.direction() };
         }
         const previous = self.selected;
         var clicked = self.updateTouch(origin, option);
@@ -1491,9 +1495,9 @@ pub const ButtonGroup = struct {
             break;
         }
 
-        const nav = option.nav orelse Nav.none;
         const beforeNav = self.selected;
-        self.selectByNav(nav);
+        const direction = self.selectByNav(nav);
+        const blocked = if (self.selected == beforeNav) direction else null;
 
         if (nav.confirm) if (self.selected) |index| {
             if (!self.isDisabled(index)) clicked = index;
@@ -1510,6 +1514,7 @@ pub const ButtonGroup = struct {
             .event = if (clicked) |index| self.items[index].event else null,
             .clicked = clicked,
             .changed = self.selected != previous,
+            .blocked = blocked,
         };
     }
 
@@ -1672,30 +1677,33 @@ pub const ButtonGroup = struct {
         return index < self.disabled.capacity() and self.disabled.isSet(index);
     }
 
-    fn selectByNav(self: *ButtonGroup, nav: Nav) void {
+    // 返回本次尝试的方向。单列优先上下，顺序遍历时前后输入相互抵消。
+    fn selectByNav(self: *ButtonGroup, nav: Nav) ?zhu.Direction {
+        const direction = nav.direction() orelse return null;
         if (self.navigation == .spatial) {
             std.debug.assert(self.columns == 0);
-            const direction = nav.direction() orelse return;
-            const selected = self.selected orelse return self.move(1, false);
-            const origin = self.items[selected].shape.toRect();
-            var search = origin.search(direction);
-            for (self.items, 0..) |button, index| {
-                if (self.isDisabled(index)) continue;
-                if (search.consider(button.shape)) self.selected = index;
-            }
-            return;
-        }
-        if (self.columns == 0) {
+            if (self.selected) |selected| {
+                const origin = self.items[selected].shape.toRect();
+                var search = origin.search(direction);
+                for (self.items, 0..) |button, index| {
+                    if (self.isDisabled(index)) continue;
+                    if (search.consider(button.shape)) self.selected = index;
+                }
+            } else self.move(1, false);
+        } else if (self.columns == 0) {
             const back = nav.up or nav.left;
             const next = nav.down or nav.right;
-            if (back != next) self.move(1, back);
-            return;
+            if (back == next) return null;
+            self.move(1, back);
+        } else if (self.columns > 1 and nav.left != nav.right) {
+            self.move(1, nav.left);
+        } else if (self.columns == 1 or self.columns < self.items.len) {
+            if (nav.up != nav.down) {
+                self.move(self.columns, nav.up);
+                return if (nav.up) .up else .down;
+            }
         }
-        if (self.columns > 1 and nav.left != nav.right) {
-            return self.move(1, nav.left);
-        }
-        const vertical = self.columns == 1 or self.columns < self.items.len;
-        if (vertical and nav.up != nav.down) self.move(self.columns, nav.up);
+        return direction;
     }
 
     // step 为 1 时按行遍历，为列数时按列遍历。
