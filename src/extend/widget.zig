@@ -1373,6 +1373,88 @@ pub const Nav = struct {
     }
 };
 
+/// 规则网格与纵向列表的局部几何计算，不含交互状态。
+pub const Grid = struct {
+    pub const Range = struct { start: usize, end: usize };
+
+    cell: Vector2,
+    gap: Vector2 = .zero,
+    columns: usize = 1,
+    count: usize = 0,
+
+    fn step(self: Grid) Vector2 {
+        std.debug.assert(self.cell.x > 0 and self.cell.y > 0);
+        std.debug.assert(self.gap.x >= 0 and self.gap.y >= 0 and self.columns > 0);
+        return self.cell.add(self.gap);
+    }
+
+    fn rowCount(self: Grid) usize {
+        std.debug.assert(self.columns > 0);
+        return if (self.count == 0) 0 else 1 + (self.count - 1) / self.columns;
+    }
+
+    /// 返回第 index 格矩形。origin 传 .zero 得局部坐标，传内容原点得窗口坐标。
+    pub fn rect(self: Grid, origin: Vector2, index: usize) Rect {
+        std.debug.assert(index < self.count);
+        const stride = self.step();
+        const col: f32 = @floatFromInt(index % self.columns);
+        const row: f32 = @floatFromInt(index / self.columns);
+        return .init(origin.add(stride.mul(.xy(col, row))), self.cell);
+    }
+
+    /// 返回紧凑包围尺寸，空集合返回 .zero，末尾不含额外间距。
+    pub fn size(self: Grid) Vector2 {
+        if (self.count == 0) return .zero;
+        const cols: f32 = @floatFromInt(@min(self.count, self.columns));
+        const rows: f32 = @floatFromInt(self.rowCount());
+        return self.step().mul(.xy(cols, rows)).sub(self.gap);
+    }
+
+    /// 返回 pos 命中的格子索引；落在间隙、越界或超出 count 返回 null。
+    pub fn hit(self: Grid, origin: Vector2, pos: Vector2) ?usize {
+        if (self.count == 0) return null;
+        const local = pos.sub(origin);
+        if (local.x < 0 or local.y < 0) return null;
+        const s = self.step();
+        const colF = @floor(local.x / s.x);
+        const rowF = @floor(local.y / s.y);
+        if (colF >= @as(f32, @floatFromInt(self.columns))) return null;
+        if (local.x - colF * s.x >= self.cell.x) return null;
+        if (local.y - rowF * s.y >= self.cell.y) return null;
+        const rows = self.rowCount();
+        if (rowF >= @as(f32, @floatFromInt(rows))) return null;
+        const col: usize = @intFromFloat(colF);
+        const row: usize = @intFromFloat(rowF);
+        const start = row * self.columns;
+        return if (col < self.count - start) start + col else null;
+    }
+
+    /// 返回与 area 纵向相交的左闭右开索引区间，横向不交时返回空区间。
+    pub fn visibleRange(self: Grid, origin: Vector2, area: Rect) Range {
+        const empty: Range = .{ .start = 0, .end = 0 };
+        if (self.count == 0 or area.size.x <= 0 or area.size.y <= 0) return empty;
+        const totalSize = self.size();
+        if (origin.x + totalSize.x <= area.min.x) return empty;
+        if (origin.x >= area.max().x) return empty;
+
+        const bottom = area.max().y - origin.y;
+        if (bottom <= 0) return empty;
+
+        const stride = self.step().y;
+        const rows = self.rowCount();
+        const limit: f32 = @floatFromInt(rows);
+        // 视口顶边落在行间隙时，从下一行开始。
+        const top = @max(0, area.min.y - origin.y);
+        const first = @floor((top + self.gap.y) / stride);
+        const after = @min(limit, @ceil(bottom / stride));
+        if (first >= after) return empty;
+        const start = @as(usize, @intFromFloat(first)) * self.columns;
+        var end = self.count;
+        if (after < limit) end = @as(usize, @intFromFloat(after)) * self.columns;
+        return .{ .start = start, .end = end };
+    }
+};
+
 /// 可嵌入面板的按钮组，原点由宿主提供，不读取默认导航按键。
 pub const ButtonGroup = struct {
     pub const Navigation = enum {
@@ -1401,6 +1483,8 @@ pub const ButtonGroup = struct {
     };
 
     items: []const Button = &.{},
+    /// 规则网格/列表模式，与 items 互斥。非空时导航列数使用 grid.columns。
+    grid: ?Grid = null,
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
     styles: []const Button.Style = &.{.default},
     /// 顺序导航时，0 表示四向遍历，1 表示仅上下，单行多列仅左右。
@@ -1441,10 +1525,31 @@ pub const ButtonGroup = struct {
 
     // 选择第一个可用项，并清除点击交互状态。
     pub fn reset(self: *ButtonGroup) void {
+        std.debug.assert(self.items.len == 0 or self.grid == null);
         self.hover = null;
         self.selected = null;
         self.move(1, false);
         self.pressed, self.touchPress = .{ null, null };
+    }
+
+    /// 设置网格数量并重置交互，保留已配置的禁用项。
+    pub fn resetCount(self: *ButtonGroup, count: usize) void {
+        self.grid.?.count = count;
+        self.reset();
+    }
+
+    pub fn itemCount(self: ButtonGroup) usize {
+        return if (self.grid) |grid| grid.count else self.items.len;
+    }
+
+    /// 返回指定原点下的项目形状，不包含样式的绘制偏移。
+    pub fn itemShape(self: ButtonGroup, origin: Vector2, index: usize) zhu.Shape {
+        if (self.grid) |grid| return .{ .rect = grid.rect(origin, index) };
+        return self.items[index].shape.offset(origin);
+    }
+
+    fn navColumns(self: ButtonGroup) usize {
+        return if (self.grid) |grid| grid.columns else self.columns;
     }
 
     /// 只消费首个可用按钮的快捷键，返回按钮索引，不执行点击反馈。
@@ -1473,38 +1578,18 @@ pub const ButtonGroup = struct {
 
     /// 同帧触发时，快捷键优先于导航确认和指针点击。
     pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) Result {
+        std.debug.assert(self.items.len == 0 or self.grid == null);
         const nav = option.nav orelse Nav.none;
         const previousHover = self.hover;
         self.hover = null;
-        if (self.items.len == 0) {
+        if (self.itemCount() == 0) {
             self.pressed, self.touchPress = .{ null, null };
             return .{ .blocked = nav.direction() };
         }
         const previous = self.selected;
         var clicked = self.updateTouch(origin, option);
         const touchBusy = self.pressed != null or clicked != null;
-        var entered = false;
-
-        for (self.items, 0..) |button, index| {
-            const area = clipped(button.shape, origin, option.clip);
-            if (!zhu.mouse.takeHover(area)) continue;
-            if (zhu.input.lastDevice != .mouse) break;
-            if (self.isDisabled(index)) {
-                zhu.mouse.style(.disabled);
-                break;
-            }
-            zhu.mouse.style(button.cursor);
-            const frame = zhu.frameCount();
-            self.hover = .{ .index = index, .frame = frame };
-            if (zhu.mouse.moved and !touchBusy) {
-                if (self.selectOnHover) self.selected = index;
-                entered = if (previousHover) |last|
-                    last.index != index or last.frame +% 1 != frame
-                else
-                    true;
-            }
-            break;
-        }
+        const entered = self.updateHover(origin, option.clip, previousHover, touchBusy);
 
         const beforeNav = self.selected;
         const direction = self.selectByNav(nav);
@@ -1515,23 +1600,53 @@ pub const ButtonGroup = struct {
         };
         if (self.takeShortcut()) |index| clicked = index;
 
+        var event: ?u16 = null;
         if (clicked) |index| {
             self.selected = index;
+            if (self.grid == null) event = self.items[index].event;
             if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
         } else if (entered or self.selected != beforeNav) {
             if (self.hoverSound) |sound| zhu.sound.playPath(sound.toPath());
         }
         return .{
-            .event = if (clicked) |index| self.items[index].event else null,
+            .event = event,
             .clicked = clicked,
             .changed = self.selected != previous,
             .blocked = blocked,
         };
     }
 
+    fn updateHover(
+        self: *ButtonGroup,
+        origin: Vector2,
+        clip: ?Rect,
+        previousHover: ?Mark,
+        touchBusy: bool,
+    ) bool {
+        const index = self.hit(origin, clip, zhu.mouse.pos) orelse return false;
+        if (!zhu.mouse.takeHover(self.itemShape(origin, index))) return false;
+        if (zhu.input.lastDevice != .mouse) return false;
+        if (self.isDisabled(index)) {
+            zhu.mouse.style(.disabled);
+            return false;
+        }
+        zhu.mouse.style(if (self.grid != null) .pointer else self.items[index].cursor);
+        const frame = zhu.frameCount();
+        self.hover = .{ .index = index, .frame = frame };
+        if (!zhu.mouse.moved or touchBusy) return false;
+        if (self.selectOnHover) self.selected = index;
+        return if (previousHover) |last|
+            last.index != index or last.frame +% 1 != frame
+        else
+            true;
+    }
+
     fn hit(self: ButtonGroup, origin: Vector2, clip: ?Rect, pos: Vector2) ?usize {
+        if (!insideClip(pos, clip)) return null;
+        if (self.grid) |grid| return grid.hit(origin, pos);
+        const local = pos.sub(origin);
         for (self.items, 0..) |button, i| {
-            if (clipped(button.shape, origin, clip).contains(pos)) return i;
+            if (button.shape.contains(local)) return i;
         }
         return null;
     }
@@ -1589,10 +1704,16 @@ pub const ButtonGroup = struct {
         clip: ?Rect,
         input: Press,
     ) ?usize {
-        if (index >= self.items.len or self.isDisabled(index)) return null;
-        const button = self.items[index];
-        const trigger = button.trigger orelse self.trigger;
-        const inside = clipped(button.shape, origin, clip).contains(input.pos);
+        if (index >= self.itemCount() or self.isDisabled(index)) return null;
+        var trigger = self.trigger;
+        var inside: bool = undefined;
+        if (self.grid != null) {
+            inside = self.hit(origin, clip, input.pos) == index;
+        } else {
+            const button = self.items[index];
+            trigger = button.trigger orelse self.trigger;
+            inside = clipped(button.shape, origin, clip).contains(input.pos);
+        }
         if (inside and (input.phase == .began or input.phase == .held)) {
             self.pressed = .{ .index = index, .frame = zhu.frameCount() };
         }
@@ -1610,11 +1731,12 @@ pub const ButtonGroup = struct {
     }
 
     pub fn drawImage(self: ButtonGroup, origin: Vector2) void {
-        for (self.items, 0..) |button, index| {
-            button.drawImage(origin, self.stateStyle(index));
+        for (0..self.itemCount()) |index| {
+            self.stateStyle(index).drawImage(self.itemShape(origin, index));
         }
     }
 
+    /// 仅绘制按钮自带的文字，网格的动态文字由宿主调用 drawLabel 绘制。
     pub fn drawText(self: ButtonGroup, origin: Vector2) void {
         for (self.items, 0..) |button, index| {
             button.drawText(origin, self.stateStyle(index));
@@ -1627,7 +1749,7 @@ pub const ButtonGroup = struct {
         index: usize,
         value: []const u8,
     ) void {
-        const shape = self.items[index].shape.offset(origin);
+        const shape = self.itemShape(origin, index);
         self.stateStyle(index).drawText(shape, value);
     }
 
@@ -1658,7 +1780,7 @@ pub const ButtonGroup = struct {
 
     /// 按按钮索引取得整套样式，供调用方自行选择绘制状态。
     pub fn buttonStyle(self: ButtonGroup, index: usize) *const Button.Style {
-        return &self.styles[self.items[index].style];
+        return &self.styles[if (self.grid != null) 0 else self.items[index].style];
     }
 
     /// 返回绘制状态，实际选中项见 selected。
@@ -1691,8 +1813,9 @@ pub const ButtonGroup = struct {
     // 返回本次尝试的方向。单列优先上下，顺序遍历时前后输入相互抵消。
     fn selectByNav(self: *ButtonGroup, nav: Nav) ?zhu.Direction {
         const direction = nav.direction() orelse return null;
+        const columns = self.navColumns();
         if (self.navigation == .spatial) {
-            std.debug.assert(self.columns == 0);
+            std.debug.assert(self.grid == null and columns == 0);
             if (self.selected) |selected| {
                 const origin = self.items[selected].shape.toRect();
                 var search = origin.search(direction);
@@ -1701,16 +1824,16 @@ pub const ButtonGroup = struct {
                     if (search.consider(button.shape)) self.selected = index;
                 }
             } else self.move(1, false);
-        } else if (self.columns == 0) {
+        } else if (columns == 0) {
             const back = nav.up or nav.left;
             const next = nav.down or nav.right;
             if (back == next) return null;
             self.move(1, back);
-        } else if (self.columns > 1 and nav.left != nav.right) {
+        } else if (columns > 1 and nav.left != nav.right) {
             self.move(1, nav.left);
-        } else if (self.columns == 1 or self.columns < self.items.len) {
+        } else if (columns == 1 or columns < self.itemCount()) {
             if (nav.up != nav.down) {
-                self.move(self.columns, nav.up);
+                self.move(columns, nav.up);
                 return if (nav.up) .up else .down;
             }
         }
@@ -1721,12 +1844,13 @@ pub const ButtonGroup = struct {
     fn move(self: *ButtonGroup, step: usize, back: bool) void {
         // 初次选择可搜索全组，已有焦点时才限制行列。
         const bounded = self.navigation == .clamp and self.selected != null;
+        const columns = self.navColumns();
         var from = self.selected;
-        for (0..self.items.len) |_| {
+        for (0..self.itemCount()) |_| {
             const index = self.nextIndex(from, step, back) orelse return;
-            if (bounded and self.columns > 1) {
+            if (bounded and columns > 1) {
                 const start = self.selected.?;
-                if (step == 1 and index / self.columns != start / self.columns) return;
+                if (step == 1 and index / columns != start / columns) return;
                 if (step > 1 and index % step != start % step) return;
             }
             from = index;
@@ -1737,7 +1861,7 @@ pub const ButtonGroup = struct {
     }
 
     fn nextIndex(self: ButtonGroup, from: ?usize, step: usize, back: bool) ?usize {
-        const count = self.items.len;
+        const count = self.itemCount();
         // 按列遍历时，最后一项位于最后一个完整行的末尾。
         const last = count - count % step - 1;
         const start = if (back) last else 0;
