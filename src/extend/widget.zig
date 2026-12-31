@@ -576,7 +576,7 @@ var activeInput: ?*const anyopaque = null;
 const TextInputStyle = struct {
     paint: Paint = .{},
     focusBorder: ?Color = null,
-    padding: Vector2 = .zero,
+    padding: f32 = 0, // 水平内边距，文字和光标各自垂直居中。
     rightPadding: ?f32 = null,
     option: text.Option = .{},
     cursorHeight: ?f32 = null, // 默认使用文字行高。
@@ -587,7 +587,7 @@ const TextInputStyle = struct {
             .border = .{ .color = steel },
         },
         .focusBorder = teal,
-        .padding = .all(4),
+        .padding = 4,
     };
 };
 
@@ -700,14 +700,17 @@ pub fn TextInputN(comptime capacity: usize) type {
             option.max = std.math.floatMax(f32);
             option.count = std.math.maxInt(usize);
             const width = text.measure(str, option).x;
-            const right = style.rightPadding orelse @max(1, style.padding.x);
-            const available = box.size.x - style.padding.x - right;
+            const right = style.rightPadding orelse @max(1, style.padding);
+            const available = box.size.x - style.padding - right;
             const scroll = @max(0, width + option.offset.x - available);
-            const pos = box.min.add(style.padding).addX(-scroll);
+            const lineHeight = text.lineHeight(option);
+            const top = (box.size.y - lineHeight) * 0.5;
+            const pos = box.min.add(.xy(style.padding - scroll, top));
             text.draw(str, pos, option);
             if (self.focused()) {
-                const end = pos.add(option.offset).addX(width);
-                const height = style.cursorHeight orelse text.lineHeight(option);
+                const height = style.cursorHeight orelse lineHeight;
+                const cursorTop = (lineHeight - height) * 0.5;
+                const end = pos.add(option.offset).add(.xy(width, cursorTop));
                 zhu.window.setTextInputRect(.init(end, .xy(1, height)));
                 batch.drawLine(end, end.addY(height), .{ .color = option.color });
             }
