@@ -1224,6 +1224,11 @@ pub const Nav = struct {
             return result;
         }
 
+        /// 按当前绑定单独查询一项，不抵消相反方向的输入。
+        pub fn triggered(self: Bindings, nav: zhu.action.Nav, trigger: Trigger) bool {
+            return self.query(nav, Query.fromTrigger(trigger));
+        }
+
         fn query(self: Bindings, nav: zhu.action.Nav, mode: Query) bool {
             const custom = switch (nav) {
                 inline else => |item| @field(self, @tagName(item)),
@@ -1299,6 +1304,13 @@ pub const Nav = struct {
         return Bindings.read(.{}, trigger);
     }
 
+    /// 只保留四个方向，过滤确认和取消。
+    pub fn directions(self: Nav) Nav {
+        var nav = self;
+        nav.confirm, nav.cancel = .{ false, false };
+        return nav;
+    }
+
     /// 过滤上下方向，保留左右、确认和取消。
     pub fn horizontal(self: Nav) Nav {
         var nav = self;
@@ -1325,6 +1337,7 @@ pub const Nav = struct {
             active: T,
 
             /// 只有获得焦点的目标接收导航输入。
+            /// target 限定为编译期常量，防止误传运行时焦点变量。
             pub fn get(self: @This(), comptime target: T) Nav {
                 return if (self.active == target) self.nav else .none;
             }
@@ -1349,7 +1362,7 @@ pub const Nav = struct {
 
     /// 单独读取一项导航输入，触发时机可与其他项不同。
     pub fn triggered(nav: zhu.action.Nav, trigger: Trigger) bool {
-        return Bindings.query(.{}, nav, Query.fromTrigger(trigger));
+        return Bindings.triggered(.{}, nav, trigger);
     }
 };
 
