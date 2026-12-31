@@ -453,6 +453,20 @@ pub const Rect = extern struct {
             other.min.x >= self.min.x and other.min.y >= self.min.y;
     }
 
+    pub const Difference = struct {
+        outer: Rect,
+        excluded: Rect,
+
+        pub fn contains(self: Difference, point: Vector2) bool {
+            return self.outer.contains(point) and !self.excluded.contains(point);
+        }
+    };
+
+    /// 返回当前矩形扣除另一个矩形后的区域，被扣除矩形的边界也排除在外。
+    pub fn exclude(self: Rect, rect: Rect) Difference {
+        return .{ .outer = self, .excluded = rect };
+    }
+
     pub fn closestPoint(self: Rect, point: Vector2) Vector2 {
         return point.clamp(self.min, self.max());
     }
