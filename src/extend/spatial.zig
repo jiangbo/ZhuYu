@@ -84,11 +84,13 @@ pub const Grid = struct {
         return Vector2.xy(x, y).scale(@floatFromInt(self.cellSide));
     }
 
-    pub fn indexToWorld(self: Grid, index: usize) Vector2 {
+    pub fn indexToCell(self: Grid, index: usize) Cell {
         const width: usize = @intCast(self.width);
-        const x: f32 = @floatFromInt(index % width);
-        const y: f32 = @floatFromInt(index / width);
-        return Vector2.xy(x, y).scale(@floatFromInt(self.cellSide));
+        return .xy(@intCast(index % width), @intCast(index / width));
+    }
+
+    pub fn indexToWorld(self: Grid, index: usize) Vector2 {
+        return self.cellToWorld(self.indexToCell(index));
     }
 
     pub fn indexToRect(self: Grid, index: usize) Rect {
