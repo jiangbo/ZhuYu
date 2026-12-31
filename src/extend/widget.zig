@@ -390,6 +390,8 @@ pub const Button = struct {
     shortcut: ?Binding = null,
     cursor: zhu.mouse.Style = .pointer,
     trigger: Trigger = .release,
+    /// 悬停（含禁用项）或按住时屏蔽后续鼠标输入，包括其他按键和滚轮。
+    blockMouse: bool = true,
     label: text.Ref = .empty,
     /// 供调用方在悬停时读取，按钮不会自动绘制。
     hint: text.Ref = .empty,
@@ -417,9 +419,13 @@ pub const Button = struct {
         if (self.disabled) {
             self.click = .{};
             self.hoverFrame = null;
-            if (takeHover(area)) zhu.mouse.style(.disabled);
+            const over = takeHover(area);
             if (option.press == null) {
                 while (touch.captureIn(area) != null) {}
+            }
+            if (over) {
+                zhu.mouse.style(.disabled);
+                if (self.blockMouse) zhu.mouse.block();
             }
             return false;
         }
@@ -431,6 +437,7 @@ pub const Button = struct {
         const previous = self.hoverFrame;
         self.hoverFrame = takeHoverFrame(area, self.cursor);
         const shortcut = if (self.shortcut) |binding| binding.takePressed() else false;
+        if (self.blockMouse and (self.hovered() or self.pressed())) zhu.mouse.block();
         if (shortcut or clicked) {
             if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
             return true;
@@ -1572,6 +1579,8 @@ pub const ButtonGroup = struct {
     /// 鼠标移到可用按钮上时同步选中该项。
     selectOnHover: bool = true,
     trigger: Trigger = .release,
+    /// 悬停（含禁用项）或按住时屏蔽后续鼠标输入，包括其他按键和滚轮。
+    blockMouse: bool = true,
     /// 鼠标移入可用按钮或导航切换选中项时播放。
     hoverSound: ?zhu.audio.Ref = null,
     clickSound: ?zhu.audio.Ref = null,
@@ -1663,16 +1672,16 @@ pub const ButtonGroup = struct {
     pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) Result {
         std.debug.assert(self.items.len == 0 or self.grid.count == 0);
         const nav = option.nav orelse Nav.none;
-        const previousHover = self.hover;
-        self.hover = null;
         if (self.itemCount() == 0) {
+            self.hover = null;
             self.pressed, self.touchPress = .{ null, null };
             return .{ .blocked = nav.direction() };
         }
         const previous = self.selected;
         var clicked = self.updateTouch(origin, option);
         const touchBusy = self.pressed != null or clicked != null;
-        const entered = self.updateHover(origin, option.clip, previousHover, touchBusy);
+        const hoverIndex = self.takeHoverIndex(origin, option.clip);
+        const entered = self.updateHover(hoverIndex, touchBusy);
 
         const beforeNav = self.selected;
         const direction = self.selectByNav(nav);
@@ -1682,6 +1691,9 @@ pub const ButtonGroup = struct {
             if (!self.isDisabled(index)) clicked = index;
         };
         if (self.takeShortcut()) |index| clicked = index;
+        if (self.blockMouse and (hoverIndex != null or self.pressed != null)) {
+            zhu.mouse.block();
+        }
 
         var event: ?u16 = null;
         if (clicked) |index| {
@@ -1699,15 +1711,16 @@ pub const ButtonGroup = struct {
         };
     }
 
-    fn updateHover(
-        self: *ButtonGroup,
-        origin: Vector2,
-        clip: ?Rect,
-        previousHover: ?Mark,
-        touchBusy: bool,
-    ) bool {
-        const index = self.hit(origin, clip, zhu.mouse.pos) orelse return false;
-        if (!takeHover(self.itemShape(origin, index))) return false;
+    fn takeHoverIndex(self: ButtonGroup, origin: Vector2, clip: ?Rect) ?usize {
+        const index = self.hit(origin, clip, zhu.mouse.pos) orelse return null;
+        if (!takeHover(self.itemShape(origin, index))) return null;
+        return index;
+    }
+
+    fn updateHover(self: *ButtonGroup, hoverIndex: ?usize, touchBusy: bool) bool {
+        const previousHover = self.hover;
+        self.hover = null;
+        const index = hoverIndex orelse return false;
         if (self.isDisabled(index)) {
             zhu.mouse.style(.disabled);
             return false;
