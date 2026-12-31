@@ -113,10 +113,12 @@ pub const gamepad = window.gamepad;
 
 pub const touch = struct {
     pub const Point = touchMod.Point;
+    pub const Press = touchMod.Press;
     pub const Capture = touchMod.Capture;
     pub const State = touchMod.State;
     pub const points = touchMod.points;
     pub const capture = touchMod.capture;
+    pub const captureIn = touchMod.captureIn;
     pub const block = touchMod.block;
     pub const query = touchMod.query;
     pub const anyReleased = touchMod.anyReleased;

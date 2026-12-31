@@ -40,6 +40,16 @@ pub const Point = struct {
         return camera.pixel.toLogic(self.start);
     }
 
+    /// 返回本帧的逻辑坐标按压快照，取消时返回 .none。
+    pub fn press(self: Point) Press {
+        if (self.state == .cancelled) return .{};
+        return .{
+            .phase = Press.phaseOf(self.began, self.state == .ended),
+            .start = self.startPosition(),
+            .pos = self.pos,
+        };
+    }
+
     /// 按压持续秒数，松手后以松手时间为准，取消时返回 null。
     pub fn duration(self: Point) ?f32 {
         const end = switch (self.state) {
@@ -59,6 +69,33 @@ pub const Point = struct {
         self.raw = raw;
         const distance2 = raw.sub(self.start).length2();
         self.maxDistance2 = @max(self.maxDistance2, distance2);
+    }
+};
+
+/// 单个触点的本帧按压。start 和 pos 均为窗口逻辑坐标。
+pub const Press = struct {
+    pub const Phase = enum { none, began, held, released, tap };
+
+    phase: Phase = .none,
+    start: Vector2 = .zero,
+    pos: Vector2 = .zero,
+
+    /// 同帧按下并松开为 tap。取消或无输入时由调用方使用 .none。
+    pub fn phaseOf(started: bool, ended: bool) Phase {
+        if (started) return if (ended) .tap else .began;
+        return if (ended) .released else .held;
+    }
+
+    pub fn began(self: Press) bool {
+        return self.phase == .began or self.phase == .tap;
+    }
+
+    pub fn down(self: Press) bool {
+        return self.phase == .began or self.phase == .held;
+    }
+
+    pub fn released(self: Press) bool {
+        return self.phase == .released or self.phase == .tap;
     }
 };
 
@@ -319,6 +356,18 @@ pub fn capture(index: usize) ?Capture {
     const point = &(slots[index] orelse return null);
     if (!point.canCapture()) return null;
     return claim(index);
+}
+
+/// 认领按下位置在区域内的首个可用新触点，包含鼠标左键和同帧点击。
+pub fn captureIn(area: anytype) ?Capture {
+    std.debug.assert(!camera.drawing);
+    const active = if (window.mouse.blocked) slots[0..mouseIndex] else &slots;
+    for (active, 0..) |slot, index| {
+        const point = slot orelse continue;
+        if (!point.canCapture()) continue;
+        if (area.contains(point.startPosition())) return claim(index);
+    }
+    return null;
 }
 
 /// 认领本帧剩余的新触点（含鼠标左键），保留已有捕获。

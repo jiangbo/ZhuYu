@@ -367,7 +367,7 @@ pub const Button = struct {
 
     pub const Option = struct {
         /// null 自行捕获，传入 Scroll.press() 时由滚动区管理触点。
-        press: ?Press = null,
+        press: ?touch.Press = null,
         /// 窗口逻辑坐标中的指针裁剪区，不影响快捷键。
         clip: ?Rect = null,
     };
@@ -380,7 +380,7 @@ pub const Button = struct {
             self.hoverFrame = null;
             if (takeHover(area)) zhu.mouse.style(.disabled);
             if (option.press == null) {
-                while (capturePress(area) != null) {}
+                while (touch.captureIn(area) != null) {}
             }
             return false;
         }
@@ -476,50 +476,12 @@ fn takeHoverFrame(area: anytype, style: zhu.mouse.Style) ?u64 {
     return zhu.frameCount();
 }
 
-// 用按下时的位置命中，避免从区域外滑进来的触点触发按钮。
-fn capturePress(area: anytype) ?touch.Capture {
-    for (touch.points(), 0..) |slot, index| {
-        const point = slot orelse continue;
-        if (!point.canCapture()) continue;
-        const contains = area.contains(point.startPosition());
-        if (contains) if (touch.capture(index)) |cap| return cap;
-    }
-    return null;
+fn clickTriggered(input: touch.Press, trigger: Trigger, inside: bool) bool {
+    return switch (trigger) {
+        .press => input.began(),
+        .release => inside and input.released(),
+    };
 }
-
-/// 外部控件提供的本帧按压，坐标为窗口逻辑坐标。
-pub const Press = struct {
-    pub const Phase = enum { none, began, held, released, tap };
-
-    phase: Phase = .none,
-    start: Vector2 = .zero,
-    pos: Vector2 = .zero,
-
-    fn fromPoint(point: *const touch.Point) Press {
-        if (point.state == .cancelled) return .{};
-        return .{
-            .phase = phaseOf(point.began, point.state == .ended),
-            .start = point.startPosition(),
-            .pos = point.pos,
-        };
-    }
-
-    fn down(self: Press, inside: bool) bool {
-        return inside and (self.phase == .began or self.phase == .held);
-    }
-
-    fn triggered(self: Press, trigger: Trigger, inside: bool) bool {
-        return switch (trigger) {
-            .press => self.phase == .began or self.phase == .tap,
-            .release => inside and (self.phase == .released or self.phase == .tap),
-        };
-    }
-
-    fn phaseOf(began: bool, ended: bool) Phase {
-        if (began) return if (ended) .tap else .began;
-        return if (ended) .released else .held;
-    }
-};
 
 // 捕获可以延续到下一帧，按压反馈只使用本帧的采样。
 fn pressedThisFrame(capture: ?touch.Capture) bool {
@@ -532,7 +494,7 @@ pub const Click = struct {
     pub const Option = struct {
         trigger: Trigger = .release,
         /// null 自行捕获。外部接管时每帧传入同一来源的按压，.none 取消跟踪。
-        press: ?Press = null,
+        press: ?touch.Press = null,
     };
 
     press: union(enum) { none, capture: touch.Capture, frame: u64 } = .none,
@@ -560,22 +522,22 @@ pub const Click = struct {
                 if (point.state != .cancelled and area.contains(point.pos)) {
                     // 同帧再次读取已捕获的触点时，不能重复触发按下。
                     if (point.began) return false;
-                    return self.apply(Press.fromPoint(point), option.trigger, true);
+                    return self.apply(point.press(), option.trigger, true);
                 }
             }
         }
 
         // 旧触点失效或滑出后，仍可认领本帧新按下的触点。
         self.press = .none;
-        var capture = capturePress(area) orelse return false;
-        const input = Press.fromPoint(capture.update().?);
+        var capture = touch.captureIn(area) orelse return false;
+        const input = capture.update().?.press();
         self.press = .{ .capture = capture };
         return self.apply(input, option.trigger, area.contains(input.pos));
     }
 
-    fn apply(self: *Click, input: Press, trigger: Trigger, inside: bool) bool {
-        if (!input.down(inside)) self.press = .none;
-        return input.triggered(trigger, inside);
+    fn apply(self: *Click, input: touch.Press, trigger: Trigger, inside: bool) bool {
+        if (!inside or !input.down()) self.press = .none;
+        return clickTriggered(input, trigger, inside);
     }
 
     /// 本帧更新后触点仍按着，且该次点击尚未失效。
@@ -753,7 +715,7 @@ pub const Drag = struct {
         var current = if (self.press) |*press| press.update() else null;
         if (current == null) {
             self.reset();
-            self.press = capturePress(area) orelse return null;
+            self.press = touch.captureIn(area) orelse return null;
             current = self.press.?.update();
         }
 
@@ -993,10 +955,10 @@ pub const Scroll = struct {
     dragBar: bool = false, // 当前拖拽是否作用于滚动条。
     barHoverFrame: ?u64 = null,
     pressFrame: u64 = 0,
-    pressPhase: Press.Phase = .none,
+    pressPhase: touch.Press.Phase = .none,
 
     /// 返回内容区本帧的按压。未更新、拖动、操作滚动条或取消时返回 .none。
-    pub fn press(self: *const Scroll) Press {
+    pub fn press(self: *const Scroll) touch.Press {
         if (self.pressPhase == .none) return .{};
         if (self.pressFrame != zhu.frameCount()) return .{};
         const pos = self.drag.position;
@@ -1077,7 +1039,7 @@ pub const Scroll = struct {
             self.drag.reset();
             // 有可拖动的轨道时，先让它认领按下的触点。
             const barPress = if (bar) |b|
-                capturePress(clipped(b.track, origin, clip))
+                touch.captureIn(clipped(b.track, origin, clip))
             else
                 null;
             self.drag.press = barPress;
@@ -1094,7 +1056,7 @@ pub const Scroll = struct {
 
         if (event == .held or event == .release) {
             if (area.contains(self.drag.position)) {
-                self.pressPhase = Press.phaseOf(starting, event == .release);
+                self.pressPhase = touch.Press.phaseOf(starting, event == .release);
             }
             return;
         }
@@ -1526,7 +1488,7 @@ pub const ButtonGroup = struct {
     pub const Option = struct {
         nav: ?Nav = null, // 由接收方决定默认导航。
         // null 自行认领触点，外部传入 .none 时取消按压。
-        press: ?Press = null,
+        press: ?touch.Press = null,
         clip: ?Rect = null, // 窗口逻辑坐标中的鼠标和触摸裁剪区。
     };
 
@@ -1719,7 +1681,7 @@ pub const ButtonGroup = struct {
         var clicked: ?usize = null;
         if (self.touchPress) |*capture| {
             if (capture.update()) |point| {
-                const input = Press.fromPoint(point);
+                const input = point.press();
                 clicked = self.applyPress(previous.?.index, origin, clip, input);
             }
             if (self.pressed == null) self.touchPress = null;
@@ -1730,7 +1692,7 @@ pub const ButtonGroup = struct {
         for (touch.points(), 0..) |slot, slotIndex| {
             const point = slot orelse continue;
             if (!point.canCapture()) continue;
-            const input = Press.fromPoint(&point);
+            const input = point.press();
             const index = self.hit(origin, clip, input.start) orelse continue;
             const disabled = self.isDisabled(index);
             if (busy and !disabled) continue;
@@ -1749,7 +1711,7 @@ pub const ButtonGroup = struct {
         index: usize,
         origin: Vector2,
         clip: ?Rect,
-        input: Press,
+        input: touch.Press,
     ) ?usize {
         if (index >= self.itemCount() or self.isDisabled(index)) return null;
         var trigger = self.trigger;
@@ -1761,10 +1723,10 @@ pub const ButtonGroup = struct {
             trigger = button.trigger orelse self.trigger;
             inside = clipped(button.shape, origin, clip).contains(input.pos);
         }
-        if (input.down(inside)) {
+        if (inside and input.down()) {
             self.pressed = .{ .index = index, .frame = zhu.frameCount() };
         }
-        return if (input.triggered(trigger, inside)) index else null;
+        return if (clickTriggered(input, trigger, inside)) index else null;
     }
 
     /// 先绘制所有背景，再绘制文字。
