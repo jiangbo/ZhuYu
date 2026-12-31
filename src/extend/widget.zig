@@ -1915,13 +1915,6 @@ pub const Menu = struct {
     navBindings: Nav.Bindings = .{},
     cancelEvent: ?u16 = null,
 
-    pub fn init(position: Vector2, menu: Menu) Menu {
-        var result = menu;
-        result.position = position;
-        result.reset();
-        return result;
-    }
-
     pub fn reset(self: *Menu) void {
         self.buttons.reset();
     }
