@@ -37,12 +37,22 @@ const Vector2 = zhu.Vector2;
 const Rect = zhu.Rect;
 const Color = zhu.Color;
 
-const dark = Color.rgb(17, 24, 39);
-const slate = Color.rgb(56, 70, 95);
-const steel = Color.rgb(110, 128, 158);
-const teal = Color.rgb(66, 213, 193);
-const periwinkle = Color.rgb(146, 173, 255);
-const amber = Color.rgb(255, 194, 106);
+/// 控件默认配色，供宿主绘制窗口和自定义内容时共用。
+pub const palette = struct {
+    pub const background = Color.rgb(15, 23, 42);
+    pub const panel = Color.rgb(30, 41, 59);
+    pub const control = Color.rgb(51, 65, 85);
+    pub const hover = Color.rgb(71, 85, 105);
+    pub const border = Color.rgb(100, 116, 139);
+    pub const disabled = Color.rgb(41, 53, 72);
+
+    pub const foreground = Color.rgb(241, 245, 249);
+    pub const muted = Color.rgb(148, 163, 184);
+
+    pub const accent = Color.rgb(45, 212, 191);
+    pub const accentHover = Color.rgb(94, 234, 212);
+    pub const accentPressed = Color.rgb(20, 184, 166);
+};
 
 /// 界面向宿主发出的关闭请求。返回 ?Close 时，null 表示本帧没有请求。
 pub const Close = enum { close };
@@ -93,6 +103,15 @@ pub const Panel = struct {
     size: Vector2 = .zero,
     paint: Paint = .{},
     radius: f32 = 0,
+
+    /// 使用默认背景和圆角，空配置仍为透明面板。
+    pub fn init(size: Vector2) Panel {
+        return .{
+            .size = size,
+            .paint = .{ .background = palette.panel },
+            .radius = 16,
+        };
+    }
 
     pub fn draw(self: Panel, origin: Vector2) void {
         const rect = Rect.init(origin.add(self.position), self.size);
@@ -319,26 +338,24 @@ pub const Button = struct {
         };
 
         pub const default: Style = .{
-            .paint = .{ .background = slate },
-            .hover = .{
-                .paint = .{ .background = periwinkle },
-                .textColor = dark,
-            },
+            .paint = .{ .background = palette.control },
+            .text = .{ .color = palette.foreground },
+            .hover = .{ .paint = .{ .background = palette.hover } },
             .selected = .{
-                .paint = .{ .background = teal },
-                .textColor = dark,
+                .paint = .{ .background = palette.accent },
+                .textColor = palette.background,
             },
             .selectedHover = .{
-                .paint = .{ .background = .rgb(128, 231, 215) },
-                .textColor = dark,
+                .paint = .{ .background = palette.accentHover },
+                .textColor = palette.background,
             },
             .pressed = .{
-                .paint = .{ .background = amber },
-                .textColor = dark,
+                .paint = .{ .background = palette.accentPressed },
+                .textColor = palette.background,
             },
             .disabled = .{
-                .paint = .{ .background = .rgb(41, 52, 71) },
-                .textColor = .rgb(160, 174, 192),
+                .paint = .{ .background = palette.disabled },
+                .textColor = palette.muted,
             },
         };
 
@@ -576,6 +593,7 @@ var activeInput: ?*const anyopaque = null;
 const TextInputStyle = struct {
     paint: Paint = .{},
     focusBorder: ?Color = null,
+    radius: f32 = 0,
     padding: f32 = 0, // 水平内边距，文字和光标各自垂直居中。
     rightPadding: ?f32 = null,
     option: text.Option = .{},
@@ -583,11 +601,13 @@ const TextInputStyle = struct {
 
     pub const default: TextInputStyle = .{
         .paint = .{
-            .background = dark,
-            .border = .{ .color = steel },
+            .background = palette.background,
+            .border = .{ .color = palette.border },
         },
-        .focusBorder = teal,
-        .padding = 4,
+        .focusBorder = palette.accent,
+        .radius = 8,
+        .padding = 12,
+        .option = .{ .color = palette.foreground },
     };
 };
 
@@ -688,7 +708,7 @@ pub fn TextInputN(comptime capacity: usize) type {
                     paint.border = border;
                 }
             }
-            paint.draw(.{ .rect = box }, null);
+            paint.draw(rectShape(box, style.radius), null);
 
             const clip = batch.clipRect(box) orelse return;
             const previous = batch.useScissor(clip);
@@ -784,13 +804,13 @@ pub const Slider = struct {
         knobRadius: f32 = 0,
 
         pub const default: Style = .{
-            .track = .{ .background = slate },
-            .fill = .{ .background = teal },
-            .knob = .{ .background = .rgb(226, 232, 240) },
-            .knobHover = .{ .background = periwinkle },
-            .knobPressed = .{ .background = amber },
+            .track = .{ .background = palette.control },
+            .fill = .{ .background = palette.accent },
+            .knob = .{ .background = palette.foreground },
+            .knobHover = .{ .background = palette.accentHover },
+            .knobPressed = .{ .background = palette.accentPressed },
             .trackRadius = 5,
-            .knobRadius = 5,
+            .knobRadius = std.math.floatMax(f32), // 按手柄短边取最大圆角。
         };
     };
 
@@ -944,10 +964,10 @@ pub const Scroll = struct {
             radius: f32 = 0,
 
             pub const default: Style = .{
-                .track = .{ .background = dark },
-                .thumb = .{ .background = steel },
-                .thumbHover = .{ .background = periwinkle },
-                .thumbPressed = .{ .background = amber },
+                .track = .{ .background = palette.background },
+                .thumb = .{ .background = palette.border },
+                .thumbHover = .{ .background = palette.accentHover },
+                .thumbPressed = .{ .background = palette.accentPressed },
                 .radius = 5,
             };
         };
@@ -1170,6 +1190,13 @@ pub const Tooltip = struct {
     spacing: f32 = 0, // 段间距，不影响段内换行。
     maxWidth: f32 = std.math.floatMax(f32), // 文字最大宽度，不含内边距。
     option: text.Option = .{},
+
+    pub const default: Tooltip = .{
+        .offset = .xy(12, 16),
+        .paint = .{ .background = palette.background },
+        .padding = .xy(12, 8),
+        .option = .{ .color = palette.foreground },
+    };
 
     pub fn draw(self: Tooltip, value: []const u8, anchor: Vector2) void {
         self.drawLines(&.{.{ .text = value, .option = self.option }}, anchor);
