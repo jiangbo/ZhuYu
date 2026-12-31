@@ -182,7 +182,7 @@ pub fn init(cmds: []Command, image: ?Image) void {
     whiteImage = circleImage.sub(rect.centerScale(0.25));
 }
 
-/// 开始记录本帧绘制。清屏规则见 beginTarget。
+/// 开始记录本帧绘制。清屏规则见 useTarget。
 pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
     // 必须先调用 batch.init 创建默认流水线。
     std.debug.assert(defaultPipeline.id != 0);
@@ -192,12 +192,13 @@ pub fn beginDraw(clearColor: ?Color, pass: RenderPass) void {
     commands.clearRetainingCapacity();
     flushed = false;
     viewState.camera = camera.main;
-    beginTarget(clearColor, pass);
+    useTarget(clearColor, pass);
 }
 
-/// 记录新的渲染通道。null 保留离屏目标的已有内容。
+/// 切换渲染目标并保留当前相机。即使目标相同也会开启新通道。
+/// 传入颜色时清屏，null 保留离屏目标的已有内容。
 /// 窗口和首次使用的离屏目标需传清屏颜色，调用方无需预乘 Alpha。
-pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
+pub fn useTarget(clearColor: ?Color, pass: RenderPass) void {
     std.debug.assert(clearColor != null or pass.target != null);
     endDrawCommand();
     currentPipeline = null;
@@ -212,7 +213,7 @@ pub fn beginTarget(clearColor: ?Color, pass: RenderPass) void {
 
 /// 结束当前通道，按记录顺序在不同纹理间复制等大的完整像素区域。
 /// 两端格式必须一致，分别支持 copy_src 和 copy_dst，且不能含透明裁边。
-/// 可以连续复制或直接 endDraw，继续绘制前须调用 beginTarget。
+/// 可以连续复制或直接 endDraw，继续绘制前须调用 useTarget。
 pub fn copyImage(src: Image, dst: Image) void {
     std.debug.assert(camera.drawing);
     std.debug.assert(src.size.equal(dst.size));
