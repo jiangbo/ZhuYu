@@ -383,7 +383,7 @@ pub const Button = struct {
     hoverFrame: ?u64 = null,
 
     pub const Option = struct {
-        /// null 自行捕获，传入 Scroll.press() 时由滚动区管理触点。
+        /// null 自行捕获，传入 Scroll.Content.press 时由滚动区管理触点。
         press: ?touch.Press = null,
         /// 窗口逻辑坐标中的指针裁剪区，不影响快捷键。
         clip: ?Rect = null,
@@ -762,6 +762,11 @@ pub const Drag = struct {
     }
 };
 
+pub const ClipOption = struct {
+    /// 窗口逻辑坐标中的父裁剪区，已捕获的拖拽可继续。
+    clip: ?Rect = null,
+};
+
 /// 水平或垂直滑块，支持鼠标左键与触摸拖拽。
 pub const Slider = struct {
     pub const Style = struct {
@@ -803,18 +808,9 @@ pub const Slider = struct {
     }
 
     /// 更新拖拽与悬停，返回本帧数值是否变化。
-    pub fn update(self: *Slider, origin: Vector2) bool {
-        return self.updateWithClip(origin, null);
-    }
-
-    /// 裁剪区使用窗口逻辑坐标，已捕获的拖拽可继续。
-    pub fn updateClipped(self: *Slider, origin: Vector2, clip: Rect) bool {
-        return self.updateWithClip(origin, clip);
-    }
-
-    fn updateWithClip(self: *Slider, origin: Vector2, clip: ?Rect) bool {
+    pub fn update(self: *Slider, origin: Vector2, option: ClipOption) bool {
         std.debug.assert(std.math.isFinite(self.step) and self.step >= 0);
-        const area = clipped(self, origin, clip);
+        const area = clipped(self, origin, option.clip);
         defer self.hoverFrame = takeHoverFrame(area, .grab);
         const active = self.drag.active();
         const knob = self.knobRect();
@@ -971,17 +967,22 @@ pub const Scroll = struct {
     dragOrigin: f32 = 0, // 按下时的初始滚动偏移。
     dragBar: bool = false, // 当前拖拽是否作用于滚动条。
     barHoverFrame: ?u64 = null,
-    pressFrame: u64 = 0,
-    pressPhase: touch.Press.Phase = .none,
 
-    /// 返回内容区本帧的按压。未更新、拖动、操作滚动条或取消时返回 .none。
-    pub fn press(self: *const Scroll) touch.Press {
-        if (self.pressPhase == .none) return .{};
-        if (self.pressFrame != zhu.frameCount()) return .{};
-        const pos = self.drag.position;
-        const start = pos.sub(self.drag.offset);
-        return .{ .phase = self.pressPhase, .start = start, .pos = pos };
-    }
+    /// 本帧更新后的内容坐标和输入。仅供本帧子控件更新使用。
+    pub const Content = struct {
+        origin: Vector2,
+        clip: Rect,
+        press: touch.Press,
+        scrolled: bool,
+
+        pub fn button(self: Content) Button.Option {
+            return .{ .press = self.press, .clip = self.clip };
+        }
+
+        pub fn group(self: Content, nav: ?Nav) ButtonGroup.Option {
+            return .{ .press = self.press, .clip = self.clip, .nav = nav };
+        }
+    };
 
     pub fn maxOffset(self: Scroll) f32 {
         std.debug.assert(self.content >= 0);
@@ -1001,44 +1002,44 @@ pub const Scroll = struct {
         self.offset = std.math.clamp(offset, 0, self.maxOffset());
     }
 
-    /// 处理拖拽、点击和滚轮，返回滚动偏移是否变化。
-    /// 独立认领触点的子控件先更新，使用 press() 的子控件后更新。
-    pub fn update(self: *Scroll, origin: Vector2) bool {
-        return self.updateWithClip(origin, null);
-    }
-
-    /// 在父裁剪区内更新滚动区域，已捕获的拖拽可继续。
-    pub fn updateClipped(self: *Scroll, origin: Vector2, clip: Rect) bool {
-        return self.updateWithClip(origin, clip);
-    }
-
-    fn updateWithClip(self: *Scroll, origin: Vector2, clip: ?Rect) bool {
-        self.pressFrame = zhu.frameCount();
-        self.pressPhase = .none;
+    /// 处理拖拽、点击和滚轮，scrolled 表示滚动偏移是否变化。
+    /// 独立认领触点的子控件先更新，使用返回值的子控件后更新。
+    pub fn update(self: *Scroll, origin: Vector2, option: ClipOption) Content {
         const before = self.offset;
         const max = self.maxOffset();
         self.offset = std.math.clamp(before, 0, max);
-        self.updateDrag(origin, max, clip);
+        const press = self.updateDrag(origin, max, option.clip);
 
         const mouse = zhu.mouse;
         const local = mouse.pos.sub(origin);
         if (max > 0 and !self.drag.active() and mouse.scrollY != 0) {
             const onBar = if (self.bar) |bar| bar.track.contains(local) else false;
             const onScroll = onBar or self.rect.contains(local);
-            if (onScroll and insideClip(mouse.pos, clip)) {
+            if (onScroll and insideClip(mouse.pos, option.clip)) {
                 self.offset -= mouse.takeScrollY() * self.wheelStep;
             }
         }
         self.offset = std.math.clamp(self.offset, 0, max);
         self.barHoverFrame = null;
         if (self.barRect()) |thumb| {
-            const area = clipped(self.bar.?.track, origin, clip);
+            const area = clipped(self.bar.?.track, origin, option.clip);
             if (takeHover(area) and thumb.contains(local)) {
                 mouse.style(.grab);
                 self.barHoverFrame = zhu.frameCount();
             }
         }
-        return self.offset != before;
+        var area: Rect = undefined;
+        if (option.clip) |parent| {
+            area = self.contentClip(origin, parent);
+        } else {
+            area = self.rect.offset(origin);
+        }
+        return .{
+            .origin = self.contentOrigin(origin),
+            .clip = area,
+            .press = press,
+            .scrolled = self.offset != before,
+        };
     }
 
     fn dragTrack(self: Scroll) ?DragTrack {
@@ -1049,7 +1050,7 @@ pub const Scroll = struct {
         return .{ .track = bar.track, .thumb = thumb, .travel = travel };
     }
 
-    fn updateDrag(self: *Scroll, origin: Vector2, max: f32, clip: ?Rect) void {
+    fn updateDrag(self: *Scroll, origin: Vector2, max: f32, clip: ?Rect) touch.Press {
         const bar = self.dragTrack();
         const starting = !self.drag.active() or (self.dragBar and bar == null);
         if (starting) {
@@ -1068,22 +1069,25 @@ pub const Scroll = struct {
         const rect = if (onBar) bar.?.track else self.rect;
         const area = clipped(rect, origin, clip);
         const threshold = if (onBar) 0 else self.threshold;
-        const event = self.drag.update(area, threshold) orelse return;
+        const event = self.drag.update(area, threshold) orelse return .{};
         self.dragBar = onBar and self.drag.active();
 
         if (event == .held or event == .release) {
-            if (area.contains(self.drag.position)) {
-                self.pressPhase = touch.Press.phaseOf(starting, event == .release);
-            }
-            return;
+            const pos = self.drag.position;
+            if (!area.contains(pos)) return .{};
+            return .{
+                .phase = touch.Press.phaseOf(starting, event == .release),
+                .start = pos.sub(self.drag.offset),
+                .pos = pos,
+            };
         }
-        if (event == .cancelled) return;
+        if (event == .cancelled) return .{};
 
         if (event == .move) zhu.mouse.style(.grabbing);
         const delta = self.drag.offset.axis(self.axis);
         if (!onBar) {
             self.offset = self.dragOrigin - delta;
-            return;
+            return .{};
         }
         const geometry = bar.?;
         const start = self.drag.position.sub(self.drag.offset).sub(origin);
@@ -1094,6 +1098,7 @@ pub const Scroll = struct {
             self.dragOrigin = ratio * max;
         }
         self.offset = self.dragOrigin + delta * (max / geometry.travel);
+        return .{};
     }
 
     /// 返回内容与父裁剪区的交集，全裁剪时返回零面积矩形。

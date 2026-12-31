@@ -151,12 +151,9 @@ fn update(delta: f32) void {
     }
     const typing = editing or caption.focused();
     _ = menu.update(.{ .nav = if (typing) .none else null });
-    _ = size.update(controls);
-    _ = scroll.update(.zero);
-    _ = palette.update(scroll.contentOrigin(.zero), .{
-        .press = scroll.press(),
-        .clip = scroll.rect,
-    });
+    _ = size.update(controls, .{});
+    const content = scroll.update(.zero, .{});
+    _ = palette.update(content.origin, content.group(null));
     if (reset.update(controls, .{})) {
         caption.blur();
         drag.reset();
