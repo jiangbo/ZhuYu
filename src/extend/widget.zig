@@ -1504,8 +1504,8 @@ pub const ButtonGroup = struct {
     };
 
     items: []const Item = &.{},
-    /// 规则网格/列表模式，与 items 互斥。非空时导航列数使用 grid.columns。
-    grid: ?Grid = null,
+    /// items 为空时使用规则网格，导航列数取 grid.columns。
+    grid: Grid = .{ .cell = .zero },
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
     styles: []const Button.Style = &.{.default},
     /// 顺序导航时，0 表示四向遍历，1 表示仅上下，单行多列仅左右。
@@ -1546,7 +1546,7 @@ pub const ButtonGroup = struct {
 
     // 选择第一个可用项，并清除点击交互状态。
     pub fn reset(self: *ButtonGroup) void {
-        std.debug.assert(self.items.len == 0 or self.grid == null);
+        std.debug.assert(self.items.len == 0 or self.grid.count == 0);
         self.hover = null;
         self.selected = null;
         self.move(1, false);
@@ -1554,23 +1554,28 @@ pub const ButtonGroup = struct {
     }
 
     /// 设置网格数量并重置交互，保留已配置的禁用项。
-    pub fn resetCount(self: *ButtonGroup, count: usize) void {
-        self.grid.?.count = count;
+    pub fn resetGrid(self: *ButtonGroup, count: usize) void {
+        std.debug.assert(self.isGrid());
+        self.grid.count = count;
         self.reset();
     }
 
+    fn isGrid(self: ButtonGroup) bool {
+        return self.items.len == 0;
+    }
+
     pub fn itemCount(self: ButtonGroup) usize {
-        return if (self.grid) |grid| grid.count else self.items.len;
+        return if (self.isGrid()) self.grid.count else self.items.len;
     }
 
     /// 返回指定原点下的项目形状，不包含样式的绘制偏移。
     pub fn itemShape(self: ButtonGroup, origin: Vector2, index: usize) zhu.Shape {
-        if (self.grid) |grid| return .{ .rect = grid.rect(origin, index) };
+        if (self.isGrid()) return .{ .rect = self.grid.rect(origin, index) };
         return self.items[index].shape.offset(origin);
     }
 
     fn navColumns(self: ButtonGroup) usize {
-        return if (self.grid) |grid| grid.columns else self.columns;
+        return if (self.isGrid()) self.grid.columns else self.columns;
     }
 
     /// 只消费首个可用按钮的快捷键，返回按钮索引，不执行点击反馈。
@@ -1599,7 +1604,7 @@ pub const ButtonGroup = struct {
 
     /// 同帧触发时，快捷键优先于导航确认和指针点击。
     pub fn update(self: *ButtonGroup, origin: Vector2, option: Option) Result {
-        std.debug.assert(self.items.len == 0 or self.grid == null);
+        std.debug.assert(self.items.len == 0 or self.grid.count == 0);
         const nav = option.nav orelse Nav.none;
         const previousHover = self.hover;
         self.hover = null;
@@ -1624,7 +1629,7 @@ pub const ButtonGroup = struct {
         var event: ?u16 = null;
         if (clicked) |index| {
             self.selected = index;
-            if (self.grid == null) event = self.items[index].event;
+            if (!self.isGrid()) event = self.items[index].event;
             if (self.clickSound) |sound| zhu.sound.playPath(sound.toPath());
         } else if (entered or self.selected != beforeNav) {
             if (self.hoverSound) |sound| zhu.sound.playPath(sound.toPath());
@@ -1650,7 +1655,8 @@ pub const ButtonGroup = struct {
             zhu.mouse.style(.disabled);
             return false;
         }
-        zhu.mouse.style(if (self.grid != null) .pointer else self.items[index].cursor);
+        const cursor = if (self.isGrid()) .pointer else self.items[index].cursor;
+        zhu.mouse.style(cursor);
         const frame = zhu.frameCount();
         self.hover = .{ .index = index, .frame = frame };
         if (!zhu.mouse.moved or touchBusy) return false;
@@ -1663,7 +1669,7 @@ pub const ButtonGroup = struct {
 
     fn hit(self: ButtonGroup, origin: Vector2, clip: ?Rect, pos: Vector2) ?usize {
         if (!insideClip(pos, clip)) return null;
-        if (self.grid) |grid| return grid.hit(origin, pos);
+        if (self.isGrid()) return self.grid.hit(origin, pos);
         const local = pos.sub(origin);
         for (self.items, 0..) |button, i| {
             if (button.shape.contains(local)) return i;
@@ -1726,7 +1732,7 @@ pub const ButtonGroup = struct {
     ) ?usize {
         if (index >= self.itemCount() or self.isDisabled(index)) return null;
         var inside: bool = undefined;
-        if (self.grid != null) {
+        if (self.isGrid()) {
             inside = self.hit(origin, clip, input.pos) == index;
         } else {
             const area = clipped(self.items[index].shape, origin, clip);
@@ -1794,7 +1800,8 @@ pub const ButtonGroup = struct {
 
     /// 按按钮索引取得整套样式，供调用方自行选择绘制状态。
     pub fn buttonStyle(self: ButtonGroup, index: usize) *const Button.Style {
-        return &self.styles[if (self.grid != null) 0 else self.items[index].style];
+        const style = if (self.isGrid()) 0 else self.items[index].style;
+        return &self.styles[style];
     }
 
     /// 返回绘制状态，实际选中项见 selected。
@@ -1829,7 +1836,7 @@ pub const ButtonGroup = struct {
         const direction = nav.direction() orelse return null;
         const columns = self.navColumns();
         if (self.navigation == .spatial) {
-            std.debug.assert(self.grid == null and columns == 0);
+            std.debug.assert(!self.isGrid() and columns == 0);
             if (self.selected) |selected| {
                 const origin = self.items[selected].shape.toRect();
                 var search = origin.search(direction);
