@@ -281,68 +281,85 @@ pub const Button = struct {
             self.paint.draw(shape.pad(self.padding).offset(self.offset), null);
         }
 
+        /// 文字按 anchor 在按钮包围矩形内对齐，默认居中。
         pub fn drawText(self: StateStyle, shape: zhu.Shape, value: []const u8) void {
             if (value.len == 0) return;
             var option = self.text;
-            const position = shape.center().add(self.offset);
-            if (option.anchor == null) option.anchor = .center;
+            const rect = shape.toRect();
+            const anchor = option.anchor orelse Vector2.center;
+            option.anchor = anchor;
+            const position = rect.min.add(rect.size.mul(anchor)).add(self.offset);
             if (option.overflow == .ellipsis) {
-                option.max = @min(option.max, shape.toRect().size.x);
+                option.max = @min(option.max, rect.size.x);
             }
             text.draw(value, position, option);
         }
     };
 
-    /// 缺省时整套回退，不合并字段。
+    /// 普通状态直接使用基础样式。其他状态缺省时整套回退：
     /// selectedHover → selected → hover → normal
     /// pressed → hover → normal
     /// disabled → normal
-    ///
-    /// 不推荐按字段继承 normal。若省略 text 时继承整套文字样式，
-    /// 填写 text 时却整体替换，单改 text.color 就会丢失原有阴影和缩放。
-    /// 这种视觉错误可能只在悬停或按下时出现，容易被忽略。
     pub const Style = struct {
-        normal: StateStyle = .{},
-        hover: ?StateStyle = null,
-        selected: ?StateStyle = null,
-        selectedHover: ?StateStyle = null,
-        pressed: ?StateStyle = null,
-        disabled: ?StateStyle = null,
+        paint: Paint = .{},
+        text: text.Option = .{},
+        padding: f32 = 0, // 所有状态共用的背景和图片内缩量。
+        hover: ?Variant = null,
+        selected: ?Variant = null,
+        selectedHover: ?Variant = null,
+        pressed: ?Variant = null,
+        disabled: ?Variant = null,
+
+        /// 选定状态后只覆盖基础样式，不继承其他状态的字段。
+        pub const Variant = struct {
+            /// null 使用 Style.paint，空 Paint 不绘制。
+            paint: ?Paint = null,
+            textColor: ?Color = null,
+            offset: Vector2 = .zero,
+        };
 
         pub const default: Style = .{
-            .normal = .{ .paint = .{ .background = slate } },
+            .paint = .{ .background = slate },
             .hover = .{
                 .paint = .{ .background = periwinkle },
-                .text = .{ .color = dark },
+                .textColor = dark,
             },
             .selected = .{
                 .paint = .{ .background = teal },
-                .text = .{ .color = dark },
+                .textColor = dark,
             },
             .selectedHover = .{
                 .paint = .{ .background = .rgb(128, 231, 215) },
-                .text = .{ .color = dark },
+                .textColor = dark,
             },
             .pressed = .{
                 .paint = .{ .background = amber },
-                .text = .{ .color = dark },
+                .textColor = dark,
             },
             .disabled = .{
                 .paint = .{ .background = .rgb(41, 52, 71) },
-                .text = .{ .color = .rgb(160, 174, 192) },
+                .textColor = .rgb(160, 174, 192),
             },
         };
 
         pub fn get(self: *const Style, state: State) StateStyle {
-            const hover = self.hover orelse self.normal;
+            const hover: Variant = self.hover orelse .{};
             const selected = self.selected orelse hover;
-            return switch (state) {
-                .normal => self.normal,
+            const variant: Variant = switch (state) {
+                .normal => .{},
                 .hover => hover,
                 .selected => selected,
                 .selectedHover => self.selectedHover orelse selected,
                 .pressed => self.pressed orelse hover,
-                .disabled => self.disabled orelse self.normal,
+                .disabled => self.disabled orelse .{},
+            };
+            var option = self.text;
+            if (variant.textColor) |color| option.color = color;
+            return .{
+                .paint = variant.paint orelse self.paint,
+                .text = option,
+                .offset = variant.offset,
+                .padding = self.padding,
             };
         }
     };
