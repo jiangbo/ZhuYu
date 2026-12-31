@@ -47,6 +47,9 @@ const amber = Color.rgb(255, 194, 106);
 /// 界面向宿主发出的关闭请求。返回 ?Close 时，null 表示本帧没有请求。
 pub const Close = enum { close };
 
+/// 指针点击和导航输入的触发时机。
+pub const Trigger = enum { press, release };
+
 /// 控件共用的背景、图片和内边框。图片可取图集子区域或九宫格。
 pub const Paint = struct {
     background: ?Color = null, // 绘制在图片下方的纯色填充。
@@ -350,7 +353,7 @@ pub const Button = struct {
     shortcut: ?Binding = null,
     cursor: zhu.mouse.Style = .pointer,
     // 缺省时沿用按钮组的触发时机。
-    trigger: ?Click.Trigger = null,
+    trigger: ?Trigger = null,
     label: text.Ref = .empty,
     /// 供调用方在悬停或选中时读取，按钮不会自动绘制。
     hint: text.Ref = .empty,
@@ -387,7 +390,7 @@ pub const ClickButton = struct {
     shape: zhu.Shape,
     shortcut: ?Binding = null,
     cursor: zhu.mouse.Style = .pointer,
-    trigger: Click.Trigger = .release,
+    trigger: Trigger = .release,
     label: text.Ref = .empty,
     /// 供调用方在悬停时读取，按钮不会自动绘制。
     hint: text.Ref = .empty,
@@ -545,8 +548,6 @@ fn pressState(press: *touch.Capture, area: anytype) ?PressState {
 
 /// 跟踪一个区域内的鼠标或触摸点击。
 pub const Click = struct {
-    pub const Trigger = enum { press, release };
-
     press: ?touch.Capture = null,
 
     /// 按触发时机返回一次点击。移出区域后取消跟踪。
@@ -1203,7 +1204,7 @@ pub const Nav = struct {
         released,
         held,
 
-        fn fromTrigger(trigger: Click.Trigger) Query {
+        fn fromTrigger(trigger: Trigger) Query {
             return switch (trigger) {
                 .press => .pressed,
                 .release => .released,
@@ -1229,7 +1230,7 @@ pub const Nav = struct {
         cancel: ?[]const Binding = null,
 
         /// 同一帧触发的相反方向按轴抵消。
-        pub fn read(self: Bindings, trigger: Click.Trigger) Nav {
+        pub fn read(self: Bindings, trigger: Trigger) Nav {
             var result: Nav = .none;
             const mode = Query.fromTrigger(trigger);
             inline for (std.enums.values(zhu.action.Nav)) |nav| {
@@ -1315,7 +1316,7 @@ pub const Nav = struct {
     cancel: bool = false,
 
     /// 按导航动作读取输入，未映射的项使用默认按键。同帧触发的相反方向按轴抵消。
-    pub fn read(trigger: Click.Trigger) Nav {
+    pub fn read(trigger: Trigger) Nav {
         return Bindings.read(.{}, trigger);
     }
 
@@ -1368,7 +1369,7 @@ pub const Nav = struct {
     }
 
     /// 单独读取一项导航输入，触发时机可与其他项不同。
-    pub fn triggered(nav: zhu.action.Nav, trigger: Click.Trigger) bool {
+    pub fn triggered(nav: zhu.action.Nav, trigger: Trigger) bool {
         return Bindings.query(.{}, nav, Query.fromTrigger(trigger));
     }
 };
@@ -1493,7 +1494,7 @@ pub const ButtonGroup = struct {
     navigation: Navigation = .next,
     /// 鼠标移到可用按钮上时同步选中该项。
     selectOnHover: bool = true,
-    trigger: Click.Trigger = .release,
+    trigger: Trigger = .release,
     /// 鼠标移入可用按钮或导航切换选中项时播放。
     hoverSound: ?zhu.audio.Ref = null,
     clickSound: ?zhu.audio.Ref = null,
