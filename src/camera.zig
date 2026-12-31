@@ -51,6 +51,13 @@ pub const Camera = struct {
         return point.div(self.scale).add(self.position);
     }
 
+    /// 修改缩放，保持指定逻辑画面坐标对应的世界坐标不变。
+    pub fn setScaleAt(self: *Camera, scale: Vector2, point: Vector2) void {
+        const worldPoint = self.toWorld(point);
+        self.scale = scale;
+        self.position = worldPoint.sub(point.div(scale));
+    }
+
     /// 根据视口的逻辑尺寸，返回此相机在世界坐标中的可见矩形。
     pub fn worldRect(self: Camera, viewSize: Vector2) math.Rect {
         const extent = viewSize.div(self.scale);
