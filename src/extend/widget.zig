@@ -113,9 +113,12 @@ pub const Panel = struct {
         };
     }
 
+    pub fn rect(self: Panel, origin: Vector2) Rect {
+        return .init(origin.add(self.position), self.size);
+    }
+
     pub fn draw(self: Panel, origin: Vector2) void {
-        const rect = Rect.init(origin.add(self.position), self.size);
-        self.paint.draw(rectShape(rect, self.radius), null);
+        self.paint.draw(rectShape(self.rect(origin), self.radius), null);
     }
 };
 
