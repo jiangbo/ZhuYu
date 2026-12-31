@@ -438,34 +438,6 @@ pub const Button = struct {
     }
 };
 
-/// 按钮组中的按钮，可指定状态样式单独绘制。
-pub const ButtonItem = struct {
-    shape: zhu.Shape, // 命中区域，也是样式调整前的绘制区域。
-    event: u16,
-    /// 按下时消费绑定，触发时机独立于指针的 trigger。
-    shortcut: ?Binding = null,
-    cursor: zhu.mouse.Style = .pointer,
-    // 缺省时沿用按钮组的触发时机。
-    trigger: ?Trigger = null,
-    label: text.Ref = .empty,
-    /// 供调用方在悬停或选中时读取，按钮不会自动绘制。
-    hint: text.Ref = .empty,
-    /// 组内绘制时使用的样式索引。单独绘制时直接使用传入的样式。
-    style: u16 = 0,
-
-    pub fn draw(self: ButtonItem, origin: Vector2, style: Button.StateStyle) void {
-        style.draw(self.shape.offset(origin), self.label);
-    }
-
-    pub fn drawImage(self: ButtonItem, origin: Vector2, style: Button.StateStyle) void {
-        style.drawImage(self.shape.offset(origin));
-    }
-
-    pub fn drawText(self: ButtonItem, origin: Vector2, style: Button.StateStyle) void {
-        style.drawText(self.shape.offset(origin), self.label.toText());
-    }
-};
-
 fn HitArea(Area: type) type {
     return struct {
         area: Area,
@@ -1466,6 +1438,36 @@ pub const Grid = struct {
 
 /// 可嵌入面板的按钮组，原点由宿主提供，不读取默认导航按键。
 pub const ButtonGroup = struct {
+    const StateStyle = Button.StateStyle;
+
+    /// 按钮组中的按钮，可指定状态样式单独绘制。
+    pub const Item = struct {
+        shape: zhu.Shape, // 命中区域，也是样式调整前的绘制区域。
+        event: u16,
+        /// 按下时消费绑定，触发时机独立于指针的 trigger。
+        shortcut: ?Binding = null,
+        cursor: zhu.mouse.Style = .pointer,
+        // 缺省时沿用按钮组的触发时机。
+        trigger: ?Trigger = null,
+        label: text.Ref = .empty,
+        /// 供调用方在悬停或选中时读取，按钮不会自动绘制。
+        hint: text.Ref = .empty,
+        /// 组内绘制时使用的样式索引。单独绘制时直接使用传入的样式。
+        style: u16 = 0,
+
+        pub fn draw(self: Item, origin: Vector2, style: StateStyle) void {
+            style.draw(self.shape.offset(origin), self.label);
+        }
+
+        pub fn drawImage(self: Item, origin: Vector2, style: StateStyle) void {
+            style.drawImage(self.shape.offset(origin));
+        }
+
+        pub fn drawText(self: Item, origin: Vector2, style: StateStyle) void {
+            style.drawText(self.shape.offset(origin), self.label.toText());
+        }
+    };
+
     pub const Navigation = enum {
         /// 左右限于当前行，上下限于当前列。
         clamp,
@@ -1491,7 +1493,7 @@ pub const ButtonGroup = struct {
         clip: ?Rect = null, // 窗口逻辑坐标中的鼠标和触摸裁剪区。
     };
 
-    items: []const ButtonItem = &.{},
+    items: []const Item = &.{},
     /// 规则网格/列表模式，与 items 互斥。非空时导航列数使用 grid.columns。
     grid: ?Grid = null,
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
@@ -1518,7 +1520,7 @@ pub const ButtonGroup = struct {
     const Mark = struct { index: usize, frame: u64 };
 
     /// 使用指定按钮列表并重置交互状态，选中首个可用项，无可用项时不选中。
-    pub fn init(items: []const ButtonItem, group: ButtonGroup) ButtonGroup {
+    pub fn init(items: []const Item, group: ButtonGroup) ButtonGroup {
         var result = group;
         result.items = items;
         result.reset();
@@ -1761,7 +1763,7 @@ pub const ButtonGroup = struct {
         self.stateStyle(index).drawText(shape, value);
     }
 
-    pub fn stateStyle(self: ButtonGroup, index: usize) Button.StateStyle {
+    pub fn stateStyle(self: ButtonGroup, index: usize) StateStyle {
         return self.buttonStyle(index).get(self.buttonState(index));
     }
 

@@ -39,7 +39,7 @@ var menu = widget.Menu{
     },
 };
 
-fn shapeButton(index: u16, name: []const u8) widget.ButtonItem {
+fn shapeButton(index: u16, name: []const u8) widget.ButtonGroup.Item {
     const x: f32 = @floatFromInt(24 + 92 * index);
     const rect = Rect.init(.xy(x, 60), .xy(84, 42));
     return .{
@@ -70,7 +70,7 @@ var dragStart = preview.center();
 
 // 滚动区负责区分点击和拖动，按钮组只接收剩下的按压事件。
 const swatches = blk: {
-    var items: [colors.len]widget.ButtonItem = undefined;
+    var items: [colors.len]widget.ButtonGroup.Item = undefined;
     for (&items, 0..) |*item, i| {
         const x: f32 = @floatFromInt(34 + 68 * i);
         item.* = .{
