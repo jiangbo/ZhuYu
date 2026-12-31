@@ -365,27 +365,30 @@ pub const Button = struct {
     click: Click = .{},
     hoverFrame: ?u64 = null,
 
+    pub const Option = struct {
+        /// null 自行捕获，传入 Scroll.press() 时由滚动区管理触点。
+        press: ?Press = null,
+        /// 窗口逻辑坐标中的指针裁剪区，不影响快捷键。
+        clip: ?Rect = null,
+    };
+
     /// 处理指针和快捷键，返回本帧是否触发按钮。
-    pub fn update(self: *Button, origin: Vector2) bool {
-        return self.updateWithClip(origin, null);
-    }
-
-    /// 在窗口逻辑坐标的裁剪区内处理点击和悬停。
-    pub fn updateClipped(self: *Button, origin: Vector2, clip: Rect) bool {
-        return self.updateWithClip(origin, clip);
-    }
-
-    fn updateWithClip(self: *Button, origin: Vector2, clip: ?Rect) bool {
-        const area = clipped(self.shape, origin, clip);
+    pub fn update(self: *Button, origin: Vector2, option: Option) bool {
+        const area = clipped(self.shape, origin, option.clip);
         if (self.disabled) {
-            self.click.press = null;
+            self.click = .{};
             self.hoverFrame = null;
             if (takeHover(area)) zhu.mouse.style(.disabled);
-            while (capturePress(area) != null) {}
+            if (option.press == null) {
+                while (capturePress(area) != null) {}
+            }
             return false;
         }
 
-        const clicked = self.click.update(area, self.trigger);
+        const clicked = self.click.update(area, .{
+            .trigger = self.trigger,
+            .press = option.press,
+        });
         const previous = self.hoverFrame;
         self.hoverFrame = takeHoverFrame(area, self.cursor);
         const shortcut = if (self.shortcut) |binding| binding.takePressed() else false;
@@ -501,6 +504,17 @@ pub const Press = struct {
         };
     }
 
+    fn down(self: Press, inside: bool) bool {
+        return inside and (self.phase == .began or self.phase == .held);
+    }
+
+    fn triggered(self: Press, trigger: Trigger, inside: bool) bool {
+        return switch (trigger) {
+            .press => self.phase == .began or self.phase == .tap,
+            .release => inside and (self.phase == .released or self.phase == .tap),
+        };
+    }
+
     fn phaseOf(began: bool, ended: bool) Phase {
         if (began) return if (ended) .tap else .began;
         return if (ended) .released else .held;
@@ -513,41 +527,64 @@ fn pressedThisFrame(capture: ?touch.Capture) bool {
     return press.frame == zhu.frameCount() and press.held();
 }
 
-const PressState = enum { held, released };
-
-fn pressState(press: *touch.Capture, area: anytype) ?PressState {
-    const point = press.update() orelse return null;
-    // 滑出就取消点击，触点仍保持捕获直到松手。
-    if (!area.contains(point.pos)) return null;
-    return switch (point.state) {
-        .held => .held,
-        .ended => .released,
-        .cancelled => null,
-    };
-}
-
 /// 跟踪一个区域内的鼠标或触摸点击。
 pub const Click = struct {
-    press: ?touch.Capture = null,
+    pub const Option = struct {
+        trigger: Trigger = .release,
+        /// null 自行捕获。外部接管时每帧传入同一来源的按压，.none 取消跟踪。
+        press: ?Press = null,
+    };
 
-    /// 按触发时机返回一次点击。移出区域后取消跟踪。
-    pub fn update(self: *Click, area: anytype, trigger: Trigger) bool {
-        if (self.press) |*press| {
-            const state = pressState(press, area);
-            if (state == .held) return false;
-            self.press = null;
-            if (state == .released) return trigger == .release;
+    press: union(enum) { none, capture: touch.Capture, frame: u64 } = .none,
+
+    /// 按下位置必须命中区域。滑出或中断更新后取消跟踪。
+    pub fn update(self: *Click, area: anytype, option: Option) bool {
+        if (option.press) |input| {
+            const previous = self.press;
+            self.press = .none;
+            const frame = zhu.frameCount();
+            switch (input.phase) {
+                .none => return false,
+                .began, .tap => if (!area.contains(input.start)) return false,
+                .held, .released => {
+                    if (previous != .frame) return false;
+                    if (previous.frame +% 1 != frame) return false;
+                },
+            }
+            self.press = .{ .frame = frame };
+            return self.apply(input, option.trigger, area.contains(input.pos));
         }
 
-        var press = capturePress(area) orelse return false;
-        const state = pressState(&press, area);
-        if (state == .held) self.press = press;
-        return trigger == .press or state == .released;
+        if (self.press == .capture) {
+            if (self.press.capture.update()) |point| {
+                if (point.state != .cancelled and area.contains(point.pos)) {
+                    // 同帧再次读取已捕获的触点时，不能重复触发按下。
+                    if (point.began) return false;
+                    return self.apply(Press.fromPoint(point), option.trigger, true);
+                }
+            }
+        }
+
+        // 旧触点失效或滑出后，仍可认领本帧新按下的触点。
+        self.press = .none;
+        var capture = capturePress(area) orelse return false;
+        const input = Press.fromPoint(capture.update().?);
+        self.press = .{ .capture = capture };
+        return self.apply(input, option.trigger, area.contains(input.pos));
+    }
+
+    fn apply(self: *Click, input: Press, trigger: Trigger, inside: bool) bool {
+        if (!input.down(inside)) self.press = .none;
+        return input.triggered(trigger, inside);
     }
 
     /// 本帧更新后触点仍按着，且该次点击尚未失效。
     pub fn pressed(self: Click) bool {
-        return pressedThisFrame(self.press);
+        return switch (self.press) {
+            .none => false,
+            .capture => |capture| pressedThisFrame(capture),
+            .frame => |frame| frame == zhu.frameCount(),
+        };
     }
 };
 
@@ -629,7 +666,7 @@ pub fn TextInputN(comptime capacity: usize) type {
         pub fn update(self: *Self, origin: Vector2) bool {
             // 先处理文字，避免刚获得焦点的输入框接收本帧已有的文字事件。
             const changed = self.updateText();
-            if (self.click.update(self.rect.offset(origin), .release)) self.focus();
+            if (self.click.update(self.rect.offset(origin), .{})) self.focus();
             return changed;
         }
 
@@ -1724,14 +1761,10 @@ pub const ButtonGroup = struct {
             trigger = button.trigger orelse self.trigger;
             inside = clipped(button.shape, origin, clip).contains(input.pos);
         }
-        if (inside and (input.phase == .began or input.phase == .held)) {
+        if (input.down(inside)) {
             self.pressed = .{ .index = index, .frame = zhu.frameCount() };
         }
-        const fire = switch (trigger) {
-            .press => input.phase == .began or input.phase == .tap,
-            .release => inside and (input.phase == .released or input.phase == .tap),
-        };
-        return if (fire) index else null;
+        return if (input.triggered(trigger, inside)) index else null;
     }
 
     /// 先绘制所有背景，再绘制文字。

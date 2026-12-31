@@ -157,7 +157,7 @@ fn update(delta: f32) void {
         .press = scroll.press(),
         .clip = scroll.rect,
     });
-    if (reset.update(controls)) {
+    if (reset.update(controls, .{})) {
         caption.blur();
         drag.reset();
         fade.fadeOut();
