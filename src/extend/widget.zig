@@ -1456,11 +1456,9 @@ pub const ButtonGroup = struct {
     pub const Item = struct {
         shape: zhu.Shape, // 命中区域，也是样式调整前的绘制区域。
         event: u16,
-        /// 按下时消费绑定，触发时机独立于指针的 trigger。
+        /// 按下时消费绑定，不受按钮组的指针触发时机影响。
         shortcut: ?Binding = null,
         cursor: zhu.mouse.Style = .pointer,
-        // 缺省时沿用按钮组的触发时机。
-        trigger: ?Trigger = null,
         label: text.Ref = .empty,
         /// 供调用方在悬停或选中时读取，按钮不会自动绘制。
         hint: text.Ref = .empty,
@@ -1727,19 +1725,17 @@ pub const ButtonGroup = struct {
         input: touch.Press,
     ) ?usize {
         if (index >= self.itemCount() or self.isDisabled(index)) return null;
-        var trigger = self.trigger;
         var inside: bool = undefined;
         if (self.grid != null) {
             inside = self.hit(origin, clip, input.pos) == index;
         } else {
-            const button = self.items[index];
-            trigger = button.trigger orelse self.trigger;
-            inside = clipped(button.shape, origin, clip).contains(input.pos);
+            const area = clipped(self.items[index].shape, origin, clip);
+            inside = area.contains(input.pos);
         }
         if (inside and input.down()) {
             self.pressed = .{ .index = index, .frame = zhu.frameCount() };
         }
-        return if (clickTriggered(input, trigger, inside)) index else null;
+        return if (clickTriggered(input, self.trigger, inside)) index else null;
     }
 
     /// 先绘制所有背景，再绘制文字。
