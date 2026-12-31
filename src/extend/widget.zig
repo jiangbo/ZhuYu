@@ -255,7 +255,7 @@ pub const Fade = struct {
     }
 };
 
-/// 按钮组中的按钮，可指定状态样式单独绘制。
+/// 独立的可点击按钮。
 pub const Button = struct {
     pub const State = enum {
         normal,
@@ -347,46 +347,6 @@ pub const Button = struct {
         }
     };
 
-    shape: zhu.Shape, // 命中区域，也是样式调整前的绘制区域。
-    event: u16,
-    /// 按下时消费绑定，触发时机独立于指针的 trigger。
-    shortcut: ?Binding = null,
-    cursor: zhu.mouse.Style = .pointer,
-    // 缺省时沿用按钮组的触发时机。
-    trigger: ?Trigger = null,
-    label: text.Ref = .empty,
-    /// 供调用方在悬停或选中时读取，按钮不会自动绘制。
-    hint: text.Ref = .empty,
-    /// 组内绘制时使用的样式索引。单独绘制时直接使用传入的样式。
-    style: u16 = 0,
-
-    fn resolveState(input: struct {
-        disabled: bool,
-        pressed: bool,
-        selected: bool,
-        hover: bool,
-    }) State {
-        if (input.disabled) return .disabled;
-        if (input.pressed) return .pressed;
-        if (input.selected) return if (input.hover) .selectedHover else .selected;
-        return if (input.hover) .hover else .normal;
-    }
-
-    pub fn draw(self: Button, origin: Vector2, style: StateStyle) void {
-        style.draw(self.shape.offset(origin), self.label);
-    }
-
-    pub fn drawImage(self: Button, origin: Vector2, style: StateStyle) void {
-        style.drawImage(self.shape.offset(origin));
-    }
-
-    pub fn drawText(self: Button, origin: Vector2, style: StateStyle) void {
-        style.drawText(self.shape.offset(origin), self.label.toText());
-    }
-};
-
-/// 独立的可点击按钮。
-pub const ClickButton = struct {
     shape: zhu.Shape,
     shortcut: ?Binding = null,
     cursor: zhu.mouse.Style = .pointer,
@@ -406,21 +366,21 @@ pub const ClickButton = struct {
     hoverFrame: ?u64 = null,
 
     /// 处理指针和快捷键，返回本帧是否触发按钮。
-    pub fn update(self: *ClickButton, origin: Vector2) bool {
+    pub fn update(self: *Button, origin: Vector2) bool {
         return self.updateWithClip(origin, null);
     }
 
     /// 在窗口逻辑坐标的裁剪区内处理点击和悬停。
-    pub fn updateClipped(self: *ClickButton, origin: Vector2, clip: Rect) bool {
+    pub fn updateClipped(self: *Button, origin: Vector2, clip: Rect) bool {
         return self.updateWithClip(origin, clip);
     }
 
-    fn updateWithClip(self: *ClickButton, origin: Vector2, clip: ?Rect) bool {
+    fn updateWithClip(self: *Button, origin: Vector2, clip: ?Rect) bool {
         const area = clipped(self.shape, origin, clip);
         if (self.disabled) {
             self.click.press = null;
             self.hoverFrame = null;
-            if (zhu.mouse.takeHover(area)) zhu.mouse.style(.disabled);
+            if (takeHover(area)) zhu.mouse.style(.disabled);
             while (capturePress(area) != null) {}
             return false;
         }
@@ -436,30 +396,73 @@ pub const ClickButton = struct {
 
         const sound = self.hoverSound orelse return false;
         const frame = self.hoverFrame orelse return false;
-        if (previous == frame -% 1 or self.click.pressed()) return false;
-        if (zhu.input.lastDevice == .mouse and zhu.mouse.moved) {
-            zhu.sound.playPath(sound.toPath());
-        }
+        if (previous == frame -% 1 or self.pressed()) return false;
+        if (zhu.mouse.moved) zhu.sound.playPath(sound.toPath());
         return false;
     }
 
     /// 返回按钮本帧是否取得鼠标悬停。
-    pub fn hovered(self: ClickButton) bool {
+    pub fn hovered(self: Button) bool {
         return self.hoverFrame == zhu.frameCount();
     }
 
-    fn buttonState(self: ClickButton) Button.State {
+    /// 本帧更新后按钮仍处于有效按压状态。
+    pub fn pressed(self: Button) bool {
+        return self.click.pressed();
+    }
+
+    fn resolveState(input: struct {
+        disabled: bool,
+        pressed: bool,
+        selected: bool,
+        hover: bool,
+    }) State {
+        if (input.disabled) return .disabled;
+        if (input.pressed) return .pressed;
+        if (input.selected) return if (input.hover) .selectedHover else .selected;
+        return if (input.hover) .hover else .normal;
+    }
+
+    fn buttonState(self: Button) Button.State {
         return Button.resolveState(.{
             .disabled = self.disabled,
-            .pressed = self.click.pressed(),
+            .pressed = self.pressed(),
             .selected = self.selected,
             .hover = self.hovered(),
         });
     }
 
-    pub fn draw(self: ClickButton, origin: Vector2) void {
+    pub fn draw(self: Button, origin: Vector2) void {
         const style = self.style.get(self.buttonState());
         style.draw(self.shape.offset(origin), self.label);
+    }
+};
+
+/// 按钮组中的按钮，可指定状态样式单独绘制。
+pub const ButtonItem = struct {
+    shape: zhu.Shape, // 命中区域，也是样式调整前的绘制区域。
+    event: u16,
+    /// 按下时消费绑定，触发时机独立于指针的 trigger。
+    shortcut: ?Binding = null,
+    cursor: zhu.mouse.Style = .pointer,
+    // 缺省时沿用按钮组的触发时机。
+    trigger: ?Trigger = null,
+    label: text.Ref = .empty,
+    /// 供调用方在悬停或选中时读取，按钮不会自动绘制。
+    hint: text.Ref = .empty,
+    /// 组内绘制时使用的样式索引。单独绘制时直接使用传入的样式。
+    style: u16 = 0,
+
+    pub fn draw(self: ButtonItem, origin: Vector2, style: Button.StateStyle) void {
+        style.draw(self.shape.offset(origin), self.label);
+    }
+
+    pub fn drawImage(self: ButtonItem, origin: Vector2, style: Button.StateStyle) void {
+        style.drawImage(self.shape.offset(origin));
+    }
+
+    pub fn drawText(self: ButtonItem, origin: Vector2, style: Button.StateStyle) void {
+        style.drawText(self.shape.offset(origin), self.label.toText());
     }
 };
 
@@ -487,8 +490,13 @@ fn clipped(area: anytype, origin: Vector2, clip: ?Rect) HitArea(@TypeOf(area)) {
     return .{ .area = area, .origin = origin, .clip = clip };
 }
 
+// 先认领悬停，避免切换输入设备后下层控件取得悬停。
+fn takeHover(area: anytype) bool {
+    return zhu.mouse.takeHover(area) and zhu.input.lastDevice == .mouse;
+}
+
 fn takeHoverFrame(area: anytype, style: zhu.mouse.Style) ?u64 {
-    if (!zhu.mouse.takeHover(area)) return null;
+    if (!takeHover(area)) return null;
     zhu.mouse.style(style);
     return zhu.frameCount();
 }
@@ -1037,7 +1045,7 @@ pub const Scroll = struct {
         self.barHoverFrame = null;
         if (self.barRect()) |thumb| {
             const area = clipped(self.bar.?.track, origin, clip);
-            if (mouse.takeHover(area) and thumb.contains(local)) {
+            if (takeHover(area) and thumb.contains(local)) {
                 mouse.style(.grab);
                 self.barHoverFrame = zhu.frameCount();
             }
@@ -1483,7 +1491,7 @@ pub const ButtonGroup = struct {
         clip: ?Rect = null, // 窗口逻辑坐标中的鼠标和触摸裁剪区。
     };
 
-    items: []const Button = &.{},
+    items: []const ButtonItem = &.{},
     /// 规则网格/列表模式，与 items 互斥。非空时导航列数使用 grid.columns。
     grid: ?Grid = null,
     /// 组内按钮按 style 索引取样式，默认使用第 0 项。
@@ -1510,7 +1518,7 @@ pub const ButtonGroup = struct {
     const Mark = struct { index: usize, frame: u64 };
 
     /// 使用指定按钮列表并重置交互状态，选中首个可用项，无可用项时不选中。
-    pub fn init(items: []const Button, group: ButtonGroup) ButtonGroup {
+    pub fn init(items: []const ButtonItem, group: ButtonGroup) ButtonGroup {
         var result = group;
         result.items = items;
         result.reset();
@@ -1625,8 +1633,7 @@ pub const ButtonGroup = struct {
         touchBusy: bool,
     ) bool {
         const index = self.hit(origin, clip, zhu.mouse.pos) orelse return false;
-        if (!zhu.mouse.takeHover(self.itemShape(origin, index))) return false;
-        if (zhu.input.lastDevice != .mouse) return false;
+        if (!takeHover(self.itemShape(origin, index))) return false;
         if (self.isDisabled(index)) {
             zhu.mouse.style(.disabled);
             return false;
