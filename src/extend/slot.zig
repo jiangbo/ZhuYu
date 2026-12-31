@@ -864,9 +864,7 @@ pub fn BagView(Bag: type) type {
             const count = self.pageSlots();
             var selected: ?usize = null;
             if (self.focus) |slot| {
-                if (slot == .bag and slot.bag >= first and slot.bag < first + count) {
-                    selected = slot.bag - first;
-                }
+                if (slot == .bag) selected = self.pageIndex(slot.bag);
             }
             panel.drawFrame(selected, count);
 
@@ -952,6 +950,14 @@ pub fn BagView(Bag: type) type {
             return base.add(self.panelOffset(owner));
         }
 
+        /// 返回包含面板拖动偏移的窗口逻辑矩形。面板隐藏、槽位不在当前页或越界时返回 null。
+        pub fn slotRect(self: Self, slot: Slot) ?Rect {
+            const index = self.visibleIndex(slot) orelse return null;
+            const owner = std.meta.activeTag(slot);
+            const panel = if (owner == .bag) &self.bag else &self.bar;
+            return panel.localRect(index).offset(self.panelPos(owner));
+        }
+
         /// 是否正处于拖拽或按住按钮的交互状态。
         pub fn busy(self: Self) bool {
             return self.drag.active() or self.buttons.activePress() != null;
@@ -985,15 +991,27 @@ pub fn BagView(Bag: type) type {
         pub fn hover(self: Self) ?Slot {
             if (!self.idle()) return null;
             const slot = self.hoveredSlot orelse return null;
+            _ = self.visibleIndex(slot) orelse return null;
+            return slot;
+        }
+
+        fn visibleIndex(self: Self, slot: Slot) ?usize {
             switch (slot) {
                 .bag => |index| {
-                    const first = self.page * self.bag.slots.len;
-                    const end = first + self.pageSlots();
-                    if (!self.bagVisible or index < first or index >= end) return null;
+                    if (!self.bagVisible) return null;
+                    return self.pageIndex(index);
                 },
-                .bar => if (!self.barVisible) return null,
+                .bar => |index| {
+                    if (!self.barVisible or index >= self.barSlots()) return null;
+                    return index;
+                },
             }
-            return slot;
+        }
+
+        fn pageIndex(self: Self, index: usize) ?usize {
+            const first = self.page * self.bag.slots.len;
+            if (index < first or index >= first + self.pageSlots()) return null;
+            return index - first;
         }
 
         fn finishDrop(self: *Self, bag: *Bag, state: DragState, to: ?Hit) ?Event {
