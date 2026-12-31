@@ -257,6 +257,11 @@ pub const Fade = struct {
         return self.state != .clear;
     }
 
+    /// 淡出完成后保持为 true，开始淡入时立即变为 false。
+    pub fn covered(self: Fade) bool {
+        return self.state == .covered;
+    }
+
     /// 返回遮罩不透明度，可用于绘制遮罩或计算图片的可见程度。
     pub fn alpha(self: Fade) f32 {
         return switch (self.state) {
@@ -946,7 +951,7 @@ fn rectShape(rect: Rect, radius: f32) zhu.Shape {
 /// rect 和 bar.track 共用原点，按压位置和裁剪区使用窗口坐标。
 pub const Scroll = struct {
     pub const Clip = struct {
-        previous: ?Rect,
+        previous: Rect,
 
         pub fn end(self: Clip) void {
             _ = batch.useScissor(self.previous);

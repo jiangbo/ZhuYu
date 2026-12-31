@@ -370,14 +370,17 @@ pub fn clipRect(rect: Rect) ?Rect {
     return area;
 }
 
-/// 使用视口逻辑坐标替换裁剪区并返回旧值，不受相机影响。
-/// null 恢复完整视口，同值时继续合批。
-pub fn useScissor(rect: ?math.Rect) ?math.Rect {
+/// 使用视口逻辑坐标替换裁剪区，返回旧裁剪矩形，供同一视口内恢复。
+/// 宽高必须大于零。传入完整视口矩形可解除裁剪，嵌套裁剪时先用 clipRect 求交集。
+pub fn useScissor(rect: Rect) Rect {
     std.debug.assert(!flushed);
-    const previous = viewState.scissor;
-    if (std.meta.eql(previous, rect)) return previous;
+    std.debug.assert(rect.size.x > 0 and rect.size.y > 0);
+    const viewport = Rect.init(.zero, viewState.size);
+    const previous = viewState.scissor orelse viewport;
+    const next: ?Rect = if (std.meta.eql(rect, viewport)) null else rect;
+    if (std.meta.eql(viewState.scissor, next)) return previous;
     endDrawCommand();
-    viewState.scissor = rect;
+    viewState.scissor = next;
     appendScissor();
     return previous;
 }
