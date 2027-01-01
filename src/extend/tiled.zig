@@ -43,8 +43,8 @@ pub const Map = struct {
         return null;
     }
 
-    /// 查找 GID 对应的瓦片引用；要求瓦片集已提供，查找失败时报错。
-    fn findTileRef(self: Map, raw: u32) struct { *const TileSet, u32 } {
+    /// 将非空 GID 解析为瓦片集和局部 ID，要求已绑定瓦片集。
+    fn resolveGid(self: Map, raw: u32) struct { *const TileSet, u32 } {
         // 查询定义时清除最高四位；原始 GID 仍保留方向信息，供加载时解析。
         const gid = raw & 0x0FFFFFFF;
         std.debug.assert(gid != 0);
@@ -72,17 +72,26 @@ pub const Map = struct {
     }
 
     pub fn getTileSet(self: Map, gid: u32) TileSet {
-        return self.findTileRef(gid)[0].*;
+        return self.resolveGid(gid)[0].*;
+    }
+
+    /// 解析非空 GID，供同一瓦片的图片、动画和属性查询复用。
+    pub fn getTileRef(self: Map, gid: u32) TileRef {
+        const set, const localId = self.resolveGid(gid);
+        return .{
+            .set = set,
+            .localId = localId,
+            .tile = set.getTileByLocalId(localId),
+        };
     }
 
     pub fn getTile(self: Map, gid: u32) ?*const Tile {
-        const tileSet, const localId = self.findTileRef(gid);
-        return tileSet.getTileByLocalId(localId);
+        return self.getTileRef(gid).tile;
     }
 
     /// 返回未翻转的子图；翻转和旋转由 TileExtend 在绘制时应用。
     pub fn getImage(self: Map, gid: u32) ?Image {
-        const tileSet, const localId = self.findTileRef(gid);
+        const tileSet, const localId = self.resolveGid(gid);
         return tileSet.getImage(localId);
     }
 
@@ -94,10 +103,26 @@ pub const Map = struct {
 
     /// 仅单图瓦片集能绑定规则精灵表。
     pub fn getSheetAnimator(self: Map, gid: u32) ?zhu.SheetAnimator {
-        const set, const localId = self.findTileRef(gid);
-        const tile = set.getTileByLocalId(localId) orelse return null;
+        return self.getTileRef(gid).sheetAnimator();
+    }
+};
+
+/// 借用地图绑定的瓦片集，引用的有效期不超过瓦片集数据的生命周期。
+pub const TileRef = struct {
+    set: *const TileSet,
+    localId: u32,
+    /// 规则精灵表中的瓦片可以有图片但没有附加定义。
+    tile: ?*const Tile,
+
+    /// 返回未翻转的子图，方向信息由原始 GID 提供。
+    pub fn image(self: TileRef) ?Image {
+        return self.set.getImage(self.localId);
+    }
+
+    pub fn sheetAnimator(self: TileRef) ?zhu.SheetAnimator {
+        const tile = self.tile orelse return null;
         if (tile.animation.len == 0) return null;
-        const sheet = set.getSheet() orelse return null;
+        const sheet = self.set.getSheet() orelse return null;
         return .init(sheet, tile.animation);
     }
 };
