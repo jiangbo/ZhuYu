@@ -10,6 +10,13 @@ const Vertex = zhu.Vertex;
 /// firstGid 是本地图中的编号起点；id 是按资源路径计算的稳定瓦片集 ID。
 pub const TileSetRef = struct { firstGid: u32, id: u32 };
 
+const gidFlags: u32 = 0xF0000000;
+
+/// 检查原始 GID 的全部四个标志位，包括正交地图不用的第四位。
+pub fn hasGidFlags(gid: u32) bool {
+    return gid & gidFlags != 0;
+}
+
 pub const Map = struct {
     grid: Grid,
 
@@ -46,7 +53,7 @@ pub const Map = struct {
     /// 将非空 GID 解析为瓦片集和局部 ID，要求已绑定瓦片集。
     fn resolveGid(self: Map, raw: u32) struct { *const TileSet, u32 } {
         // 查询定义时清除最高四位；原始 GID 仍保留方向信息，供加载时解析。
-        const gid = raw & 0x0FFFFFFF;
+        const gid = raw & ~gidFlags;
         std.debug.assert(gid != 0);
         // 原生 GID 只在本地图内有效，归属于 firstGid 不大于它的最后一项。
         var i = self.tileSetRefs.len;
@@ -192,6 +199,14 @@ pub const Layer = struct {
 
     pub fn isHashName(self: Layer, comptime name: []const u8) bool {
         return self.hash == comptime zhu.hash(name);
+    }
+
+    /// 按图片层尺寸裁剪，未指定完整尺寸时返回原图。
+    pub fn getImage(self: Layer) ?Image {
+        std.debug.assert(self.type == .image);
+        const image = Image.fromRef(.{ .id = self.image }) orelse return null;
+        if (self.width == 0 or self.height == 0) return image;
+        return image.sub(.init(.zero, .xy(self.width, self.height)));
     }
 
     /// 根据地图瓦片尺寸返回当前 tile 层的网格。
