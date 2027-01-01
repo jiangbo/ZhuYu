@@ -638,6 +638,8 @@ pub fn TextInputN(comptime capacity: usize) type {
         rect: Rect,
         style: Style = .default,
         maxLength: ?usize = null, // 码点上限，字节容量由缓冲区决定。
+        /// 鼠标左键或触屏在框外按下时失焦，不消费该次按压。
+        blurOnOutside: bool = true,
 
         storage: [capacity]u8 = undefined,
         len: usize = 0,
@@ -682,7 +684,18 @@ pub fn TextInputN(comptime capacity: usize) type {
         pub fn update(self: *Self, origin: Vector2) bool {
             // 先处理文字，避免刚获得焦点的输入框接收本帧已有的文字事件。
             const changed = self.updateText();
-            if (self.click.update(self.rect.offset(origin), .{})) self.focus();
+            const box = self.rect.offset(origin);
+            if (self.click.update(box, .{})) self.focus();
+            if (self.blurOnOutside and self.focused()) {
+                // 也观察其他控件已捕获的按压，避免失焦依赖更新顺序。
+                for (touch.points()) |slot| {
+                    const point = slot orelse continue;
+                    if (!point.began or point.state == .cancelled) continue;
+                    if (box.contains(point.startPosition())) continue;
+                    self.blur();
+                    break;
+                }
+            }
             return changed;
         }
 
