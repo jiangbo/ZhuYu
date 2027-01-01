@@ -347,6 +347,7 @@ pub const android = struct {
 pub const epsilon = mathMod.epsilon;
 
 pub const ratio = mathMod.ratio;
+pub const approach = mathMod.approach;
 pub const progress = mathMod.progress;
 pub const image = assetsMod.atlas.get;
 pub const frames = assetsMod.atlas.getFrames;

@@ -9,6 +9,13 @@ pub fn ratio(a: anytype, b: anytype) f32 {
     return numerator / denominator;
 }
 
+/// 以不超过 step 的步长接近目标，到达后停在目标值。
+pub fn approach(value: f32, target: f32, step: f32) f32 {
+    std.debug.assert(step >= 0);
+    if (value < target) return @min(value + step, target);
+    return @max(value - step, target);
+}
+
 /// 返回 value 在递增区间 [start, end] 内的进度，区间外限制在 0～1。
 pub fn progress(start: f32, end: f32, value: f32) f32 {
     std.debug.assert(start < end);
