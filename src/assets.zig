@@ -166,17 +166,22 @@ pub const Image = struct {
     pub const Name = atlas.StaticImage;
     const hasNames = core.enums.len(Name) != 0;
 
+    /// 按从零开始的索引引用帧组中的单张图片。
+    pub const FrameRef = struct { frames: Frames.Ref, index: u32 };
+
     /// 配置中的图片引用。只有静态图集包含图片时才提供 name 分支。
     pub const Ref = if (hasNames) union(enum) {
         name: Name,
         path: []const u8,
         id: fetch.Id,
-    } else union(enum) { path: []const u8, id: fetch.Id };
+        frame: FrameRef,
+    } else union(enum) { path: []const u8, id: fetch.Id, frame: FrameRef };
 
     /// name 直接按索引取图，path 和 id 只查询已注册的资源。
     pub fn fromRef(value: ?Ref) ?Image {
         const ref = value orelse return null;
         if (hasNames and ref == .name) return atlas.get(ref.name);
+        if (ref == .frame) return Frames.fromRef(ref.frame.frames).get(ref.frame.index);
 
         const imageId = if (ref == .path) fetch.id(ref.path) else ref.id;
         return getImageById(imageId);

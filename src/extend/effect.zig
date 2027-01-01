@@ -37,7 +37,7 @@ pub const Visual = union(enum) {
     /// 使用 zhu.batch.getCircleImage()，绘制前需提供圆形贴图。
     circle,
     image: Image,
-    /// 按名称、路径或 ID 引用已注册的图片。
+    /// 引用已注册的图片或帧组中的单帧。
     ref: Image.Ref,
     /// 在生命周期内按顺序播放一次帧组。
     frames: Frames.Ref,
@@ -74,6 +74,8 @@ pub const Emitter = struct {
         spin: Range = .{ .min = 0, .max = 0 },
         relativeRotation: bool = false,
         visual: Visual = .white,
+        /// 覆盖粒子图片的采样方式，null 沿用各图片自身的设置。
+        filter: ?zhu.graphics.Filter = null,
         /// 缺省时使用图片原尺寸，白块和圆图默认 8×8。
         size: ?Vector2 = null,
         /// 借用的等距关键值，至少一个。发射器使用期间保持切片有效。
@@ -203,7 +205,7 @@ pub const Emitter = struct {
         const options = &self.options;
         for (self.buffer[0..self.count]) |particle| {
             const t = particle.age / particle.life;
-            const image = switch (options.visual) {
+            var image = switch (options.visual) {
                 .white => zhu.batch.getWhiteImage(),
                 .circle => zhu.batch.getCircleImage(),
                 .image => |image| image,
@@ -216,6 +218,7 @@ pub const Emitter = struct {
                 },
             };
             std.debug.assert(image.isValid());
+            if (options.filter) |filter| image.filter = filter;
             const size = options.size orelse switch (options.visual) {
                 .white, .circle => Vector2.all(8),
                 else => image.size,
