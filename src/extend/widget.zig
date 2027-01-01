@@ -1207,22 +1207,22 @@ pub const Tooltip = struct {
         const opt = text.LinesOption{ .spacing = self.spacing, .max = self.maxWidth };
         const measured = text.measureLines(lines, opt);
         const size = padded(measured, self.padding).max(self.minSize);
-        const rect = Rect.init(self.position(anchor, size), size);
+        const rect = self.placement(anchor, size);
         self.paint.draw(.{ .rect = rect }, null);
         text.drawLinesIn(lines, rect.pad(self.padding), opt);
     }
 
-    fn position(self: Tooltip, anchor: Vector2, size: Vector2) Vector2 {
-        const bounds = camera.size();
+    fn placement(self: Tooltip, anchor: Vector2, size: Vector2) Rect {
+        const bounds = camera.windowRect();
         var width = size.x;
         if (self.maxWidth < std.math.floatMax(f32)) {
             width = @max(size.x, self.maxWidth + self.padding.x * 2);
         }
 
         var pos = anchor.add(self.offset);
-        if (pos.x + width > bounds.x) pos.x = anchor.x - self.offset.x - size.x;
-        if (pos.y + size.y > bounds.y) pos.y = anchor.y - self.offset.y - size.y;
-        return pos.clamp(.zero, bounds.sub(size).max(.zero));
+        if (pos.x + width > bounds.size.x) pos.x = anchor.x - self.offset.x - size.x;
+        if (pos.y + size.y > bounds.size.y) pos.y = anchor.y - self.offset.y - size.y;
+        return Rect.init(pos, size).clamp(bounds);
     }
 };
 

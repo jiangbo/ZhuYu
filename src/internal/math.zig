@@ -387,6 +387,19 @@ pub const Rect = extern struct {
         return .init(self.min.add(delta), size);
     }
 
+    /// 将正宽高的 size 等比缩放到能放入当前矩形的最大尺寸，按 place 的规则对齐。
+    pub fn fit(self: Rect, size: Vector2, alignment: Vector2) Rect {
+        std.debug.assert(size.x > 0 and size.y > 0);
+        const scale = self.size.div(size);
+        return self.place(size.scale(@min(scale.x, scale.y)), alignment);
+    }
+
+    /// 保持尺寸，以最小位移移入 bounds。放不下的轴对齐 bounds 的起点。
+    pub fn clamp(self: Rect, bounds: Rect) Rect {
+        const limit = bounds.max().sub(self.size).max(bounds.min);
+        return .init(self.min.clamp(bounds.min, limit), self.size);
+    }
+
     pub fn centerScale(self: Rect, scale: f32) Rect {
         return self.place(self.size.scale(scale), .center);
     }
