@@ -640,8 +640,9 @@ pub const StaticIndex = struct {
 
     /// 按 rects 的下标建立静态网格索引，忽略宽或高为 0 的空矩形。
     /// 同格内按下标升序排列。
-    /// 借用 rects 切片而不拥有它；调用方需保证底层内存在索引释放或重建前有效，
-    /// 矩形移动、扩大或 rects 扩容重排后需重建索引。
+    /// 借用 rects，调用方须保持底层内存和下标对应关系有效，扩容或重排后须重建。
+    /// 建表后可将矩形置空以解除阻挡，也可恢复原矩形或缩小到原范围内。
+    /// 修改后若覆盖了建表时未登记的格子，须重建索引。
     pub fn build(gpa: Allocator, grid: Grid, rects: []const Rect) !StaticIndex {
         const offsets = try gpa.alloc(u32, grid.count() + 1);
         errdefer gpa.free(offsets);
@@ -667,7 +668,7 @@ pub const StaticIndex = struct {
         self.* = undefined;
     }
 
-    /// 返回指定格子的候选编号，不进行精确相交检测。
+    /// 返回建表时登记在该格的候选编号，包含后来置空的矩形，不做精确检测。
     /// 跨格查询可能重复返回同一下标，切片有效期到索引释放为止。
     pub fn idsAt(self: StaticIndex, index: usize) []const u32 {
         return self.ids[self.offsets[index]..self.offsets[index + 1]];
