@@ -240,7 +240,6 @@ pub fn draw(text: String, position: Vector2, option: Option) void {
 
 // 提交已排版的文字顶点，每个实例计为一个字形。
 pub fn drawVertices(image: Image, items: []const Vertex, opt: batch.ModifyOption) void {
-    if (items.len == 0) return;
     batch.drawVertices(image, items, opt);
     graphics.frameTextCount += items.len;
 }

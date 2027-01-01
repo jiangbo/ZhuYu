@@ -488,10 +488,12 @@ pub fn captureVertices(start: u32, out: []Vertex) Image {
 }
 
 /// 在批次坐标中以原点为中心等比缩放，再平移并提交顶点。
+/// 空切片不生成绘制命令，也不打断合批。
 /// 仅使用 image.view，采样方式由每个顶点的 filter 决定。
 /// 通过 usePipeline 选择无纹理流水线后，可传入 Image.empty。
 /// 使用 batch 的顶点布局，默认投影参数可通过 useUniform 或 useUniformRef 覆盖。
 pub fn drawVertices(image: Image, items: []const Vertex, opt: ModifyOption) void {
+    if (items.len == 0) return;
     ensureDraw(image.view);
     const start = graphics.vertex.count();
     graphics.vertex.appendSlice(items);
