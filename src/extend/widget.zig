@@ -148,6 +148,15 @@ pub const Label = struct {
         text.drawFmt(fmt, args, origin.add(self.position), self.option);
     }
 
+    pub fn drawNamed(
+        self: Label,
+        template: []const u8,
+        args: anytype,
+        origin: Vector2,
+    ) void {
+        text.drawNamed(template, args, origin.add(self.position), self.option);
+    }
+
     pub fn drawI18n(self: Label, name: zhu.i18n.Name, origin: Vector2) void {
         text.drawI18n(name, origin.add(self.position), self.option);
     }
