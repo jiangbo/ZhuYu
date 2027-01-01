@@ -15,6 +15,12 @@ pub const time = struct {
     pub const us = sokol.time.us;
     pub const ns = sokol.time.ns;
 
+    pub const DateTime = platform.DateTime;
+    pub const timestamp = platform.timestamp;
+    pub const localNow = platform.now;
+    pub const local = platform.localTime;
+    pub const localSeconds = platform.localTimeSeconds;
+
     /// 从引擎时钟启动起循环往返。period 为 0 → 1 → 0 的完整周期，单位为秒。
     pub fn pingPong(period: f64) f32 {
         std.debug.assert(period > 0);
@@ -344,7 +350,6 @@ pub const Arc = mathMod.Arc;
 pub const RoundRect = mathMod.RoundRect;
 pub const Shape = mathMod.Shape;
 pub const random = platform.random;
-pub const dateTimeBufferSize = platform.dateTimeBufferSize;
 
 pub const isMobile = platform.isMobile;
 pub const isWeb = platform.isWeb;
@@ -367,11 +372,7 @@ pub const getImage = assetsMod.getImage;
 /// 绘制前设置已登记视图的流水线，传入 null 恢复默认值。
 pub const setViewPipeline = graphicsMod.setViewPipeline;
 pub const systemLanguage = platform.systemLanguage;
-pub const localTime = platform.localTime;
-pub const localTimeSeconds = platform.localTimeSeconds;
 pub const frameCount = platform.frameCount;
-pub const timestamp = platform.timestamp;
-pub const now = platform.now;
 pub const panic = std.debug.panic;
 pub const oom = core.oom;
 pub const Hash = core.Hash;

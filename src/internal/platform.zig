@@ -447,9 +447,6 @@ pub const save = struct {
     }
 };
 
-/// 日期时间格式的最大字节数，包含秒级 UTC 偏移，不含零结尾。
-pub const dateTimeBufferSize = 32;
-
 /// 公历日期和本地时间。月份为 1～12，日期为 1～31。
 /// utcOffset 是该时刻相对 UTC 的偏移秒数，东区为正，已包含夏令时。
 pub const DateTime = extern struct {
@@ -460,6 +457,9 @@ pub const DateTime = extern struct {
     minute: u32,
     second: u32,
     utcOffset: i32,
+
+    /// 日期时间格式的最大字节数，包含秒级 UTC 偏移，不含零结尾。
+    pub const bufferSize = 32;
 
     /// YYYY-MM-DD HH:mm:ss，缓冲区不足时终止。
     pub fn format(self: DateTime, buf: []u8) []u8 {
