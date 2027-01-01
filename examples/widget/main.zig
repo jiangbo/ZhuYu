@@ -217,8 +217,9 @@ fn drawPreview() void {
 
     label.drawText("Color", .xy(396, 444));
     hint.drawText("Scroll or drag", .xy(944, 444));
-    if (scroll.begin(.zero)) |clip| {
-        defer clip.end();
+    if (zhu.batch.clipRect(scroll.rect)) |area| {
+        const previous = zhu.batch.useScissor(area);
+        defer _ = zhu.batch.useScissor(previous);
         const origin = scroll.contentOrigin(.zero);
         colorButtons.drawImage(origin);
         for (swatches, colors) |item, color| {

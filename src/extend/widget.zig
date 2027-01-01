@@ -7,6 +7,8 @@
 //!   让命中检测与绘制共用同一坐标系。顶层 Menu 使用自身的 position 作为原点。
 //! - 控件使用宿主当前的相机绘制，不自行切换相机。宿主负责设置相机，
 //!   确保输入坐标与绘制坐标一致。
+//! - 控件默认沿用当前批次状态，优先局部裁剪，避免隐式打断合批。
+//!   宿主决定自绘内容的裁剪策略。控件自身确需切换状态时，在绘制结束前恢复。
 //! - 控件应允许随时中断 update。跳过一帧或多帧后恢复更新时，控件应自动
 //!   取消中断前的按压和拖拽，避免将后续松手识别为点击或放置。
 //! - 本帧未调用 update 也可调用 draw。控件应保留选中项等持久状态，
@@ -957,17 +959,10 @@ fn rectShape(rect: Rect, radius: f32) zhu.Shape {
     return .{ .roundRect = .init(rect, clamped) };
 }
 
-/// 单轴滚动区域，支持鼠标滚轮、鼠标与触摸拖拽及嵌套裁剪。
-/// rect 和 bar.track 共用原点，按压位置和裁剪区使用窗口坐标。
+/// 单轴滚动区域，支持鼠标滚轮、鼠标与触摸拖拽。
+/// rect 和 bar.track 共用原点，按压位置和输入裁剪区使用窗口坐标。
+/// 宿主用 contentOrigin 定位内容，按需用 batch.clipRect(rect.offset(origin)) 求交。
 pub const Scroll = struct {
-    pub const Clip = struct {
-        previous: Rect,
-
-        pub fn end(self: Clip) void {
-            _ = batch.useScissor(self.previous);
-        }
-    };
-
     pub const Bar = struct {
         pub const Style = struct {
             track: Paint = .{},
@@ -1010,7 +1005,6 @@ pub const Scroll = struct {
     pub const Content = struct {
         origin: Vector2,
         /// 子控件的输入裁剪区，完全不可见时为零面积矩形。
-        /// 判断可见重叠用 Rect.overlap，绘制裁剪用 Scroll.begin。
         clip: Rect,
         press: touch.Press,
         scrolled: bool,
@@ -1137,12 +1131,6 @@ pub const Scroll = struct {
         }
         self.offset = self.dragOrigin + delta * (max / geometry.travel);
         return .{};
-    }
-
-    /// 裁剪到 rect 与当前裁剪区的交集，完全不可见时返回 null。
-    pub fn begin(self: Scroll, origin: Vector2) ?Clip {
-        const area = batch.clipRect(self.rect.offset(origin)) orelse return null;
-        return .{ .previous = batch.useScissor(area) };
     }
 
     /// 返回滚动后的内容原点，供子控件更新和绘制使用。
