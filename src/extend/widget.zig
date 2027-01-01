@@ -1336,8 +1336,8 @@ pub const Nav = struct {
                     const name = @tagName(dir);
                     const held = bindings.query(@field(zhu.action.Nav, name), .held);
                     self.direction = if (held) dir else null;
-                    const step = self.timer.update(pressed != null, held, elapsed);
-                    @field(nav, name) = step;
+                    const fired = self.timer.update(pressed != null, held, elapsed);
+                    @field(nav, name) = fired;
                 },
             }
             return nav;
@@ -1377,6 +1377,22 @@ pub const Nav = struct {
         return nav;
     }
 
+    /// 将四方向合并到指定轴，保留确认和取消。
+    /// 左或上表示上一项，右或下表示下一项，前后同时输入时抵消。
+    pub fn linear(self: Nav, axis: zhu.Axis) Nav {
+        const move = self.linearStep();
+        var nav = Nav{ .confirm = self.confirm, .cancel = self.cancel };
+        switch (axis) {
+            .horizontal => {
+                nav.left, nav.right = .{ move < 0, move > 0 };
+            },
+            .vertical => {
+                nav.up, nav.down = .{ move < 0, move > 0 };
+            },
+        }
+        return nav;
+    }
+
     /// 按当前焦点分发导航输入，后续焦点变化不影响本次分发。
     pub fn focus(self: Nav, active: anytype) Focused(@TypeOf(active)) {
         return .{ .nav = self, .active = active };
@@ -1397,11 +1413,18 @@ pub const Nav = struct {
     }
 
     /// 返回指定轴向的导航步进：-1、0 或 1，反向同按时抵消为 0。
-    pub fn delta(self: Nav, axis: zhu.Axis) i8 {
+    pub fn step(self: Nav, axis: zhu.Axis) i8 {
         const back, const next = switch (axis) {
             .horizontal => .{ self.left, self.right },
             .vertical => .{ self.up, self.down },
         };
+        return @as(i8, @intFromBool(next)) - @intFromBool(back);
+    }
+
+    /// 左或上返回 -1，右或下返回 1，无输入或前后同时输入时返回 0。
+    pub fn linearStep(self: Nav) i8 {
+        const back = self.left or self.up;
+        const next = self.right or self.down;
         return @as(i8, @intFromBool(next)) - @intFromBool(back);
     }
 
@@ -1904,10 +1927,9 @@ pub const ButtonGroup = struct {
                 }
             } else self.move(1, false);
         } else if (columns == 0) {
-            const back = nav.up or nav.left;
-            const next = nav.down or nav.right;
-            if (back == next) return null;
-            self.move(1, back);
+            const step = nav.linearStep();
+            if (step == 0) return null;
+            self.move(1, step < 0);
         } else if (columns > 1 and nav.left != nav.right) {
             self.move(1, nav.left);
         } else if (columns == 1 or columns < self.itemCount()) {
