@@ -717,8 +717,9 @@ pub fn TextInputN(comptime capacity: usize) type {
         pub fn draw(self: *const Self, origin: Vector2) void {
             const box = self.rect.offset(origin);
             const style = &self.style;
+            const hasFocus = self.focused();
             var paint = style.paint;
-            if (self.focused()) {
+            if (hasFocus) {
                 if (style.focusBorder) |color| {
                     var border = paint.border orelse batch.LineOption{};
                     border.color = color;
@@ -727,11 +728,13 @@ pub fn TextInputN(comptime capacity: usize) type {
             }
             paint.draw(rectShape(box, style.radius), null);
 
+            const str = self.value();
+            if (str.len == 0 and !hasFocus) return;
+
             const clip = batch.clipRect(box) orelse return;
             const previous = batch.useScissor(clip);
             defer _ = batch.useScissor(previous);
 
-            const str = self.value();
             var option = style.option;
             option.anchor = null;
             option.max = std.math.floatMax(f32);
@@ -744,7 +747,7 @@ pub fn TextInputN(comptime capacity: usize) type {
             const top = (box.size.y - lineHeight) * 0.5;
             const pos = box.min.add(.xy(style.padding - scroll, top));
             text.draw(str, pos, option);
-            if (self.focused()) {
+            if (hasFocus) {
                 const height = style.cursorHeight orelse lineHeight;
                 const cursorTop = (lineHeight - height) * 0.5;
                 const end = pos.add(option.offset).add(.xy(width, cursorTop));
