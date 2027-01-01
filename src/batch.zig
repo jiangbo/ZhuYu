@@ -366,8 +366,8 @@ pub fn viewDpi() Camera {
 /// 完全不可见时返回 null。
 pub fn clipRect(rect: Rect) ?Rect {
     const viewport = Rect.init(.zero, viewState.size);
-    const area = rect.overlapArea(viewport) orelse return null;
-    if (viewState.scissor) |parent| return area.overlapArea(parent);
+    const area = rect.overlap(viewport) orelse return null;
+    if (viewState.scissor) |parent| return area.overlap(parent);
     return area;
 }
 

@@ -1009,6 +1009,8 @@ pub const Scroll = struct {
     /// 本帧更新后的内容坐标和输入。仅供本帧子控件更新使用。
     pub const Content = struct {
         origin: Vector2,
+        /// 子控件的输入裁剪区，完全不可见时为零面积矩形。
+        /// 判断可见重叠用 Rect.overlap，绘制裁剪用 Scroll.begin。
         clip: Rect,
         press: touch.Press,
         scrolled: bool,
@@ -1066,11 +1068,9 @@ pub const Scroll = struct {
                 self.barHoverFrame = zhu.frameCount();
             }
         }
-        var area: Rect = undefined;
+        var area = self.rect.offset(origin);
         if (option.clip) |parent| {
-            area = self.contentClip(origin, parent);
-        } else {
-            area = self.rect.offset(origin);
+            area = area.overlap(parent) orelse .zero;
         }
         return .{
             .origin = self.contentOrigin(origin),
@@ -1137,12 +1137,6 @@ pub const Scroll = struct {
         }
         self.offset = self.dragOrigin + delta * (max / geometry.travel);
         return .{};
-    }
-
-    /// 返回内容与父裁剪区的交集，全裁剪时返回零面积矩形。
-    /// 顶层滚动区的 parent 可用 camera.windowRect()。
-    pub fn contentClip(self: Scroll, origin: Vector2, parent: Rect) Rect {
-        return self.rect.offset(origin).overlapArea(parent) orelse .zero;
     }
 
     /// 裁剪到 rect 与当前裁剪区的交集，完全不可见时返回 null。

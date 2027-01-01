@@ -216,7 +216,7 @@ pub const Image = struct {
         }
 
         const content = math.Rect.init(self.trim.min, pixels);
-        const part = content.overlapArea(subRect) orelse {
+        const part = content.overlap(subRect) orelse {
             image.trim = .{ .min = subRect.size };
             return image;
         };
@@ -232,7 +232,7 @@ pub const Image = struct {
     pub fn clipTo(self: Image, dest: math.Rect, clip: math.Rect) ?Clipped {
         if (dest.size.x <= 0 or dest.size.y <= 0) return null;
         if (clip.containsRect(dest)) return .{ .image = self, .rect = dest };
-        const area = dest.overlapArea(clip) orelse return null;
+        const area = dest.overlap(clip) orelse return null;
         const ratio = self.size.div(dest.size);
         const min = area.min.sub(dest.min).mul(ratio);
         const size = area.size.mul(ratio);
