@@ -303,20 +303,32 @@ pub const graphics = struct {
     pub const createPipeline = graphicsMod.createPipeline;
 };
 
+/// 属性动画可共享同一进度。ZhuYu 前缀保留给引擎预设标签。
+pub const motion = struct {
+    pub const Progress = core.Progress;
+    pub const Sequence = core.Sequence;
+    pub const Keyframe = core.Keyframe;
+    pub const sample = core.sample;
+    pub const sampleKeys = core.sampleKeys;
+
+    pub const Curve = core.Curve;
+    pub const Tween = core.Tween;
+    pub const Spring = core.Spring;
+
+    pub const Move = Curve(Vector2, .ZhuYuMove);
+    pub const Fade = Curve(f32, .ZhuYuFade);
+    pub const Rotate = Curve(f32, .ZhuYuRotate); // 弧度
+    pub const Zoom = Curve(f32, .ZhuYuZoom); // 等比缩放
+    pub const Scale = Curve(Vector2, .ZhuYuScale); // 两轴独立缩放
+    pub const Tint = Curve(Color, .ZhuYuTint);
+};
+
 pub const Timer = core.Timer;
 pub const FixedStep = core.FixedStep;
-pub const Progress = core.Progress;
-pub const Sequence = core.Sequence;
-pub const Tween = core.Tween;
-pub const Spring = core.Spring;
 pub const Ease = core.Ease;
 pub const ease = core.ease;
 pub const applyEase = core.applyEase;
 pub const dampFactor = core.dampFactor;
-pub const sample = core.sample;
-pub const Keyframe = core.Keyframe;
-pub const sampleKeys = core.sampleKeys;
-pub const DateTime = platform.DateTime;
 pub const enums = core.enums;
 pub const Axis = mathMod.Axis;
 pub const Direction = mathMod.Direction;

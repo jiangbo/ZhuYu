@@ -553,6 +553,21 @@ fn mix(comptime T: type, from: T, to: T, t: f32) T {
     };
 }
 
+/// 由外部进度驱动的关键帧曲线。不同标签生成独立类型。
+pub fn Curve(comptime T: type, comptime tag: @EnumLiteral()) type {
+    return struct {
+        pub const kind = tag;
+
+        /// 借用至少一个关键帧，at 严格递增，采样期间切片必须有效。
+        keys: []const Keyframe(T),
+
+        /// progress 与 at 使用相同单位，区间外保持首尾值。
+        pub fn sample(self: @This(), progress: f32) T {
+            return sampleKeys(T, self.keys, progress);
+        }
+    };
+}
+
 /// 调用方持有的定时补间。类型和插值规则与 sample 相同，所有字段共享进度。
 pub fn Tween(comptime T: type) type {
     return struct {

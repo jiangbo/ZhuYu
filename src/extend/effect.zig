@@ -223,8 +223,8 @@ pub const Emitter = struct {
                 .white, .circle => Vector2.all(8),
                 else => image.size,
             };
-            const scale = zhu.sample(Vector2, options.scales, t);
-            const color = zhu.sample(Color, options.colors, t);
+            const scale = zhu.motion.sample(Vector2, options.scales, t);
+            const color = zhu.motion.sample(Color, options.colors, t);
             var rotation = particle.rotation;
             if (options.relativeRotation and !particle.velocity.equal(.zero)) {
                 rotation += particle.velocity.atan2();
@@ -551,12 +551,13 @@ pub const Trail = struct {
         image.size = image.pixelSize();
         image.trim = .{};
         var prev = self.buffer[self.first];
-        var color = zhu.sample(Color, options.colors, prev.age / options.life);
+        var color = zhu.motion.sample(Color, options.colors, prev.age / options.life);
         var y: f32 = 0;
         const segments: f32 = @floatFromInt(self.count - 1);
         for (1..self.count) |i| {
             const point = self.buffer[(self.first + i) % self.buffer.len];
-            const next = zhu.sample(Color, options.colors, point.age / options.life);
+            const progress = point.age / options.life;
+            const next = zhu.motion.sample(Color, options.colors, progress);
             const t = @as(f32, @floatFromInt(i)) / segments;
             const end = image.size.y * t;
             if (convex(prev, point)) {
