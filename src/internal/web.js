@@ -91,7 +91,7 @@ mergeInto(LibraryManager.library, {
         return tag.length;
     },
 
-    // DateTime 按声明顺序保存七个 i32，偏移秒数采用东区为正的约定。
+    // DateTime 按声明顺序保存七个 32 位字段，偏移秒数采用东区为正的约定。
     zhu_local_time: function(seconds, out) {
         const date = new Date(seconds * 1000);
         const local = new Date(0);
@@ -100,11 +100,11 @@ mergeInto(LibraryManager.library, {
         const minute = date.getMinutes();
         local.setUTCHours(hour, minute, date.getSeconds(), 0);
         HEAP32[out >> 2] = date.getFullYear();
-        HEAP32[(out >> 2) + 1] = date.getMonth() + 1;
-        HEAP32[(out >> 2) + 2] = date.getDate();
-        HEAP32[(out >> 2) + 3] = hour;
-        HEAP32[(out >> 2) + 4] = minute;
-        HEAP32[(out >> 2) + 5] = date.getSeconds();
+        HEAPU32[(out >> 2) + 1] = date.getMonth() + 1;
+        HEAPU32[(out >> 2) + 2] = date.getDate();
+        HEAPU32[(out >> 2) + 3] = hour;
+        HEAPU32[(out >> 2) + 4] = minute;
+        HEAPU32[(out >> 2) + 5] = date.getSeconds();
         HEAP32[(out >> 2) + 6] = (local.getTime() - date.getTime()) / 1000;
     },
 

@@ -356,6 +356,7 @@ pub const getImage = assetsMod.getImage;
 pub const setViewPipeline = graphicsMod.setViewPipeline;
 pub const systemLanguage = platform.systemLanguage;
 pub const localTime = platform.localTime;
+pub const localTimeSeconds = platform.localTimeSeconds;
 pub const frameCount = platform.frameCount;
 pub const timestamp = platform.timestamp;
 pub const now = platform.now;

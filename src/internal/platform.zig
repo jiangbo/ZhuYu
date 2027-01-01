@@ -454,11 +454,11 @@ pub const dateTimeBufferSize = 32;
 /// utcOffset 是该时刻相对 UTC 的偏移秒数，东区为正，已包含夏令时。
 pub const DateTime = extern struct {
     year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
     utcOffset: i32,
 
     /// YYYY-MM-DD HH:mm:ss，缓冲区不足时终止。
@@ -469,13 +469,13 @@ pub const DateTime = extern struct {
     /// YYYY-MM-DD，缓冲区不足时终止。
     pub fn formatDate(self: DateTime, buf: []u8) []u8 {
         assert(self.year >= 0 and self.year <= 9999);
-        const parts = .{ @abs(self.year), @abs(self.month), @abs(self.day) };
+        const parts = .{ @abs(self.year), self.month, self.day };
         return print(buf, "{d:0>4}-{d:0>2}-{d:0>2}", parts);
     }
 
     /// HH:mm:ss，缓冲区不足时终止。
     pub fn formatTime(self: DateTime, buf: []u8) []u8 {
-        const parts = .{ @abs(self.hour), @abs(self.minute), @abs(self.second) };
+        const parts = .{ self.hour, self.minute, self.second };
         return print(buf, "{d:0>2}:{d:0>2}:{d:0>2}", parts);
     }
 
@@ -503,8 +503,8 @@ pub const DateTime = extern struct {
         assert(self.year >= 0 and self.year <= 9999);
         const date = "{d:0>4}-{d:0>2}-{d:0>2}{c}{d:0>2}:{d:0>2}:{d:0>2}";
         const parts = .{
-            @abs(self.year), @abs(self.month),  @abs(self.day),    separator,
-            @abs(self.hour), @abs(self.minute), @abs(self.second),
+            @abs(self.year), self.month,  self.day,    separator,
+            self.hour,       self.minute, self.second,
         };
         return print(buf, date, parts);
     }
@@ -626,7 +626,12 @@ pub fn now() DateTime {
 /// 调用方保证日期在平台支持范围内，系统转换须成功。
 pub fn localTime(value: Io.Timestamp) DateTime {
     // 向下取整，保证纪元前不足一秒的时间仍落在前一秒。
-    const seconds: i64 = @intCast(@divFloor(value.nanoseconds, std.time.ns_per_s));
+    const seconds = @divFloor(value.nanoseconds, std.time.ns_per_s);
+    return localTimeSeconds(@intCast(seconds));
+}
+
+/// 将 Unix 时间戳（秒）转换为本地日期和时间，使用条件与 localTime 相同。
+pub fn localTimeSeconds(seconds: i64) DateTime {
     return switch (builtin.os.tag) {
         .linux, .macos, .ios => posixTime.localTime(seconds),
         .windows => @import("windows.zig").localTime(seconds),
@@ -718,11 +723,11 @@ const posixTime = struct {
         }
         return .{
             .year = result.year + 1900,
-            .month = result.month + 1,
-            .day = result.day,
-            .hour = result.hour,
-            .minute = result.minute,
-            .second = result.second,
+            .month = @intCast(result.month + 1),
+            .day = @intCast(result.day),
+            .hour = @intCast(result.hour),
+            .minute = @intCast(result.minute),
+            .second = @intCast(result.second),
             .utcOffset = @intCast(result.offset),
         };
     }
