@@ -858,8 +858,7 @@ pub fn BagView(Bag: type) type {
 
         /// 绘制背包面板、槽位、物品图标、数量与可选页码。
         pub fn drawBag(self: Self, bag: *const Bag, icons: anytype) void {
-            var panel = self.bag;
-            panel.position = self.panelPos(.bag);
+            const panel = self.positionedPanel(.bag);
             const first = self.page * panel.slots.len;
             const count = self.pageSlots();
             var selected: ?usize = null;
@@ -889,8 +888,7 @@ pub fn BagView(Bag: type) type {
 
         /// 绘制快捷栏面板、槽位、选中框、物品图标与数量。
         pub fn drawBar(self: Self, bag: *const Bag, icons: anytype) void {
-            var panel = self.bar;
-            panel.position = self.panelPos(.bar);
+            const panel = self.positionedPanel(.bar);
             const count = self.barSlots();
             panel.drawFrame(bag.selected, count);
 
@@ -954,8 +952,14 @@ pub fn BagView(Bag: type) type {
         pub fn slotRect(self: Self, slot: Slot) ?Rect {
             const index = self.visibleIndex(slot) orelse return null;
             const owner = std.meta.activeTag(slot);
-            const panel = if (owner == .bag) &self.bag else &self.bar;
-            return panel.localRect(index).offset(self.panelPos(owner));
+            return self.positionedPanel(owner).rect(index);
+        }
+
+        /// 查询窗口逻辑坐标处的可见槽位（含空槽），背包返回跨页索引。
+        /// 使用与绘制相同的面板位置，不消费输入。
+        pub fn hitSlot(self: Self, pos: Vector2) ?Slot {
+            const hit = self.hitAt(pos) orelse return null;
+            return if (hit == .slot) hit.slot else null;
         }
 
         /// 是否正处于拖拽或按住按钮的交互状态。
@@ -1087,29 +1091,36 @@ pub fn BagView(Bag: type) type {
             return @min(self.bag.slots.len, bagLen -| first);
         }
 
+        fn positionedPanel(self: Self, owner: Owner) Panel {
+            var panel = if (owner == .bag) self.bag else self.bar;
+            panel.position = self.panelPos(owner);
+            return panel;
+        }
+
         fn hitAt(self: Self, pos: Vector2) ?Hit {
             if (self.bagVisible) {
-                const local = pos.sub(self.bag.position);
-                for (self.buttons.items) |button| {
-                    if (button.shape.contains(local)) return .ui;
+                const panel = self.positionedPanel(.bag);
+                for (0..self.buttons.itemCount()) |i| {
+                    const shape = self.buttons.itemShape(panel.position, i);
+                    if (shape.contains(pos)) return .ui;
                 }
-                if (self.bag.contains(pos)) {
-                    if (self.bag.hitSlot(pos)) |i| {
+                if (panel.contains(pos)) {
+                    if (panel.hitSlot(pos)) |i| {
                         if (i < self.pageSlots()) {
-                            const index = self.page * self.bag.slots.len + i;
+                            const index = self.page * panel.slots.len + i;
                             return .{ .slot = .{ .bag = index } };
                         }
                     }
-                    return if (self.bag.draggable) .{ .panel = .bag } else .ui;
+                    return if (panel.draggable) .{ .panel = .bag } else .ui;
                 }
             }
-            if (self.barVisible and self.bar.contains(pos)) {
-                if (self.bar.hitSlot(pos)) |i| {
-                    if (i < self.barSlots()) return .{ .slot = .{ .bar = i } };
-                }
-                return if (self.bar.draggable) .{ .panel = .bar } else .ui;
+            if (!self.barVisible) return null;
+            const panel = self.positionedPanel(.bar);
+            if (!panel.contains(pos)) return null;
+            if (panel.hitSlot(pos)) |i| {
+                if (i < self.barSlots()) return .{ .slot = .{ .bar = i } };
             }
-            return null;
+            return if (panel.draggable) .{ .panel = .bar } else .ui;
         }
 
         fn cancelOwner(self: *Self, owner: Owner) void {
