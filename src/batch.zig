@@ -34,6 +34,8 @@ pub const RenderPass = struct {
 };
 
 pub const Option = struct {
+    // 在相机变换前加到 pos 上，不受图片自身的缩放、旋转或斜切影响。
+    offset: Vector2 = .zero,
     size: ?Vector2 = null, // 大小
     scale: Vector2 = .one, // 围绕 pivot 缩放。
     anchor: Vector2 = .zero, // 变换前的定位锚点，归一化坐标。
@@ -53,16 +55,16 @@ pub const Option = struct {
     snap: ?graphics.Snap = null, // null 使用 batch 的默认设置。
 
     /// 替换乘色与倍率，RGB 可超过 1，Alpha 限制在 0～1。
-    pub fn withFloatColor(self: Option, r: f32, g: f32, b: f32, a: f32) Option {
-        const peak = @max(1, r, g, b);
+    pub fn withFloatColor(self: Option, color: Color.Float) Option {
+        const peak = @max(1, color.r, color.g, color.b);
         const scale = @min(255, @ceil(peak * Vertex.scaleUnit)) / Vertex.scaleUnit;
         var result = self;
         result.colorScale = scale;
         result.color = .fromFloat(.{
-            .r = r / scale,
-            .g = g / scale,
-            .b = b / scale,
-            .a = a,
+            .r = color.r / scale,
+            .g = color.g / scale,
+            .b = color.b / scale,
+            .a = color.a,
         });
         return result;
     }
@@ -747,8 +749,9 @@ pub fn drawImage(image: Image, pos: Vector2, option: Option) void {
 pub fn drawCamera(image: Image, pos: Vector2, cam: ?Camera, option: Option) void {
     std.debug.assert(!flushed);
     const size = option.size orelse image.size;
+    const position = pos.add(option.offset);
     // 中心使用缩放前的尺寸，改变 scale 时保持位置不变。
-    const center = pos.add(size.mul(option.pivot.sub(option.anchor)));
+    const center = position.add(size.mul(option.pivot.sub(option.anchor)));
     var vertex = Vertex{
         .position = center,
         .layer = image.layer,
@@ -882,10 +885,15 @@ fn beginPass(clearColor: ?Color, renderPass: RenderPass) math.Rect {
         beginPassCost = sk.time.since(start);
     };
     var action = sk.gfx.PassAction{};
-    action.colors[0] = if (clearColor) |color| .{
-        .load_action = .CLEAR,
-        .clear_value = color.toPremultipliedFloat(),
-    } else .{ .load_action = .LOAD };
+    if (clearColor) |color| {
+        const c = color.toPremultipliedFloat();
+        action.colors[0] = .{
+            .load_action = .CLEAR,
+            .clear_value = .{ .r = c.r, .g = c.g, .b = c.b, .a = c.a },
+        };
+    } else {
+        action.colors[0] = .{ .load_action = .LOAD };
+    }
 
     if (renderPass.target) |target| {
         var pass = target.pass;

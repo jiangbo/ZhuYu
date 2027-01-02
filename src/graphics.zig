@@ -410,6 +410,38 @@ pub const Color = extern struct {
     b: u8 = 0,
     a: u8 = 255,
 
+    /// 浮点运算使用的 RGBA，RGB 乘色可以超过 1，Alpha 范围为 0～1。
+    pub const Float = struct {
+        r: f32 = 0,
+        g: f32 = 0,
+        b: f32 = 0,
+        a: f32 = 1,
+
+        pub const white = Float.rgb(1, 1, 1);
+
+        pub fn rgb(r: f32, g: f32, b: f32) Float {
+            return .{ .r = r, .g = g, .b = b };
+        }
+
+        pub fn rgba(r: f32, g: f32, b: f32, a: f32) Float {
+            return .{ .r = r, .g = g, .b = b, .a = a };
+        }
+
+        pub fn mul(self: Float, other: Float) Float {
+            return .{
+                .r = self.r * other.r,
+                .g = self.g * other.g,
+                .b = self.b * other.b,
+                .a = self.a * other.a,
+            };
+        }
+
+        pub fn scaleAlpha(self: Float, scale: f32) Float {
+            const factor = std.math.clamp(scale, 0, 1);
+            return .rgba(self.r, self.g, self.b, self.a * factor);
+        }
+    };
+
     pub const black = Color.gray(0, 255); // 黑色
     pub const white = Color.all(255); // 白色
     pub const midGray = Color.gray(128, 255); // 中灰色
@@ -456,8 +488,8 @@ pub const Color = extern struct {
         return color;
     }
 
-    // 将 RGBA 通道归一化为 0～1，复用 Sokol 的浮点颜色类型。
-    pub fn toFloat(self: Color) sk.gfx.Color {
+    // 将 RGBA 通道归一化为 0～1。
+    pub fn toFloat(self: Color) Float {
         return .{
             .r = @as(f32, self.r) / 255,
             .g = @as(f32, self.g) / 255,
@@ -467,7 +499,7 @@ pub const Color = extern struct {
     }
 
     /// 将 RGBA 归一化为 0～1，再将 RGB 乘以 Alpha，保留归一化后的 Alpha。
-    pub fn toPremultipliedFloat(self: Color) sk.gfx.Color {
+    pub fn toPremultipliedFloat(self: Color) Float {
         var color = self.toFloat();
         color.r *= color.a;
         color.g *= color.a;
@@ -476,7 +508,7 @@ pub const Color = extern struct {
     }
 
     // 将浮点 RGBA 限制到 0～1，再舍入到最近的字节值。
-    pub fn fromFloat(color: sk.gfx.Color) Color {
+    pub fn fromFloat(color: Float) Color {
         var result: Color = undefined;
         inline for (.{ "r", "g", "b", "a" }) |field| {
             const value = std.math.clamp(@field(color, field), 0, 1);
