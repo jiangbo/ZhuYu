@@ -31,6 +31,8 @@ pub const Option = struct {
 pub const AppOption = struct {
     gamepad: bool = false, // 启用实体手柄输入。
     ime: bool = false, // 启用输入法支持。
+    /// Windows 上请求优先使用独立显卡，关闭时由系统和驱动决定。
+    preferDiscreteGpu: bool = true,
     /// 输入法合成的事件直接调用此回调，不可对其调用 Sokol 的 consumeEvent。
     event: fn (*const Event) void = handleEvent,
 };
@@ -64,6 +66,9 @@ pub fn App(
     comptime onDeinit: ?fn () void,
     comptime option: AppOption,
 ) type {
+    if (builtin.os.tag == .windows and option.preferDiscreteGpu) {
+        _ = platform.backend.GpuPreference;
+    }
     return struct {
         // Android 在 run 返回后才调用 init。
         var pack: ?fetch.Pack = null;

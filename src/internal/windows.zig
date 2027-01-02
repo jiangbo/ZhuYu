@@ -9,6 +9,21 @@ const DateTime = platform.DateTime;
 const Init = std.process.Init;
 const assert = std.debug.assert;
 
+pub const GpuPreference = struct {
+    export var NvOptimusEnablement: u32 = 1;
+    export var AmdPowerXpressRequestHighPerformance: u32 = 1;
+
+    comptime {
+        // export 只生成外部符号，另用 COFF 链接指令将这两个变量写入 EXE 导出表。
+        asm (
+            \\.section .drectve,"yn"
+            \\.ascii " /EXPORT:NvOptimusEnablement,DATA"
+            \\.ascii " /EXPORT:AmdPowerXpressRequestHighPerformance,DATA"
+            \\.text
+        );
+    }
+};
+
 extern "kernel32" fn GetUserPreferredUILanguages(
     flags: u32,
     count: *u32,
