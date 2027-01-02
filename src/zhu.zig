@@ -327,6 +327,46 @@ pub const motion = struct {
     pub const Zoom = Curve(f32, .ZhuYuZoom); // 等比缩放
     pub const Scale = Curve(Vector2, .ZhuYuScale); // 两轴独立缩放
     pub const Tint = Curve(Color, .ZhuYuTint);
+
+    /// 当前帧的视觉属性。默认值保持基础样式。
+    pub const Visual = struct {
+        offset: Vector2 = .zero,
+        alpha: f32 = 1,
+        radian: f32 = 0,
+        scale: Vector2 = .one,
+        color: Color.Float = .white,
+
+        /// 图片和加色一起淡出，乘色自身的透明度不影响加色。
+        pub fn applyBatch(self: Visual, base: batch.Option) batch.Option {
+            var result = base;
+            result.offset = base.offset.add(self.offset);
+            result.scale = base.scale.mul(self.scale);
+            result.radian += self.radian;
+            result.colorAdd = base.colorAdd.scaleAlpha(self.alpha);
+            const tint = self.color.scaleAlpha(self.alpha);
+            // 只调整透明度时保留原始乘色和倍率，避免重新量化。
+            if (tint.r == 1 and tint.g == 1 and tint.b == 1) {
+                result.color = base.color.scaleAlpha(tint.a);
+                return result;
+            }
+            var color = base.color.toFloat().mul(tint);
+            color.r *= base.colorScale;
+            color.g *= base.colorScale;
+            color.b *= base.colorScale;
+            return result.withFloatColor(color);
+        }
+
+        /// 文字绕排版锚点旋转，乘色在合成后限制到 0～1。
+        pub fn applyText(self: Visual, base: text.Option) text.Option {
+            var result = base;
+            result.offset = base.offset.add(self.offset);
+            result.scale = base.scale.mul(self.scale);
+            result.radian += self.radian;
+            const color = base.color.toFloat().mul(self.color);
+            result.color = .fromFloat(color.scaleAlpha(self.alpha));
+            return result;
+        }
+    };
 };
 
 pub const Timer = core.Timer;
