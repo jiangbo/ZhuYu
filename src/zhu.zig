@@ -303,6 +303,8 @@ pub const graphics = struct {
     pub const createRenderTarget = graphicsMod.createRenderTarget;
     pub const writableImage = graphicsMod.writableImage;
     pub const queryViewSize = graphicsMod.queryViewSize;
+    /// 绘制前设置已登记视图的流水线，传入 null 恢复默认值。
+    pub const setViewPipeline = graphicsMod.setViewPipeline;
 
     pub const Blend = graphicsMod.Blend;
     pub const createQuadPipeline = graphicsMod.createQuadPipeline;
@@ -409,8 +411,6 @@ pub const progress = mathMod.progress;
 pub const image = assetsMod.atlas.get;
 pub const frames = assetsMod.atlas.getFrames;
 pub const getImage = assetsMod.getImage;
-/// 绘制前设置已登记视图的流水线，传入 null 恢复默认值。
-pub const setViewPipeline = graphicsMod.setViewPipeline;
 pub const systemLanguage = platform.systemLanguage;
 pub const frameCount = platform.frameCount;
 pub const panic = std.debug.panic;

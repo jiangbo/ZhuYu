@@ -364,6 +364,11 @@ pub fn viewDpi() Camera {
     return .{ .scale = dpiScale.div(pixelScale(.window)) };
 }
 
+// 有意将求交与切换裁剪区分开。调用方可以只用交集剔除不可见内容，
+// 需要像素级裁剪时才调用 useScissor，避免不必要的切批。
+// 求交只能缩小范围，无法恢复父级裁剪区。嵌套时沿用 useCamera 的约定，
+// 由调用方保存旧值并用同一接口恢复，不另设 pushClip 或 begin/end 接口。
+
 /// 按视口逻辑坐标查询矩形与当前视口、裁剪区的交集，不改变绘制状态。
 /// 完全不可见时返回 null。
 pub fn clipRect(rect: Rect) ?Rect {

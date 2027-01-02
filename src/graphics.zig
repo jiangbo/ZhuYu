@@ -375,6 +375,7 @@ pub const RenderTarget = struct {
 
     // 释放两个视图及底层纹理，共享采样器由图形模块管理。
     pub fn deinit(self: RenderTarget) void {
+        std.debug.assert(self.image.isValid());
         const texture = sk.gfx.queryViewImage(self.image.view);
         sk.gfx.destroyView(self.pass.attachments.colors[0]);
         destroyView(self.image.view);
