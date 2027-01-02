@@ -117,12 +117,13 @@ pub const StyleRange = struct {
 fn Styled(comptime T: type) type {
     return struct {
         pub const isStyled = true;
-        value: if (T == comptime_int) i128 else T,
+        value: if (T == comptime_int) i64 else T,
         style: Style,
     };
 }
 
 /// 为 drawNamed 和 drawI18nNamed 的单个参数附加段内样式。
+/// 整数字面量默认使用 i64，格式化整数最多 64 位。
 pub fn styled(value: anytype, style: Style) Styled(@TypeOf(value)) {
     return .{ .value = value, .style = style };
 }

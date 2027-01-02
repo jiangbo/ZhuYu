@@ -19,7 +19,7 @@ pub fn formatZ(buf: []u8, comptime fmt: []const u8, args: anytype) [:0]u8 {
 }
 
 /// 按模板中的 {字段名} 插入整数或字符串，返回值借用调用方的缓冲区。
-/// 模板中的大括号只能用于非空占位符。
+/// 整数限 i64/u64 范围，模板中的大括号只能用于非空占位符。
 pub fn formatNamed(buf: []u8, template: []const u8, args: anytype) []const u8 {
     return formatNamedStyles(buf, null, template, args).text;
 }
@@ -28,18 +28,74 @@ pub fn isStyled(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasDecl(T, "isStyled");
 }
 
+const NamedValue = union(enum) {
+    string: []const u8,
+    signed: i64,
+    unsigned: u64,
+};
+
+fn NamedArg(comptime Range: type) type {
+    const Style = if (Range == void) void else @FieldType(Range, "style");
+    return struct {
+        name: []const u8,
+        value: NamedValue,
+        style: ?Style = null,
+    };
+}
+
+const NamedResult = struct { text: []const u8, count: usize };
+
+fn namedValue(value: anytype) NamedValue {
+    const signed = switch (@typeInfo(@TypeOf(value))) {
+        .int => |info| info.signedness == .signed,
+        .comptime_int => value < 0,
+        .pointer => |info| return .{ .string = switch (info.size) {
+            .slice, .one => value,
+            .many, .c => std.mem.span(value),
+        } },
+        else => @compileError("named formatting requires an integer or string"),
+    };
+    if (signed) return .{ .signed = value };
+    return .{ .unsigned = value };
+}
+
 /// 按模板插入参数，同时将带 isStyled 标记的参数区间写入 outStyles。
+/// 整数类型最多 64 位，整数字面量限 i64/u64 范围。
 pub fn formatNamedStyles(
     buf: []u8,
     outStyles: anytype,
     template: []const u8,
     args: anytype,
-) struct { text: []const u8, count: usize } {
+) NamedResult {
     const capture = @TypeOf(outStyles) != @TypeOf(null);
+    const Range = if (capture) std.meta.Elem(@TypeOf(outStyles)) else void;
+    const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
+    var list: [fields.len]NamedArg(Range) = undefined;
+    inline for (fields, 0..) |field, i| {
+        const raw = &@field(args, field);
+        const styled = comptime isStyled(@TypeOf(raw.*));
+        const value = if (styled) &raw.value else raw;
+        const isArray = @typeInfo(@TypeOf(value.*)) == .array;
+        list[i] = .{
+            .name = field,
+            .value = if (isArray) .{ .string = value } else namedValue(value.*),
+            .style = if (capture and styled) raw.style else null,
+        };
+    }
+    const ranges: []Range = if (capture) outStyles[0..] else &.{};
+    return formatNamedImpl(Range, buf, ranges, template, &list);
+}
+
+fn formatNamedImpl(
+    comptime Range: type,
+    buf: []u8,
+    outStyles: []Range,
+    template: []const u8,
+    args: []const NamedArg(Range),
+) NamedResult {
     var out = std.Io.Writer.fixed(buf);
     var rest = template;
     var styleCount: usize = 0;
-    const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
     next: while (std.mem.findAny(u8, rest, "{}")) |start| {
         const tail = rest[start + 1 ..];
         const end = std.mem.findAny(u8, tail, "{}") orelse tail.len;
@@ -48,30 +104,30 @@ pub fn formatNamedStyles(
         const prefix = rest[0..start];
         const key = tail[0..end];
         const suffix = tail[end + 1 ..];
-        inline for (fields) |field| {
-            if (std.mem.eql(u8, key, field)) {
-                out.writeAll(prefix) catch @panic("buffer too small");
-                const raw = @field(args, field);
-                const styled = comptime isStyled(@TypeOf(raw));
-                const value = if (styled) raw.value else raw;
-                const rangeStart = out.end;
-                const fmt = switch (@typeInfo(@TypeOf(value))) {
-                    .int, .comptime_int => "{d}",
-                    else => "{s}",
-                };
-                out.print(fmt, .{value}) catch @panic("buffer too small");
-                if (capture and styled and out.end > rangeStart) {
+        for (args) |arg| {
+            if (!std.mem.eql(u8, key, arg.name)) continue;
+            out.writeAll(prefix) catch @panic("buffer too small");
+            const rangeStart = out.end;
+            switch (arg.value) {
+                .string => |value| out.writeAll(value) catch @panic("buffer too small"),
+                .signed => |value| out.print("{d}", .{value}) catch
+                    @panic("buffer too small"),
+                .unsigned => |value| out.print("{d}", .{value}) catch
+                    @panic("buffer too small"),
+            }
+            if (Range != void and out.end > rangeStart) {
+                if (arg.style) |style| {
                     if (styleCount >= outStyles.len) @panic("style buffer too small");
                     outStyles[styleCount] = .{
                         .start = rangeStart,
                         .end = out.end,
-                        .style = raw.style,
+                        .style = style,
                     };
                     styleCount += 1;
                 }
-                rest = suffix;
-                continue :next;
             }
+            rest = suffix;
+            continue :next;
         }
         std.debug.panic("missing argument {s} in {s}", .{ key, template });
     }
