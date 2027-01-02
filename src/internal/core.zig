@@ -553,17 +553,34 @@ fn mix(comptime T: type, from: T, to: T, t: f32) T {
     };
 }
 
-/// 由外部进度驱动的关键帧曲线。不同标签生成独立类型。
+/// 由外部进度驱动的属性曲线。不同标签生成独立类型。
 pub fn Curve(comptime T: type, comptime tag: @EnumLiteral()) type {
-    return struct {
+    return union(enum) {
         pub const kind = tag;
+
+        /// 持有单段补间的起止值，时间区间须满足 start < end。
+        segment: struct {
+            from: T,
+            to: T,
+            start: f32 = 0,
+            end: f32 = 1,
+            ease: Ease = .linear,
+        },
 
         /// 借用至少一个关键帧，at 严格递增，采样期间切片必须有效。
         keys: []const Keyframe(T),
 
-        /// progress 与 at 使用相同单位，区间外保持首尾值。
+        /// progress 与曲线时间使用相同单位，区间外保持首尾值。
         pub fn sample(self: @This(), progress: f32) T {
-            return sampleKeys(T, self.keys, progress);
+            switch (self) {
+                .segment => |s| {
+                    const p = Progress.range(s.start, s.end, progress);
+                    if (p.t == 0) return s.from;
+                    if (p.t == 1) return s.to;
+                    return mix(T, s.from, s.to, p.ease(s.ease).t);
+                },
+                .keys => |keys| return sampleKeys(T, keys, progress),
+            }
         }
     };
 }
