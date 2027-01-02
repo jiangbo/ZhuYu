@@ -596,6 +596,21 @@ pub const vertex = struct {
         copy(start, target);
     }
 
+    /// 从 start 到末尾仅包含当前段的字形，阴影在旋转后生成。
+    pub fn rotateGlyphs(start: usize, origin: Vector2, radian: f32) void {
+        const cos = @cos(radian);
+        const sin = @sin(radian);
+        for (list.items[start..]) |*item| {
+            std.debug.assert(item.mode == .image);
+            const delta = item.position.sub(origin);
+            item.position = origin.add(.xy(
+                delta.x * cos - delta.y * sin,
+                delta.x * sin + delta.y * cos,
+            ));
+            item.radian += radian;
+        }
+    }
+
     pub const ModifyOption = struct {
         scale: f32 = 1, // 以批次坐标原点为中心等比缩放。
         offset: Vector2 = .zero, // 缩放后平移。

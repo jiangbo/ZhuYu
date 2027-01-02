@@ -143,6 +143,8 @@ pub const Option = struct {
     };
 
     offset: Vector2 = .zero, // 文字位置偏移
+    /// 排版后整段绕偏移后的锚点旋转，单位为弧度。不影响测量、分页和阴影方向。
+    radian: f32 = 0,
     scale: Vector2 = .one, // 基于默认字号的缩放
     color: Color = .white, // 文字的颜色
     shadow: ?Shadow = null, // 不参与测量、对齐和分页。
@@ -539,6 +541,11 @@ const Layouter = struct {
             var offset = self.area.sub(size).mul(anchor);
             if (size.y != self.height) offset.x = 0;
             batch.modifyVertices(vertexStart, null, .{ .offset = offset });
+        }
+        if (self.option.radian != 0) {
+            const anchor = self.option.anchor orelse Vector2.zero;
+            const origin = self.start.add(self.area.mul(anchor));
+            graphics.vertex.rotateGlyphs(vertexStart, origin, self.option.radian);
         }
         if (self.option.shadow) |shadow| {
             const color = shadow.color.scaleAlpha(self.option.color.toFloat().a);
